@@ -62,6 +62,7 @@ Keep temporary plans, research notes, and scratch files outside the worktree. Tr
 - `src/ui/` — zero-build HTML/JS settings and first-run setup harness.
 - `src/worker.js`, `src/server.js`, `src/runtimes/`, `api/`, `deno.js` — thin runtime adapters (Workers, Node, Docker, Vercel, Deno, optional Durable Objects).
 - `scripts/` — Node CLI entry points (`start-server.js`, `deploy-cloudflare.js`), checked via `tsconfig.scripts.json`.
+- `conformance/` — canonical cross-repo JSON test fixtures verified by `test/conformance.test.js`.
 - `test/` — **offline** `node --test` suites split by domain.
 
 ### Internal docs by area
@@ -75,6 +76,7 @@ Read the matching doc before changing code in that area; review enforces them.
 | Providers, notifiers, connectors, formatting quirks | [03_providers-notifiers-connectors.md](docs/internals/03_providers-notifiers-connectors.md) |
 | Type safety (`checkJs`, `.d.ts`), error boundaries, `/settings` UI | [04_type-safety-and-ui.md](docs/internals/04_type-safety-and-ui.md) |
 | Testing rules, CI matrix, review & incident loop | [05_testing-and-review.md](docs/internals/05_testing-and-review.md), [REVIEW.md](REVIEW.md) |
+| Mobile companion contract, E2EE push, conformance fixtures | [06_mobile-companion-contract.md](docs/internals/06_mobile-companion-contract.md) |
 | Local dev, rollback, live canary runbooks | [00_development.md](docs/operations/00_development.md), [01_live-e2e.md](docs/operations/01_live-e2e.md) |
 
 ## Taste
