@@ -1,6 +1,8 @@
 export const DEFAULT_UPDATE_REPO = "Pushin-Mail/core";
 
-export const PINNED_UPDATE_PUBLIC_KEYS = Object.freeze({});
+export const PINNED_UPDATE_PUBLIC_KEYS = Object.freeze({
+  "main-202612": "MCowBQYDK2VwAyEAhOySAjzCkyoxiGsdLMgpeYzxRga0CqHigEvw1DyMcMw="
+});
 
 const REPO_RE = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
 const FORBIDDEN_KEYS = new Set(["__proto__", "constructor", "prototype"]);
