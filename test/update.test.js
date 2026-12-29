@@ -41,6 +41,7 @@ import { createMemoryStore } from "../src/core/store.js";
 import { createEncryptedSecretVault, sanitizeSettingsForExport } from "../src/core/secret-vault.js";
 import { createRbacAuthProvider } from "../src/core/auth-provider.js";
 import { handleRequest } from "../src/app.js";
+import { settingsUpdateScript } from "../src/ui/updateScript.js";
 import { generateUpdateKeypair } from "../scripts/update-keygen.js";
 import { buildReleaseArtifacts } from "../scripts/build-release.js";
 
@@ -615,4 +616,61 @@ test("buildReleaseArtifacts signs and self-verifies manifest without importing d
   } finally {
     rmSync(tmpDir, { recursive: true, force: true });
   }
+});
+
+test("settingsUpdateScript prefills cloudflareWorkerName from a workers.dev hostname only when unset", () => {
+  const runRender = (hostname, credFields) => {
+    const nodes = new Map();
+    const getNode = (id) => {
+      if (!nodes.has(id)) {
+        nodes.set(id, {
+          id,
+          value: "",
+          type: id === "cfApiToken" ? "password" : "text",
+          disabled: false,
+          placeholder: "",
+          textContent: "",
+          href: "",
+          checked: false,
+          className: "",
+          classList: {
+            add() {},
+            remove() {},
+            toggle() {}
+          }
+        });
+      }
+      return nodes.get(id);
+    };
+    const render = new Function(
+      "el",
+      "window",
+      `${settingsUpdateScript}\nreturn renderUpdateStatus;`
+    )(getNode, { location: { hostname } });
+    render({
+      adapter: { runtime: "cloudflare" },
+      credentials: { fields: credFields }
+    });
+    return getNode("cfWorkerName");
+  };
+
+  const inferred = runRender("pushin-mail-core-2.patricksim09-d27.workers.dev", {});
+  assert.equal(inferred.value, "pushin-mail-core-2");
+
+  const customDomain = runRender("mail.example.com", {});
+  assert.equal(customDomain.value, "");
+
+  const nestedSubdomain = runRender("a.b.c.workers.dev", {});
+  assert.equal(nestedSubdomain.value, "");
+
+  const saved = runRender("pushin-mail-core-2.patricksim09-d27.workers.dev", {
+    cloudflareWorkerName: { configured: true, source: "store", value: "saved-worker" }
+  });
+  assert.equal(saved.value, "saved-worker");
+
+  const pinned = runRender("pushin-mail-core-2.patricksim09-d27.workers.dev", {
+    cloudflareWorkerName: { configured: true, source: "env", value: "env-worker" }
+  });
+  assert.equal(pinned.value, "env-worker");
+  assert.equal(pinned.disabled, true);
 });
