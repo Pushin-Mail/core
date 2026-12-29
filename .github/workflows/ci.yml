@@ -85,3 +85,60 @@ jobs:
         run: |
           docker run --rm pushin-mail-core:ci node --check scripts/start-server.js
           docker run --rm pushin-mail-core:ci node --input-type=module -e "import { startNodeServer } from './src/server.js'; import { createNodeSqliteStore } from './src/runtimes/sqlite-store.js'; if (typeof startNodeServer !== 'function' || typeof createNodeSqliteStore !== 'function') process.exit(1); const s = await createNodeSqliteStore(':memory:'); s.close(); console.log('container smoke ok');"
+
+  publish-update:
+    name: Publish Rolling Update
+    needs: [test, node-compat, deno, docker]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - name: Check signing secret availability
+        id: gate
+        env:
+          UPDATE_SIGNING_PRIVATE_KEY: ${{ secrets.UPDATE_SIGNING_PRIVATE_KEY }}
+        run: |
+          if [ -z "$UPDATE_SIGNING_PRIVATE_KEY" ]; then
+            if [ "${{ github.repository }}" = "Pushin-Mail/core" ]; then
+              echo "::error::UPDATE_SIGNING_PRIVATE_KEY secret is required on Pushin-Mail/core main to publish signed updates."
+              exit 1
+            fi
+            echo "Skipping signed update publish on fork without UPDATE_SIGNING_PRIVATE_KEY."
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "skip=false" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: actions/checkout@v4
+        if: steps.gate.outputs.skip != 'true'
+      - uses: actions/setup-node@v4
+        if: steps.gate.outputs.skip != 'true'
+        with:
+          node-version: 22
+          cache: npm
+      - name: Install dependencies
+        if: steps.gate.outputs.skip != 'true'
+        run: npm ci
+      - name: Build and sign release bundles
+        if: steps.gate.outputs.skip != 'true'
+        env:
+          UPDATE_SIGNING_PRIVATE_KEY: ${{ secrets.UPDATE_SIGNING_PRIVATE_KEY }}
+        run: node scripts/build-release.js --out dist/release --repo "${{ github.repository }}" --sha "${{ github.sha }}"
+      - name: Publish rolling latest release
+        if: steps.gate.outputs.skip != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          SHORT_SHA="${GITHUB_SHA:0:7}"
+          NOTES="Automated signed build from main (${SHORT_SHA})."
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git tag -f latest "$GITHUB_SHA"
+          git push -f origin refs/tags/latest
+          if gh release view latest --repo "${{ github.repository }}" >/dev/null 2>&1; then
+            gh release upload latest dist/release/worker.mjs dist/release/node-server.mjs dist/release/deno-bundle.mjs dist/release/manifest.json --clobber --repo "${{ github.repository }}"
+            gh release edit latest --target "$GITHUB_SHA" --title "Latest (${SHORT_SHA})" --notes "$NOTES" --latest --repo "${{ github.repository }}"
+          else
+            gh release create latest dist/release/worker.mjs dist/release/node-server.mjs dist/release/deno-bundle.mjs dist/release/manifest.json --target "$GITHUB_SHA" --title "Latest (${SHORT_SHA})" --notes "$NOTES" --latest --repo "${{ github.repository }}"
+          fi

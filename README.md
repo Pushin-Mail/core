@@ -44,7 +44,7 @@ Zero required environment variables — after deploying, open your Worker URL (`
 
 ## Settings & HTTP API
 
-Open `/settings?token=YOUR_ADMIN_TOKEN` to configure AI provider/models, sensitivity, body limits, pre-rules, quiet hours, prompts/categories, notification targets, backup export/import/reset, and inline pipeline tests.
+Open `/settings?token=YOUR_ADMIN_TOKEN` to configure AI provider/models, sensitivity, body limits, pre-rules, quiet hours, prompts/categories, notification targets, backup export/import/reset, inline pipeline tests, and **Software Updates** (signed one-click updates, rollback, and opt-in auto-update).
 
 See [HTTP API & Webhook Reference](./docs/user/http-api.md) for authentication headers, cookies, endpoints, schemas, and `curl` examples.
 

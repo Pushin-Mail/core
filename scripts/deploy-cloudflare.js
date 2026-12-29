@@ -13,6 +13,7 @@ Deploy to Cloudflare Workers directly without GitHub.
 Options:
   --name <worker-name>     Override Worker name from wrangler.jsonc
   --account-id <id>        Cloudflare Account ID (CLOUDFLARE_ACCOUNT_ID)
+  --cf-api-token <token>   Cloudflare API token for in-app self-updates
   --admin-token <token>    Explicit ADMIN_TOKEN secret value
   --ingest-token <token>   Explicit INGEST_TOKEN secret value
   --rotate-tokens          Regenerate ADMIN_TOKEN and INGEST_TOKEN
@@ -34,7 +35,7 @@ function readFlagValue(argv, index, flag, inlineValue) {
 }
 
 export function parseArgs(argv = []) {
-  const options = { name: null, accountId: null, adminToken: null, ingestToken: null, rotateTokens: false, skipSecrets: false, dryRun: false, help: false };
+  const options = { name: null, accountId: null, cfApiToken: null, adminToken: null, ingestToken: null, rotateTokens: false, skipSecrets: false, dryRun: false, help: false };
   const boolFlags = { "-h": "help", "--help": "help", "--rotate-tokens": "rotateTokens", "--skip-secrets": "skipSecrets", "--dry-run": "dryRun" };
   for (let i = 0; i < argv.length; i++) {
     const raw = String(argv[i]);
@@ -43,7 +44,7 @@ export function parseArgs(argv = []) {
     const inlineValue = eqIndex !== -1 ? raw.slice(eqIndex + 1) : undefined;
     if (boolFlags[flag]) {
       options[boolFlags[flag]] = true;
-    } else if (flag === "--name" || flag === "--account-id" || flag === "--admin-token" || flag === "--ingest-token") {
+    } else if (flag === "--name" || flag === "--account-id" || flag === "--cf-api-token" || flag === "--admin-token" || flag === "--ingest-token") {
       const { value, nextIndex } = readFlagValue(argv, i, flag, inlineValue);
       i = nextIndex;
       if (flag === "--name") {
@@ -55,14 +56,15 @@ export function parseArgs(argv = []) {
         options.accountId = trimmed;
       } else {
         if (!value.trim()) throw new Error(`Invalid ${flag}: must not be empty.`);
-        options[flag === "--admin-token" ? "adminToken" : "ingestToken"] = value;
+        const field = flag === "--admin-token" ? "adminToken" : (flag === "--ingest-token" ? "ingestToken" : "cfApiToken");
+        options[field] = value;
       }
     } else {
       throw new Error(flag.startsWith("-") ? `Unknown option: ${flag}` : `Unexpected argument: ${raw}`);
     }
   }
-  if (options.skipSecrets && (options.rotateTokens || options.adminToken || options.ingestToken)) {
-    throw new Error("Cannot combine --skip-secrets with --rotate-tokens, --admin-token, or --ingest-token.");
+  if (options.skipSecrets && (options.rotateTokens || options.adminToken || options.ingestToken || options.cfApiToken)) {
+    throw new Error("Cannot combine --skip-secrets with --rotate-tokens, --cf-api-token, --admin-token, or --ingest-token.");
   }
   return options;
 }
@@ -81,6 +83,25 @@ export function resolveWranglerCommand(projectRoot, env = process.env, platform 
 
 export function isAuthenticated(whoamiOutput, exitCode) {
   return exitCode === 0 && !/not authenticated|not logged in/i.test(String(whoamiOutput || ""));
+}
+
+export function extractAccountIdFromWhoami(output) {
+  const clean = String(output || "").replace(ANSI_ESCAPE_RE, "");
+  const matches = clean.match(/\b[a-f0-9]{32}\b/gi) || [];
+  const unique = new Set(matches.map((id) => id.toLowerCase()));
+  return unique.size === 1 ? Array.from(unique)[0] : null;
+}
+
+export function readWorkerNameFromWranglerConfig(projectRoot, exists = existsSync, read = readFileSync) {
+  const configPath = path.join(projectRoot, "wrangler.jsonc");
+  if (!exists(configPath)) return null;
+  try {
+    const raw = read(configPath, "utf8");
+    const match = raw.match(/"name"\s*:\s*"([a-z0-9][a-z0-9-]{0,62})"/);
+    return match?.[1] || null;
+  } catch {
+    return null;
+  }
 }
 
 export function extractWorkerUrl(output) {
@@ -131,7 +152,8 @@ export function parseSecretNames(output) {
 
 export function buildSecretPlan({
   existingSecrets = new Set(), adminToken = null, ingestToken = null,
-  rotateTokens = false, generateToken = () => randomBytes(24).toString("hex")
+  accountId = null, explicitAccountId = false, workerName = null, explicitWorkerName = false,
+  cfApiToken = null, rotateTokens = false, generateToken = () => randomBytes(24).toString("hex")
 } = {}) {
   const toUpload = {};
   const tokens = {};
@@ -146,6 +168,15 @@ export function buildSecretPlan({
     } else {
       tokens[key] = { value: null, status: "preserved" };
     }
+  }
+  if (accountId && (explicitAccountId || !existingSecrets.has("CLOUDFLARE_ACCOUNT_ID"))) {
+    toUpload.CLOUDFLARE_ACCOUNT_ID = accountId;
+  }
+  if (workerName && (explicitWorkerName || !existingSecrets.has("CLOUDFLARE_WORKER_NAME"))) {
+    toUpload.CLOUDFLARE_WORKER_NAME = workerName;
+  }
+  if (cfApiToken) {
+    toUpload.CLOUDFLARE_API_TOKEN = cfApiToken;
   }
   return { toUpload, tokens };
 }
@@ -191,14 +222,17 @@ export function formatNextSteps(options) {
 
 async function ensureCloudflareAuth(run, wranglerCmd, cwd, env, log) {
   const whoami = await run(wranglerCmd, ["whoami"], { cwd, env });
-  if (isAuthenticated(`${whoami.stdout}\n${whoami.stderr}`, whoami.code)) return;
+  const initialOut = `${whoami.stdout}\n${whoami.stderr}`;
+  if (isAuthenticated(initialOut, whoami.code)) return initialOut;
   log("Not logged into Cloudflare. Opening browser for direct Cloudflare login (no GitHub required)...");
   const loginRes = await run(wranglerCmd, ["login"], { cwd, env, inherit: true });
   if (loginRes.code !== 0) throw new Error("Cloudflare login failed.");
   const verified = await run(wranglerCmd, ["whoami"], { cwd, env });
-  if (!isAuthenticated(`${verified.stdout}\n${verified.stderr}`, verified.code)) {
+  const verifiedOut = `${verified.stdout}\n${verified.stderr}`;
+  if (!isAuthenticated(verifiedOut, verified.code)) {
     throw new Error("Cloudflare authentication could not be verified after login.");
   }
+  return verifiedOut;
 }
 
 export async function runQuickDeploy(argv = process.argv.slice(2), deps = {}) {
@@ -211,7 +245,9 @@ export async function runQuickDeploy(argv = process.argv.slice(2), deps = {}) {
   const run = deps.run || spawnWrangler;
   const nameArgs = opts.name ? ["--name", opts.name] : [];
 
-  if (!opts.dryRun) await ensureCloudflareAuth(run, wranglerCmd, projectRoot, childEnv, log);
+  const whoamiOutput = opts.dryRun ? "" : await ensureCloudflareAuth(run, wranglerCmd, projectRoot, childEnv, log);
+  const resolvedAccountId = opts.accountId || childEnv.CLOUDFLARE_ACCOUNT_ID || extractAccountIdFromWhoami(whoamiOutput);
+  const resolvedWorkerName = opts.name || readWorkerNameFromWranglerConfig(projectRoot, deps.exists, deps.readFile);
 
   const outputFile = opts.dryRun ? null : (deps.outputFile || path.join(tmpdir(), `wrangler-deploy-${randomBytes(6).toString("hex")}.jsonl`));
   const deployEnv = outputFile ? { ...childEnv, WRANGLER_OUTPUT_FILE_PATH: outputFile } : childEnv;
@@ -236,7 +272,18 @@ export async function runQuickDeploy(argv = process.argv.slice(2), deps = {}) {
       if (listRes.code !== 0) throw new Error("Could not inspect existing Worker secrets. Re-run with --skip-secrets to skip secret management or --rotate-tokens to overwrite.");
       existingSecrets = parseSecretNames(listRes.stdout?.trim() ? listRes.stdout : listRes.stderr);
     }
-    const plan = buildSecretPlan({ existingSecrets, adminToken: opts.adminToken, ingestToken: opts.ingestToken, rotateTokens: opts.rotateTokens, generateToken: deps.generateToken });
+    const plan = buildSecretPlan({
+      existingSecrets,
+      adminToken: opts.adminToken,
+      ingestToken: opts.ingestToken,
+      accountId: resolvedAccountId,
+      explicitAccountId: Boolean(opts.accountId),
+      workerName: resolvedWorkerName,
+      explicitWorkerName: Boolean(opts.name),
+      cfApiToken: opts.cfApiToken,
+      rotateTokens: opts.rotateTokens,
+      generateToken: deps.generateToken
+    });
     tokens = plan.tokens;
     if (Object.keys(plan.toUpload).length > 0) {
       const bulkRes = await run(wranglerCmd, ["secret", "bulk", ...nameArgs], { cwd: projectRoot, env: childEnv, stdin: JSON.stringify(plan.toUpload) });

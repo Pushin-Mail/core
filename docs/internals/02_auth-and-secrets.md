@@ -26,7 +26,13 @@ When `env.AUTH_PROVIDER` is configured, `authorizeRequest()` delegates auth and 
 
 ## `SecretVault` and export hygiene
 
-[src/core/secret-vault.js](../../src/core/secret-vault.js) encrypts stored credentials with Web Crypto AES-256-GCM. `sanitizeSettingsForExport()` recursively strips vault and session keys on `GET /settings`, `GET /settings/export`, `POST /settings`, and `POST /settings/import`. Settings backup fields (`aiApiKey`, `notificationTargets`) remain gated behind `ADMIN_TOKEN`.
+[src/core/secret-vault.js](../../src/core/secret-vault.js) encrypts stored credentials with Web Crypto AES-256-GCM. `sanitizeSettingsForExport()` recursively strips vault, session, and updater credential keys on `GET /settings`, `GET /settings/export`, `POST /settings`, and `POST /settings/import`. Settings backup fields (`aiApiKey`, `notificationTargets`) remain gated behind `ADMIN_TOKEN`.
+
+## Self-update credential and supply-chain boundary
+
+- **Admin + CSRF gate.** All `/system/update/*` routes require `org_admin` via `authorizeRequest()` and enforce `isSameOriginRequest()` on cookie-authenticated mutations ([src/routes/update.js](../../src/routes/update.js)). `/system/update/cron` accepts `CRON_SECRET` / `UPDATE_CRON_SECRET` via `constantTimeEqual()` (or `org_admin` on `POST`).
+- **Env-first, non-exported credentials.** Updater tokens (`cloudflareApiToken`, `vercelDeployHookUrl`, `vercelToken`, `denoDeployToken`, `updateWebhookSecret`) live in a dedicated store key (`system:update:credentials`, encrypted via `SecretVault` when configured) and never appear in `/settings`, `/settings/export`, or `/system/update/status`. Precedence is strictly `env > ephemeral > stored` ([src/core/update-store.js](../../src/core/update-store.js)).
+- **Pinned source & mandatory Ed25519 signing.** `UPDATE_REPO` and `UPDATE_PUBLIC_KEYS` are env-only (never editable from `/settings`). Manifests fail closed unless signed by a trusted Ed25519 key in [src/core/update-keys.js](../../src/core/update-keys.js) (or `UPDATE_PUBLIC_KEYS`), and downloaded bundles must match exact byte size and SHA-256 digest before execution or upload ([src/core/update-verify.js](../../src/core/update-verify.js)).
 
 ## Inbound and connector trust boundaries
 

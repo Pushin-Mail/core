@@ -309,6 +309,7 @@ export const settingsClientScript = `
   };
 
   bindPipelineTests();
+  if (typeof bindUpdateControls === 'function') bindUpdateControls();
   el('toggleAuthDrawer').onclick = () => el('authDrawer').classList.toggle('hidden');
   el('showSettings').onclick = () => loadAll(false);
   el('signOutBtn').onclick = async () => {
@@ -417,6 +418,7 @@ export const settingsClientScript = `
   });
 
   const onAreaMutation = (e) => {
+    if (e.target.closest('#softwareUpdatesSection')) return;
     if (e.target.closest('section, details') && !e.target.id?.startsWith('test') && !e.target.id?.startsWith('msg')) markDirty();
   };
   el('settingsArea').addEventListener('input', onAreaMutation);
@@ -443,5 +445,6 @@ export const settingsClientScript = `
       cleanUrl.searchParams.delete('token');
       window.history.replaceState({}, '', cleanUrl.pathname + cleanUrl.search);
     }
+    if (loaded && typeof loadUpdateStatus === 'function') loadUpdateStatus(false);
   });
 `;

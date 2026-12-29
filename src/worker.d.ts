@@ -17,6 +17,7 @@ export declare function sendPushoverAlert(env: Env, payload: Partial<Notificatio
 declare const worker: {
   fetch(request: Request, env: Env, ctx?: ExecutionContext): Promise<Response>;
   email(message: ForwardableEmailMessage, env: Env, ctx?: ExecutionContext): Promise<void>;
+  scheduled(controller: ScheduledController, env: Env, ctx?: ExecutionContext): Promise<void>;
 };
 
 export default worker;

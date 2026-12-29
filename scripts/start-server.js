@@ -1,7 +1,10 @@
+import { spawn } from "node:child_process";
+import { handleRequest } from "../src/app.js";
 import { startNodeServer, createFileStore } from "../src/server.js";
 import { createMemoryStore, resolveStore } from "../src/core/store.js";
 import { createPersistentConversationBuffer } from "../src/core/stores/persistent-buffer.js";
 import { createNodeSqliteStore } from "../src/runtimes/sqlite-store.js";
+import { createNodeUpdateAdapter, startNodeAutoUpdateScheduler } from "../src/runtimes/node-updater.js";
 import { dispatchNotifications, getSettings } from "../src/core/settings.js";
 import { triageEnvelope } from "../src/core/triage.js";
 import { createStoreBackedDedupeStore } from "../src/core/sync-stores.js";
@@ -22,6 +25,8 @@ if (sqliteFile) {
 
 const enableBuffer = env.ENABLE_CONVERSATION_BUFFER === "true" || env.ENABLE_CONVERSATION_BUFFER === "1";
 const dedupeStore = createStoreBackedDedupeStore(store);
+let nodeUpdater = null;
+const activeModule = () => nodeUpdater?.getActiveModule?.() || { handleRequest, getSettings, triageEnvelope, dispatchNotifications };
 const runtimeEnv = {
   ...env,
   SETTINGS_STORE: store,
@@ -32,40 +37,123 @@ const runtimeEnv = {
       maxWaitMs: Number(env.BUFFER_MAX_WAIT_MS || 45000),
       alertCooldownMs: Number(env.BUFFER_ALERT_COOLDOWN_MS || 0),
       onFlush: async (batch) => {
-        const settings = await getSettings(runtimeEnv, batch.tenant);
-        return triageEnvelope(batch, runtimeEnv, {
+        const mod = activeModule();
+        const activeGetSettings = typeof mod.getSettings === "function" ? mod.getSettings : getSettings;
+        const activeTriageEnvelope = typeof mod.triageEnvelope === "function" ? mod.triageEnvelope : triageEnvelope;
+        const activeDispatch = typeof mod.dispatchNotifications === "function" ? mod.dispatchNotifications : dispatchNotifications;
+        const settings = await activeGetSettings(runtimeEnv, batch.tenant);
+        return activeTriageEnvelope(batch, runtimeEnv, {
           settings,
           tenant: batch.tenant,
           dedupeStore,
           cooldownTracker: runtimeEnv.CONVERSATION_BUFFER ?? undefined,
-          dispatchNotifications
+          dispatchNotifications: activeDispatch
         });
       },
       onBypass: async (envelope, { tenant }) => {
-        const settings = await getSettings(runtimeEnv, tenant);
-        return triageEnvelope(envelope, runtimeEnv, {
+        const mod = activeModule();
+        const activeGetSettings = typeof mod.getSettings === "function" ? mod.getSettings : getSettings;
+        const activeTriageEnvelope = typeof mod.triageEnvelope === "function" ? mod.triageEnvelope : triageEnvelope;
+        const activeDispatch = typeof mod.dispatchNotifications === "function" ? mod.dispatchNotifications : dispatchNotifications;
+        const settings = await activeGetSettings(runtimeEnv, tenant);
+        return activeTriageEnvelope(envelope, runtimeEnv, {
           settings,
           tenant,
           dedupeStore,
-          dispatchNotifications
+          dispatchNotifications: activeDispatch
         });
       }
     })
     : null
 };
 
-const server = await startNodeServer({ port, env: runtimeEnv });
+let server = null;
+let scheduler = { stop() {} };
+let shuttingDown = false;
+
+const closeResources = async (reason) => {
+  scheduler.stop();
+  if (runtimeEnv.CONVERSATION_BUFFER) {
+    await runtimeEnv.CONVERSATION_BUFFER.flushAll(reason);
+    runtimeEnv.CONVERSATION_BUFFER.dispose();
+  }
+  if (typeof store.close === "function") store.close();
+};
+
+const closeHttpServer = async () => {
+  if (!server) return;
+  await new Promise((resolve) => {
+    let settled = false;
+    const done = () => {
+      if (settled) return;
+      settled = true;
+      resolve(undefined);
+    };
+    const timer = setTimeout(() => {
+      if (typeof server.closeAllConnections === "function") server.closeAllConnections();
+      done();
+    }, 2000);
+    const timerHandle = Object(timer);
+    if (typeof timerHandle.unref === "function") timerHandle.unref();
+    if (typeof server.closeIdleConnections === "function") server.closeIdleConnections();
+    server.close(() => {
+      clearTimeout(timer);
+      done();
+    });
+  });
+};
+
+const finishExit = async () => {
+  await closeHttpServer();
+  process.exit(0);
+};
+
+nodeUpdater = createNodeUpdateAdapter({
+  env: runtimeEnv,
+  fallbackModule: { handleRequest, getSettings, triageEnvelope, dispatchNotifications },
+  onBeforeSwap: async () => {
+    if (runtimeEnv.CONVERSATION_BUFFER) {
+      await runtimeEnv.CONVERSATION_BUFFER.flushAll("update");
+    }
+  },
+  onRequestRestart: async ({ supervised }) => {
+    if (shuttingDown) return;
+    shuttingDown = true;
+    try {
+      await closeResources("update_restart");
+    } finally {
+      await closeHttpServer();
+      if (!supervised) {
+        const child = spawn(process.execPath, process.argv.slice(1), {
+          detached: true,
+          stdio: "inherit",
+          env: process.env
+        });
+        if (child && typeof child.unref === "function") child.unref();
+      }
+      process.exit(0);
+    }
+  }
+});
+
+await nodeUpdater.boot();
+Object.assign(runtimeEnv, { UPDATE_ADAPTER: nodeUpdater.adapter });
+
+server = await startNodeServer({
+  port,
+  env: runtimeEnv,
+  getHandler: () => nodeUpdater.getActiveModule().handleRequest
+});
+scheduler = startNodeAutoUpdateScheduler(runtimeEnv);
 console.log(`Email triage server listening on http://localhost:${port}`);
 
 const shutdown = async () => {
+  if (shuttingDown) return;
+  shuttingDown = true;
   try {
-    if (runtimeEnv.CONVERSATION_BUFFER) {
-      await runtimeEnv.CONVERSATION_BUFFER.flushAll("shutdown");
-      runtimeEnv.CONVERSATION_BUFFER.dispose();
-    }
-    if (typeof store.close === "function") store.close();
+    await closeResources("shutdown");
   } finally {
-    server.close(() => process.exit(0));
+    finishExit();
   }
 };
 

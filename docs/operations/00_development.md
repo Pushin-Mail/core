@@ -31,19 +31,35 @@ Testing rules, CI `node-compat` constraints, and review expectations live in [05
 - Run `npm run tail` to stream real-time production logs during debugging or **live** **canary** runs.
 - Unhandled pipeline failures invoke `notifyFailure()` (`Email Triage Failed`) when `notifyOnError !== false`.
 
+## Signed Update Keys & Rotation
+
+The rolling `latest` release job in [.github/workflows/ci.yml](../../.github/workflows/ci.yml) requires an Ed25519 signing key (`UPDATE_SIGNING_PRIVATE_KEY`) and fails closed on `Pushin-Mail/core` when absent (skipping cleanly on forks).
+
+1. **Generate a keypair privately on your machine:**
+   ```bash
+   npm run update:keygen
+   ```
+2. Commit the printed `keyId` → base64 SPKI public key entry into `PINNED_UPDATE_PUBLIC_KEYS` in [src/core/update-keys.js](../../src/core/update-keys.js).
+3. Store the printed JSON secret (`{"keyId":"...","privateKey":"..."}`) in GitHub Actions without exposing it in chat or logs:
+   ```bash
+   gh secret set UPDATE_SIGNING_PRIVATE_KEY --repo Pushin-Mail/core
+   ```
+4. **Key rotation:** Add the new `keyId` alongside the existing entry in `src/core/update-keys.js` and ship it, switch `UPDATE_SIGNING_PRIVATE_KEY` to the new keypair, and retire the old `keyId` once deployments have updated.
+
 ## Rollback and Recovery
 
-1. **Roll back a Cloudflare Worker deployment** (assuming compatible `SETTINGS_KV` and `AI` bindings):
+1. **One-click UI rollback:** On Cloudflare Workers and Node.js/Docker, click **Rollback** under **Software Updates** in `/settings` (Vercel and Deno link directly to their deployment dashboards).
+2. **Roll back a Cloudflare Worker deployment** (assuming compatible `SETTINGS_KV` and `AI` bindings):
    ```bash
    npx wrangler deployments
    npx wrangler rollback
    # Or target a specific version non-interactively:
    npx wrangler rollback <VERSION_ID> --message "Revert <reason>"
    ```
-2. **Revert in Git and verify offline checks:**
+3. **Revert in Git and verify offline checks:**
    ```bash
    git revert <commit-sha>
    npm run check
    ```
-3. **Restore configuration:** Export settings via `GET /settings/export` before risky edits and restore via `POST /settings/import`. For Node.js/Docker, restore your `DATA_FILE` or `SQLITE_FILE` backup with restricted filesystem permissions.
-4. **Close the feedback loop:** Follow the incident-to-rule loop in [05_testing-and-review.md](../internals/05_testing-and-review.md#incident-to-rule-loop) (add an **offline** regression test in `test/` and append a 1-line check to [REVIEW.md#learned-rules](../../REVIEW.md#learned-rules) for recurring classes).
+4. **Restore configuration:** Export settings via `GET /settings/export` before risky edits and restore via `POST /settings/import`. For Node.js/Docker, restore your `DATA_FILE` or `SQLITE_FILE` backup with restricted filesystem permissions.
+5. **Close the feedback loop:** Follow the incident-to-rule loop in [05_testing-and-review.md](../internals/05_testing-and-review.md#incident-to-rule-loop) (add an **offline** regression test in `test/` and append a 1-line check to [REVIEW.md#learned-rules](../../REVIEW.md#learned-rules) for recurring classes).
