@@ -5,6 +5,9 @@ import { createMemoryStore, resolveStore } from "../src/core/store.js";
 import { createPersistentConversationBuffer } from "../src/core/stores/persistent-buffer.js";
 import { createNodeSqliteStore } from "../src/runtimes/sqlite-store.js";
 import { createNodeUpdateAdapter, startNodeAutoUpdateScheduler } from "../src/runtimes/node-updater.js";
+import { createNodeImapTransport } from "../src/runtimes/node-imap-transport.js";
+import { createNodeDnsResolver } from "../src/runtimes/node-dns.js";
+import { createNodeConnectorSupervisor } from "../src/runtimes/node-connector-supervisor.js";
 import { dispatchNotifications, getSettings } from "../src/core/settings.js";
 import { triageEnvelope } from "../src/core/triage.js";
 import { createStoreBackedDedupeStore } from "../src/core/sync-stores.js";
@@ -31,6 +34,8 @@ const runtimeEnv = {
   ...env,
   SETTINGS_STORE: store,
   DEDUPE_STORE: dedupeStore,
+  IMAP_TRANSPORT_FACTORY: createNodeImapTransport,
+  DNS_RESOLVER: createNodeDnsResolver(),
   CONVERSATION_BUFFER: enableBuffer
     ? createPersistentConversationBuffer(store, {
       debounceMs: Number(env.BUFFER_DEBOUNCE_MS || 10000),
@@ -69,10 +74,12 @@ const runtimeEnv = {
 
 let server = null;
 let scheduler = { stop() {} };
+let connectorSupervisor = { stop: async () => {}, reload: async () => {}, start: async () => {} };
 let shuttingDown = false;
 
 const closeResources = async (reason) => {
   scheduler.stop();
+  await connectorSupervisor.stop();
   if (runtimeEnv.CONVERSATION_BUFFER) {
     await runtimeEnv.CONVERSATION_BUFFER.flushAll(reason);
     runtimeEnv.CONVERSATION_BUFFER.dispose();
@@ -112,6 +119,7 @@ nodeUpdater = createNodeUpdateAdapter({
   env: runtimeEnv,
   fallbackModule: { handleRequest, getSettings, triageEnvelope, dispatchNotifications },
   onBeforeSwap: async () => {
+    await connectorSupervisor.stop();
     if (runtimeEnv.CONVERSATION_BUFFER) {
       await runtimeEnv.CONVERSATION_BUFFER.flushAll("update");
     }
@@ -138,6 +146,8 @@ nodeUpdater = createNodeUpdateAdapter({
 
 await nodeUpdater.boot();
 Object.assign(runtimeEnv, { UPDATE_ADAPTER: nodeUpdater.adapter });
+connectorSupervisor = createNodeConnectorSupervisor(runtimeEnv);
+Object.assign(runtimeEnv, { EMAIL_SYNC_SUPERVISOR: connectorSupervisor });
 
 server = await startNodeServer({
   port,
@@ -145,6 +155,7 @@ server = await startNodeServer({
   getHandler: () => nodeUpdater.getActiveModule().handleRequest
 });
 scheduler = startNodeAutoUpdateScheduler(runtimeEnv);
+await connectorSupervisor.start();
 console.log(`Email triage server listening on http://localhost:${port}`);
 
 const shutdown = async () => {

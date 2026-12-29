@@ -7,6 +7,8 @@ import { evaluatePreRules, isWithinQuietHours, matchesConversationPattern, match
 import { createConversationBuffer, evaluateStructuralFilter, resolveBatchMode } from "../src/core/conversation-buffer.js";
 import { composePrompt, normalizePromptProfile, projectProfileForDecisionModel, renderLegacyPrompt } from "../src/core/prompt-profile.js";
 import { buildEmailTitle, composeBoundedMessage, formatShortSender, truncateText, truncateUtf8Bytes } from "../src/core/notification-format.js";
+import { EMAIL_PROVIDER_CATALOG, EMAIL_PROVIDER_CATALOG_VERSION, lookupProviderByDomain, lookupProviderByMxHosts } from "../src/connectors/email/provider-catalog.js";
+import { parseAutoconfigXml } from "../src/connectors/email/discovery.js";
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const conformanceDir = path.join(repoRoot, "conformance");
@@ -32,7 +34,7 @@ test("conformance manifest lists all suites", () => {
   const manifest = loadFixture("manifest.json");
   assert.equal(manifest.schemaVersion, "1.0");
   assert.equal(manifest.owner, "@pushin-mail/core");
-  assert.deepEqual(manifest.suites, ["rules.json", "conversation-buffer.json", "prompt-profile.json", "notification-format.json", "mobile-e2ee.json"]);
+  assert.deepEqual(manifest.suites, ["rules.json", "conversation-buffer.json", "prompt-profile.json", "notification-format.json", "mobile-e2ee.json", "email-providers.json"]);
 });
 
 test("conformance rules.json matches rules engine", () => {
@@ -223,4 +225,24 @@ test("conformance mobile-e2ee.json matches AES-256-GCM framing and rejects tampe
     key,
     tampered
   ));
+});
+
+test("conformance email-providers.json matches catalog, domain, MX, and autoconfig vectors", () => {
+  const fixture = loadFixture("email-providers.json");
+  assert.equal(fixture.catalogVersion, EMAIL_PROVIDER_CATALOG_VERSION);
+  assert.deepEqual(fixture.providers, EMAIL_PROVIDER_CATALOG);
+  for (const c of fixture.domainLookupCases) {
+    const actual = lookupProviderByDomain(c.domain);
+    assert.equal(actual ? actual.id : null, c.expectedProviderId, c.name);
+    if (c.expectedTier) assert.equal(actual?.tier, c.expectedTier, c.name);
+    if (c.expectedRegion) assert.equal(actual?.region, c.expectedRegion, c.name);
+  }
+  for (const c of fixture.mxLookupCases) {
+    const actual = lookupProviderByMxHosts(c.mxHosts);
+    assert.equal(actual ? actual.id : null, c.expectedProviderId, c.name);
+    if (c.expectedRegion) assert.equal(actual?.region, c.expectedRegion, c.name);
+  }
+  for (const c of fixture.autoconfigXmlCases) {
+    assert.deepEqual(parseAutoconfigXml(c.xml), c.expected, c.name);
+  }
 });

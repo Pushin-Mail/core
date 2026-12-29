@@ -1,6 +1,8 @@
 import { handleRequest } from "../app.js";
 import { createMemoryStore, resolveStore } from "../core/store.js";
+import { runScheduledEmailSync } from "../core/email-sync.js";
 import { runScheduledUpdateCheck } from "../core/update-manager.js";
+import { createDenoImapTransport } from "./deno-imap-transport.js";
 
 export function createDenoKvStore(kv, options = {}) {
   const prefix = Array.isArray(options.prefix) ? options.prefix : [String(options.prefix || "triage")];
@@ -45,7 +47,23 @@ function buildDenoEnv(baseEnv, kv) {
       merged.SETTINGS_STORE = resolveStore(merged) || createMemoryStore();
     }
   }
+  if (!merged.IMAP_TRANSPORT_FACTORY) {
+    merged.IMAP_TRANSPORT_FACTORY = createDenoImapTransport;
+  }
   return merged;
+}
+
+export function startDenoEmailSyncCron(env) {
+  const deno = globalThis.Deno;
+  if (typeof deno?.cron !== "function") return false;
+  deno.cron("pushin-mail-email-sync", "*/2 * * * *", async () => {
+    try {
+      await runScheduledEmailSync(env);
+    } catch (err) {
+      console.error("Deno email sync error:", err);
+    }
+  });
+  return true;
 }
 
 export function startDenoAutoUpdateCron(env) {
@@ -66,6 +84,7 @@ export function createDenoHandler(options = {}) {
   const env = buildDenoEnv(options.env, options.kv);
   if (options.enableAutoUpdateCron === true) {
     startDenoAutoUpdateCron(env);
+    startDenoEmailSyncCron(env);
   }
   return (request) => handleRequest(request, env);
 }

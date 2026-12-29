@@ -9,6 +9,10 @@ import { createMemorySecretVault } from "../src/core/secret-vault.js";
 import { createMemoryDedupeStore } from "../src/core/sync-stores.js";
 import { createConnectorRunner } from "../src/connectors/base.js";
 import { createNodeImapTransport } from "../src/runtimes/node-imap-transport.js";
+import { createZohoConnector } from "../src/connectors/email/zoho.js";
+import { discoverEmailProvider, parseAutoconfigXml } from "../src/connectors/email/discovery.js";
+import { createCloudflareImapTransport } from "../src/runtimes/cloudflare-imap-transport.js";
+import { createDenoImapTransport } from "../src/runtimes/deno-imap-transport.js";
 
 const mockTokenManager = { getAccessToken: async () => "access-tok" };
 
@@ -206,4 +210,274 @@ test("IMAP extracts BODY[] literals, sanitizes CRLF, reads SecretVault, and runn
   await assert.rejects(() => runner.processEnvelope({ source: { kind: "email", provider: "imap" }, messageId: "m-retry", bodyText: "hi" }), /transient/);
   const retry = await runner.processEnvelope({ source: { kind: "email", provider: "imap" }, messageId: "m-retry", bodyText: "hi" });
   assert.deepEqual(retry, { ok: true });
+});
+
+test("Zoho Mail connector bootstraps cursor, avoids empty-poll writes, fetches recent, and tags 401", async () => {
+  let writes = 0;
+  const baseStore = createMemorySyncCursorStore();
+  const cursorStore = {
+    getCursor: (s) => baseStore.getCursor(s),
+    setCursor: async (s, c) => { writes++; return baseStore.setCursor(s, c); },
+    deleteCursor: (s) => baseStore.deleteCursor(s)
+  };
+  let statusMode = "ok";
+  let messages = [{ messageId: "100", folderId: "f1", receivedTime: 1000, fromAddress: "a@zoho.eu", subject: "Old", summary: "Hi" }];
+  const zoho = createZohoConnector({
+    tokenManager: mockTokenManager,
+    region: "eu",
+    cursorStore,
+    fetch: async (url) => {
+      if (statusMode === "401") return new Response(JSON.stringify({ data: { errorCode: "INVALID_OAUTHTOKEN" } }), { status: 401 });
+      if (url.includes("/accounts?")) return new Response(JSON.stringify({ data: [{ accountId: "z1" }] }));
+      if (url.endsWith("/accounts")) return new Response(JSON.stringify({ data: [{ accountId: "z1" }] }));
+      if (url.includes("/folders") && !url.includes("/content")) return new Response(JSON.stringify({ data: [{ folderId: "f1", folderName: "Inbox", folderType: "Inbox" }] }));
+      if (url.includes("/content")) return new Response(JSON.stringify({ data: { content: "Full Zoho Body" } }));
+      if (url.includes("/messages/view")) return new Response(JSON.stringify({ data: messages }));
+      return new Response(JSON.stringify({ data: [] }));
+    }
+  });
+
+  await zoho.bootstrapCursor();
+  assert.equal(writes, 1);
+
+  const empty = await zoho.syncNew();
+  assert.equal(empty.envelopes.length, 0);
+  assert.equal(writes, 1);
+
+  messages = [{ messageId: "101", folderId: "f1", receivedTime: 2000, fromAddress: "boss@zoho.eu", subject: "New" }, ...messages];
+  const next = await zoho.syncNew();
+  assert.equal(next.envelopes.length, 1);
+  assert.equal(next.envelopes[0].bodyText, "Full Zoho Body");
+  assert.equal(writes, 2);
+
+  const recent = await zoho.fetchRecent(2);
+  assert.equal(recent.length, 2);
+  assert.equal(writes, 2);
+
+  statusMode = "401";
+  await assert.rejects(() => zoho.syncNew(), (err) => err.code === "auth_expired" && err.statusCode === 401);
+});
+
+test("Gmail, MS Graph, and JMAP avoid cursor writes on empty polls", async () => {
+  const wrapCounter = () => {
+    const base = createMemorySyncCursorStore();
+    let writes = 0;
+    return {
+      get writes() { return writes; },
+      getCursor: (s) => base.getCursor(s),
+      setCursor: async (s, c) => { writes++; return base.setCursor(s, c); },
+      deleteCursor: (s) => base.deleteCursor(s)
+    };
+  };
+
+  const gCursor = wrapCounter();
+  let gMode = "bump";
+  const gmail = createGmailConnector({
+    tokenManager: mockTokenManager,
+    cursorStore: gCursor,
+    fetch: async (url) => {
+      if (url.includes("/profile")) return new Response(JSON.stringify({ historyId: "200" }));
+      if (gMode === "404") return new Response(JSON.stringify({ error: { message: "History expired" } }), { status: 404 });
+      return new Response(JSON.stringify({ historyId: "205", history: [] }));
+    }
+  });
+  await gmail.bootstrapCursor();
+  assert.equal(gCursor.writes, 1);
+  await gmail.syncHistory();
+  assert.equal(gCursor.writes, 1);
+  gMode = "404";
+  const reboot = await gmail.syncHistory();
+  assert.equal(reboot.rebootstrapped, true);
+  assert.equal(reboot.historyId, "200");
+  assert.equal(gCursor.writes, 2);
+
+  const mCursor = wrapCounter();
+  const graph = createMsGraphConnector({
+    tokenManager: mockTokenManager,
+    cursorStore: mCursor,
+    fetch: async () => new Response(JSON.stringify({ value: [], "@odata.deltaLink": "https://graph.microsoft.com/v1.0/delta?tok=same" }))
+  });
+  await graph.bootstrapCursor();
+  assert.equal(mCursor.writes, 1);
+  await graph.syncDelta();
+  assert.equal(mCursor.writes, 1);
+
+  const jCursor = wrapCounter();
+  let jPhase = "boot";
+  const jmap = createJmapConnector({
+    origin: "https://jmap.example.com",
+    token: "jt",
+    cursorStore: jCursor,
+    fetch: async (url) => {
+      if (url.includes(".well-known/jmap")) return new Response(JSON.stringify({ apiUrl: "https://jmap.example.com/api", primaryAccounts: { "urn:ietf:params:jmap:mail": "a1" } }));
+      if (jPhase === "boot") return new Response(JSON.stringify({ methodResponses: [["Email/query", { queryState: "s1" }, "q1"], ["Email/get", { state: "s1", list: [] }, "g0"]] }));
+      return new Response(JSON.stringify({ methodResponses: [["Email/changes", { newState: "s2" }, "c1"], ["Email/get", { state: "s2", list: [] }, "g1"]] }));
+    }
+  });
+  await jmap.bootstrapCursor();
+  assert.equal(jCursor.writes, 1);
+  jPhase = "poll";
+  await jmap.syncChanges();
+  assert.equal(jCursor.writes, 1);
+});
+
+test("discoverEmailProvider resolves offline catalog, well-known JMAP, autoconfig XML, MX, SRV, and manual fallback", async () => {
+  let fetched = 0;
+  const gmailHit = await discoverEmailProvider("alice@gmail.com", { fetch: async () => { fetched++; return new Response(""); } });
+  assert.equal(gmailHit.providerId, "gmail");
+  assert.equal(gmailHit.source, "catalog");
+  assert.equal(fetched, 0);
+
+  const jmapHit = await discoverEmailProvider("alice@jmap.example.org", {
+    fetch: async (url) => (url.endsWith("/.well-known/jmap") ? new Response(JSON.stringify({ apiUrl: "https://jmap.example.org/api" })) : new Response("", { status: 404 }))
+  });
+  assert.equal(jmapHit.source, "well_known_jmap");
+  assert.equal(jmapHit.origin, "https://jmap.example.org");
+
+  const acHit = await discoverEmailProvider("alice@ac.example.org", {
+    fetch: async (url) => (url.includes("config-v1.1.xml")
+      ? new Response('<clientConfig version="1.1"><emailProvider id="ac"><incomingServer type="imap"><hostname>imap.ac.example.org</hostname><port>993</port><socketType>SSL</socketType></incomingServer></emailProvider></clientConfig>')
+      : new Response("", { status: 404 }))
+  });
+  assert.equal(acHit.source, "autoconfig");
+  assert.equal(acHit.host, "imap.ac.example.org");
+
+  const mxHit = await discoverEmailProvider("ceo@company.example.org", {
+    fetch: async () => new Response("", { status: 404 }),
+    dnsResolver: { resolveMx: async () => [{ exchange: "aspmx.l.google.com", priority: 10 }] }
+  });
+  assert.equal(mxHit.source, "mx");
+  assert.equal(mxHit.providerId, "gmail");
+
+  const srvHit = await discoverEmailProvider("dev@srv.example.org", {
+    fetch: async () => new Response("", { status: 404 }),
+    dnsResolver: {
+      resolveMx: async () => [],
+      resolveSrv: async (name) => (name.startsWith("_imaps") ? [{ name: "mail.srv.example.org", port: 993, priority: 0, weight: 1 }] : [])
+    }
+  });
+  assert.equal(srvHit.source, "srv");
+  assert.equal(srvHit.host, "mail.srv.example.org");
+
+  const urls = [];
+  const manual = await discoverEmailProvider("nobody@unknown.example.org", {
+    fetch: async (url) => { urls.push(url); return new Response("", { status: 404 }); }
+  });
+  assert.equal(manual.source, "manual");
+  assert.ok(urls.every((u) => !u.includes("thunderbird.net")));
+});
+
+test("Cloudflare and Deno IMAP transports frame tagged responses over streams", async () => {
+  const makeStreamSocket = () => {
+    let controllerRef = null;
+    const readable = new ReadableStream({ start(c) { controllerRef = c; } });
+    const writable = new globalThis.WritableStream({
+      write(chunk) {
+        const cmd = new TextDecoder().decode(chunk);
+        const tag = cmd.split(" ")[0];
+        controllerRef.enqueue(new TextEncoder().encode(`* OK ready\r\n${tag} OK done\r\n`));
+      }
+    });
+    return { readable, writable, opened: Promise.resolve(), close: async () => {} };
+  };
+
+  const cfTransport = await createCloudflareImapTransport({
+    host: "imap.example.com",
+    connect: () => makeStreamSocket()
+  });
+  assert.ok((await cfTransport.sendCommand("A1", "NOOP")).includes("A1 OK done"));
+  await cfTransport.close();
+
+  const denoTransport = await createDenoImapTransport({
+    host: "imap.example.com",
+    connectTls: async () => makeStreamSocket()
+  });
+  assert.ok((await denoTransport.sendCommand("B1", "NOOP")).includes("B1 OK done"));
+  await denoTransport.close();
+
+  const localXml = '<clientConfig version="1.1"><emailProvider id="lan"><incomingServer type="imap"><hostname>mail.internal.local</hostname><port>993</port><socketType>SSL</socketType></incomingServer></emailProvider></clientConfig>';
+  assert.equal(parseAutoconfigXml(localXml), null);
+  assert.equal(parseAutoconfigXml(localXml.replace("mail.internal.local", "mail.internal.LOCAL")), null);
+  assert.equal(parseAutoconfigXml(localXml.replace("mail.internal.local", "foo.LOCALHOST")), null);
+
+  const preListeners = {};
+  let preDestroyed = false;
+  const preAbortTransport = await createNodeImapTransport({
+    socket: {
+      on(evt, fn) { preListeners[evt] = fn; },
+      write() {},
+      end() {},
+      destroy() { preDestroyed = true; }
+    }
+  });
+  const preAc = new AbortController();
+  const preStart = Date.now();
+  setTimeout(() => preAc.abort(), 15);
+  assert.equal(await preAbortTransport.idle(60000, { signal: preAc.signal, doneTimeoutMs: 500 }), false);
+  assert.equal(preDestroyed, true);
+  assert.ok(Date.now() - preStart < 300);
+
+  const doneListeners = {};
+  let doneDestroyed = false;
+  const doneTimeoutTransport = await createNodeImapTransport({
+    socket: {
+      on(evt, fn) { doneListeners[evt] = fn; },
+      write(chunk) {
+        if (chunk.includes("IDLE\r\n")) {
+          doneListeners.data(new TextEncoder().encode("+ idling\r\n* 1 EXISTS\r\n"));
+        }
+      },
+      end() {},
+      destroy() { doneDestroyed = true; }
+    }
+  });
+  await assert.rejects(() => doneTimeoutTransport.idle(60000, { doneTimeoutMs: 30 }), /DONE timed out/);
+  assert.equal(doneDestroyed, true);
+
+  let hsDestroyed = false;
+  const hsTimeoutTransport = await createNodeImapTransport({
+    socket: {
+      on() {},
+      write() {},
+      end() {},
+      destroy() { hsDestroyed = true; }
+    }
+  });
+  await assert.rejects(() => hsTimeoutTransport.idle(60000, { doneTimeoutMs: 30 }), /handshake timed out/);
+  assert.equal(hsDestroyed, true);
+
+  const rejectListeners = {};
+  let rejectDestroyed = false;
+  const rejectTransport = await createNodeImapTransport({
+    socket: {
+      on(evt, fn) { rejectListeners[evt] = fn; },
+      write(chunk) {
+        if (chunk.includes("IDLE\r\n")) rejectListeners.data(new TextEncoder().encode("IDLE1 NO disabled\r\n"));
+      },
+      end() {},
+      destroy() { rejectDestroyed = true; }
+    }
+  });
+  await assert.rejects(() => rejectTransport.idle(60000, { doneTimeoutMs: 500 }), /IDLE rejected by server/);
+  assert.equal(rejectDestroyed, true);
+
+  const listeners = {};
+  let destroyed = false;
+  const abortTransport = await createNodeImapTransport({
+    socket: {
+      on(evt, fn) { listeners[evt] = fn; },
+      write(chunk) {
+        if (chunk.includes("IDLE\r\n")) listeners.data(new TextEncoder().encode("+ idling\r\n"));
+      },
+      end() {},
+      destroy() { destroyed = true; }
+    }
+  });
+  const ac = new AbortController();
+  const startedAt = Date.now();
+  setTimeout(() => ac.abort(), 15);
+  const woke = await abortTransport.idle(60000, { signal: ac.signal });
+  assert.equal(woke, false);
+  assert.equal(destroyed, true);
+  assert.ok(Date.now() - startedAt < 300);
 });

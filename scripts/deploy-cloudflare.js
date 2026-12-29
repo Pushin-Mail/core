@@ -16,6 +16,7 @@ Options:
   --cf-api-token <token>   Cloudflare API token for in-app self-updates
   --admin-token <token>    Explicit ADMIN_TOKEN secret value
   --ingest-token <token>   Explicit INGEST_TOKEN secret value
+  --secret-vault-key <key> Explicit SECRET_VAULT_KEY secret value
   --rotate-tokens          Regenerate ADMIN_TOKEN and INGEST_TOKEN
   --skip-secrets           Skip reading and uploading Worker secrets
   --dry-run                Validate bundle via wrangler deploy --dry-run
@@ -35,7 +36,7 @@ function readFlagValue(argv, index, flag, inlineValue) {
 }
 
 export function parseArgs(argv = []) {
-  const options = { name: null, accountId: null, cfApiToken: null, adminToken: null, ingestToken: null, rotateTokens: false, skipSecrets: false, dryRun: false, help: false };
+  const options = { name: null, accountId: null, cfApiToken: null, adminToken: null, ingestToken: null, secretVaultKey: null, rotateTokens: false, skipSecrets: false, dryRun: false, help: false };
   const boolFlags = { "-h": "help", "--help": "help", "--rotate-tokens": "rotateTokens", "--skip-secrets": "skipSecrets", "--dry-run": "dryRun" };
   for (let i = 0; i < argv.length; i++) {
     const raw = String(argv[i]);
@@ -44,7 +45,7 @@ export function parseArgs(argv = []) {
     const inlineValue = eqIndex !== -1 ? raw.slice(eqIndex + 1) : undefined;
     if (boolFlags[flag]) {
       options[boolFlags[flag]] = true;
-    } else if (flag === "--name" || flag === "--account-id" || flag === "--cf-api-token" || flag === "--admin-token" || flag === "--ingest-token") {
+    } else if (flag === "--name" || flag === "--account-id" || flag === "--cf-api-token" || flag === "--admin-token" || flag === "--ingest-token" || flag === "--secret-vault-key") {
       const { value, nextIndex } = readFlagValue(argv, i, flag, inlineValue);
       i = nextIndex;
       if (flag === "--name") {
@@ -56,15 +57,17 @@ export function parseArgs(argv = []) {
         options.accountId = trimmed;
       } else {
         if (!value.trim()) throw new Error(`Invalid ${flag}: must not be empty.`);
-        const field = flag === "--admin-token" ? "adminToken" : (flag === "--ingest-token" ? "ingestToken" : "cfApiToken");
+        const field = flag === "--admin-token"
+          ? "adminToken"
+          : (flag === "--ingest-token" ? "ingestToken" : (flag === "--secret-vault-key" ? "secretVaultKey" : "cfApiToken"));
         options[field] = value;
       }
     } else {
       throw new Error(flag.startsWith("-") ? `Unknown option: ${flag}` : `Unexpected argument: ${raw}`);
     }
   }
-  if (options.skipSecrets && (options.rotateTokens || options.adminToken || options.ingestToken || options.cfApiToken)) {
-    throw new Error("Cannot combine --skip-secrets with --rotate-tokens, --cf-api-token, --admin-token, or --ingest-token.");
+  if (options.skipSecrets && (options.rotateTokens || options.adminToken || options.ingestToken || options.secretVaultKey || options.cfApiToken)) {
+    throw new Error("Cannot combine --skip-secrets with --rotate-tokens, --cf-api-token, --admin-token, --ingest-token, or --secret-vault-key.");
   }
   return options;
 }
@@ -151,7 +154,7 @@ export function parseSecretNames(output) {
 }
 
 export function buildSecretPlan({
-  existingSecrets = new Set(), adminToken = null, ingestToken = null,
+  existingSecrets = new Set(), adminToken = null, ingestToken = null, secretVaultKey = null,
   accountId = null, explicitAccountId = false, workerName = null, explicitWorkerName = false,
   cfApiToken = null, rotateTokens = false, generateToken = () => randomBytes(24).toString("hex")
 } = {}) {
@@ -168,6 +171,11 @@ export function buildSecretPlan({
     } else {
       tokens[key] = { value: null, status: "preserved" };
     }
+  }
+  if (secretVaultKey) {
+    toUpload.SECRET_VAULT_KEY = secretVaultKey;
+  } else if (!existingSecrets.has("SECRET_VAULT_KEY")) {
+    toUpload.SECRET_VAULT_KEY = generateToken();
   }
   if (accountId && (explicitAccountId || !existingSecrets.has("CLOUDFLARE_ACCOUNT_ID"))) {
     toUpload.CLOUDFLARE_ACCOUNT_ID = accountId;
@@ -217,7 +225,7 @@ export function formatNextSteps(options) {
   const note = skipSecrets
     ? "\nSecrets skipped (--skip-secrets). Ensure ADMIN_TOKEN and INGEST_TOKEN are configured."
     : (preserved ? "\nExisting secrets preserved; re-run with --rotate-tokens to regenerate." : "");
-  return `\nDeploy complete!\nWorker URL: ${baseUrl}\nSettings UI: ${baseUrl}/settings?token=${adminToken}\nWebhook Ingest URL: ${baseUrl}/inbound/email?token=${ingestToken} (also visible inside /settings; prefer X-Ingest-Token header where supported)\nNote: printed URLs contain plaintext tokens — keep terminal/CI logs private.${note}\n\nNext steps:\n1. Open and bookmark the Settings UI URL.\n2. Pick a push channel (ntfy, Pushover, Telegram, Discord, Slack, etc.), click Test, and save your settings.\n3. Run a quick email test, then connect CloudMailin/Resend Inbound or Cloudflare Email Routing.`;
+  return `\nDeploy complete!\nWorker URL: ${baseUrl}\nSettings UI: ${baseUrl}/settings?token=${adminToken}\nWebhook Ingest URL: ${baseUrl}/inbound/email?token=${ingestToken} (also visible inside /settings; prefer X-Ingest-Token header where supported)\nNote: printed URLs contain plaintext tokens — keep terminal/CI logs private.${note}\n\nNext steps:\n1. Open and bookmark the Settings UI URL.\n2. Pick a push channel (ntfy, Pushover, Telegram, Discord, Slack, etc.), click Test, and save your settings.\n3. Run a quick email test, then sign in directly to your email in /settings (or connect forwarding / Cloudflare Email Routing).`;
 }
 
 async function ensureCloudflareAuth(run, wranglerCmd, cwd, env, log) {
@@ -266,16 +274,14 @@ export async function runQuickDeploy(argv = process.argv.slice(2), deps = {}) {
   const workerUrl = fileWorkerUrl || extractWorkerUrl(`${deployRes.stdout}\n${deployRes.stderr}`);
   let tokens = {};
   if (!opts.dryRun && !opts.skipSecrets) {
-    let existingSecrets = new Set();
-    if (!opts.rotateTokens) {
-      const listRes = await run(wranglerCmd, ["secret", "list", "--format", "json", ...nameArgs], { cwd: projectRoot, env: childEnv });
-      if (listRes.code !== 0) throw new Error("Could not inspect existing Worker secrets. Re-run with --skip-secrets to skip secret management or --rotate-tokens to overwrite.");
-      existingSecrets = parseSecretNames(listRes.stdout?.trim() ? listRes.stdout : listRes.stderr);
-    }
+    const listRes = await run(wranglerCmd, ["secret", "list", "--format", "json", ...nameArgs], { cwd: projectRoot, env: childEnv });
+    if (listRes.code !== 0) throw new Error("Could not inspect existing Worker secrets. Re-run with --skip-secrets to skip secret management.");
+    const existingSecrets = parseSecretNames(listRes.stdout?.trim() ? listRes.stdout : listRes.stderr);
     const plan = buildSecretPlan({
       existingSecrets,
       adminToken: opts.adminToken,
       ingestToken: opts.ingestToken,
+      secretVaultKey: opts.secretVaultKey,
       accountId: resolvedAccountId,
       explicitAccountId: Boolean(opts.accountId),
       workerName: resolvedWorkerName,

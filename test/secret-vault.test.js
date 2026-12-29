@@ -81,6 +81,8 @@ test("resolveSecretVault and sanitizeSettingsForExport exclude vault entries fro
   assert.ok(resolveSecretVault({ SECRET_VAULT_KEY: "k1" }, store));
   assert.equal(resolveSecretVault({}, store), null);
   assert.equal("mtprotoSession" in sanitizeSettingsForExport({ a: 1, mtprotoSession: "x" }), false);
+  const stripped = sanitizeSettingsForExport({ emailSources: [1], oauthAppCredentials: {}, refreshToken: "r", accessToken: "a", appPassword: "p", clientSecret: "s", e2eeKey: "k", keep: true });
+  assert.deepEqual(stripped, { keep: true });
 
   const env = { ADMIN_TOKEN: "adm", INGEST_TOKEN: "ing", SETTINGS_STORE: store };
   const jsonRes = await (await handleRequest(new Request("https://ex.com/settings", { headers: { "X-Admin-Token": "adm", Accept: "application/json" } }), env)).json();

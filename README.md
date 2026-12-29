@@ -4,7 +4,7 @@ AI email and multi-source message triage that filters noise with deterministic r
 
 ## How It Works
 
-1. Messages arrive via Cloudflare Email Routing, HTTP webhooks (`POST /inbound/email` for email or `POST /inbound/message` for chat/events/notifications), or direct official-API connectors.
+1. Messages arrive via direct read-only mailbox sign-in (Gmail, Outlook/M365, iCloud, Yahoo/AOL, Fastmail/JMAP, Zoho Mail, generic IMAP, or local Proton Bridge), Cloudflare Email Routing, HTTP webhooks (`POST /inbound/email` or `POST /inbound/message`), or other official-API connectors.
 2. Deterministic sender, conversation, and keyword pre-rules filter traffic first, and quiet hours suppress non-priority alerts on schedule.
 3. Optional chat burst buffering coalesces rapid messages before triage, and an optional local decision cascade resolves obvious noise or outages before calling an LLM.
 4. Remaining items run through your chosen AI provider (`cloudflare`, `openai`-compatible, `anthropic`, or `gemini`) with sequential model fallback.

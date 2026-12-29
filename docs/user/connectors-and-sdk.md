@@ -46,10 +46,11 @@ Built-in connectors use official APIs and standard protocols only (no reverse-en
 |--------|-------------|-------|
 | Cloudflare Email Routing | Cloudflare Workers | Native inbound email routing with a custom domain |
 | HTTP Webhooks (`POST /inbound/email`) | Any host | CloudMailin, Resend Inbound, Mailgun, or raw MIME |
-| Microsoft Graph API (`ms_graph`) | Serverless or Node/Docker | OAuth 2.0 (`Mail.Read`, `offline_access`) with change notifications / delta sync |
-| Gmail API (`gmail`) | Serverless or Node/Docker | OAuth 2.0 (`gmail.readonly`) with Pub/Sub or history sync; remote server access triggers Google OAuth Verification + annual CASA Tier 2 audit (exempt in Testing mode `<= 100` users, pure on-device processing, or Workspace Internal apps) |
-| JMAP (`jmap`) | Serverless or Node/Docker | Stateless HTTPS JSON + push (RFC 8620/8621) for Fastmail, Stalwart, and JMAP servers |
-| IMAP / IDLE (`imap`) | Node/Docker or mobile background | Read-only socket/UID sync; unsuitable for short-lived serverless handlers |
+| Microsoft Graph API (`ms_graph`) | Any host | Read-only OAuth (`Mail.Read`, `offline_access`) via MS Device Code Flow or PKCE; auto-registers webhooks on public HTTPS origins + 2-min delta safety net |
+| Gmail API (`gmail`) | Any host | Read-only OAuth (`gmail.readonly`, REST only) with 2-min `syncHistory` cron (+ optional Pub/Sub). BYO Client ID on remote hosts; Testing mode expires refresh tokens every 7 days. Use Gmail App Password (IMAP) for zero-console non-expiring personal setup |
+| JMAP (`jmap`) | Any host | Read-only HTTPS JSON (RFC 8620/8621) for Fastmail (API token or OAuth), Stalwart, and Cyrus; real-time SSE on Node/Docker, 2-min polling on serverless |
+| Zoho Mail API (`zoho`) | Any host | Multi-region read-only OAuth (`ZohoMail.messages.READ`, `.com`/`.eu`/`.in`/`.com.au`/`.jp`/`.ca`) with scheduled polling, or Zoho App Password (IMAP) |
+| IMAP (`imap`) | Any host | Read-only `EXAMINE` + `BODY.PEEK[]` for iCloud, Yahoo, AOL, Gmail App Password, Migadu, Mailbox.org, Posteo, GMX, Yandex, Mail.ru, custom domains, and local Proton Mail Bridge (Node/Docker only). Persistent `IMAP/IDLE` on Node/Docker; short-lived TLS cron polling on Workers/Deno/Vercel (some providers may block cloud egress IPs) |
 
 ### Chat & Event Sources
 

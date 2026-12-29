@@ -120,7 +120,8 @@ test("WhatsApp, Teams, Telegram Bot, Matrix, and Ops Webhook connectors normaliz
   const sentry = normalizeOpsWebhook({ data: { issue: { id: "i1", title: "500 spike", metadata: { value: "db down" } } } }, { provider: "sentry" });
   assert.equal(sentry.source.kind, "event");
   assert.equal(sentry.batchMode, "immediate");
-  assert.equal(CONNECTOR_CATALOG.length, 12);
+  assert.equal(CONNECTOR_CATALOG.length, 13);
+  assert.equal(CONNECTOR_CATALOG.find((c) => c.id === "zoho")?.readOnly, true);
   assert.equal(CONNECTOR_CATALOG.some((c) => c.id === "android_notification"), false);
   assert.equal(CONNECTOR_CATALOG.find((c) => c.id === "discord")?.mode, "gateway");
   assert.equal(CONNECTOR_CATALOG.find((c) => c.id === "whatsapp_cloud")?.mode, "webhook");

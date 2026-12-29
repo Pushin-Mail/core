@@ -8,10 +8,10 @@ Cross-repo contract between `@pushin-mail/core` and `Pushin-Mail-mobile`. For co
 
 ## Cross-repo conformance fixtures (`conformance/`)
 
-`@pushin-mail/core` owns the canonical offline JSON vector suites listed in [conformance/manifest.json](../../conformance/manifest.json): `rules.json`, `conversation-buffer.json`, `prompt-profile.json`, `notification-format.json`, and `mobile-e2ee.json`.
+`@pushin-mail/core` owns the canonical offline JSON vector suites listed in [conformance/manifest.json](../../conformance/manifest.json): `rules.json`, `conversation-buffer.json`, `prompt-profile.json`, `notification-format.json`, `mobile-e2ee.json`, and `email-providers.json`.
 
 - `Pushin-Mail-mobile` copies these files byte-for-byte and SHA-256 pins them in its `conformance/conformance-version.json` so offline CI and F-Droid builds avoid submodules and network fetches.
-- Any change to deterministic behavior in [rules.js](../../src/core/rules.js), [conversation-buffer.js](../../src/core/conversation-buffer.js), [prompt-profile.js](../../src/core/prompt-profile.js), or [notification-format.js](../../src/core/notification-format.js) must keep `test/conformance.test.js` **green**, updating the canonical fixture (and flagging the mobile repo to re-pin) whenever semantics intentionally change.
+- Any change to deterministic behavior in [rules.js](../../src/core/rules.js), [conversation-buffer.js](../../src/core/conversation-buffer.js), [prompt-profile.js](../../src/core/prompt-profile.js), [notification-format.js](../../src/core/notification-format.js), [provider-catalog.js](../../src/connectors/email/provider-catalog.js), or [discovery.js](../../src/connectors/email/discovery.js) must keep `test/conformance.test.js` **green**, updating the canonical fixture (and flagging the mobile repo to re-pin) whenever semantics intentionally change.
 
 ## Companion E2EE push wire format (`mobile-e2ee` / `unifiedpush`)
 

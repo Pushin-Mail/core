@@ -140,7 +140,9 @@ test("parseEmail handles simple MIME and HTML", async () => {
   assert.equal(parsed.body, "Hello");
 });
 
-test("worker.scheduled skips cleanly when auto-update is disabled", async () => {
+test("worker.scheduled skips cleanly when auto-update is disabled and does zero writes on empty email sync cron", async () => {
   const env = { SETTINGS_KV: mockSettingsKV({}) };
   await assert.doesNotReject(() => worker.scheduled({ scheduledTime: Date.now(), cron: "0 4 * * *" }, env, {}));
+  await assert.doesNotReject(() => worker.scheduled({ scheduledTime: Date.now(), cron: "*/2 * * * *" }, env, {}));
+  assert.equal(fetchCalls.filter((c) => c.url === "KV:put").length, 0);
 });

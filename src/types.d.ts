@@ -200,6 +200,21 @@ export interface RuntimeEnv extends Partial<Cloudflare.Env> {
   UPDATE_RESTART_MODE?: string;
   SQLITE_FILE?: string;
   DATA_FILE?: string;
+  MS_GRAPH_OAUTH_CLIENT_ID?: string;
+  MS_GRAPH_OAUTH_CLIENT_SECRET?: string;
+  GMAIL_OAUTH_CLIENT_ID?: string;
+  GMAIL_OAUTH_CLIENT_SECRET?: string;
+  ZOHO_OAUTH_CLIENT_ID?: string;
+  ZOHO_OAUTH_CLIENT_SECRET?: string;
+  FASTMAIL_OAUTH_CLIENT_ID?: string;
+  FASTMAIL_OAUTH_CLIENT_SECRET?: string;
+  SOURCES_CRON_SECRET?: string;
+  IMAP_TRANSPORT_FACTORY?: (options: { host: string; port?: number; tls?: boolean }) => Promise<any>;
+  DNS_RESOLVER?: {
+    resolveMx?: (domain: string) => Promise<Array<{ exchange: string; priority: number }>>;
+    resolveSrv?: (name: string) => Promise<Array<{ name: string; port: number; priority: number; weight: number }>>;
+  };
+  EMAIL_SYNC_SUPERVISOR?: { reload?: () => Promise<void>; stop?: () => Promise<void> };
 }
 
 export type Env = RuntimeEnv;
