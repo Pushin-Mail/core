@@ -110,6 +110,19 @@ export const settingsClientScript = `
     el('baseUrlWrap').classList.toggle('hidden', !selected?.supportsBaseUrl);
     el('apiKeyWrap').classList.toggle('hidden', !selected?.requiresApiKey);
     el('openaiPresetsWrap').classList.toggle('hidden', nextId !== 'openai');
+    const linksEl = el('aiProviderLinks');
+    if (linksEl) {
+      const guide = typeof PROVIDER_GUIDES !== 'undefined' && Object.prototype.hasOwnProperty.call(PROVIDER_GUIDES, nextId)
+        ? PROVIDER_GUIDES[nextId]
+        : null;
+      if (guide && typeof appendRichParts === 'function') {
+        appendRichParts(linksEl, guide);
+        linksEl.classList.remove('hidden');
+      } else {
+        linksEl.innerHTML = '';
+        linksEl.classList.add('hidden');
+      }
+    }
     if (autoSwitchDefaults && selected) {
       const currentModels = el('aiModels').value.trim();
       const prevProvider = providerCatalog.find((p) => p.id === lastProviderId);

@@ -33,6 +33,24 @@ function getByteLength(text) {
   return new TextEncoder().encode(text).byteLength;
 }
 
+export async function readEmailPayload(request) {
+  const contentType = (request.headers.get("content-type") || "").toLowerCase();
+  if (contentType.includes("multipart/form-data")) {
+    const fallback = request.clone();
+    try {
+      const form = await request.formData();
+      fallback.body?.cancel?.().catch(() => {});
+      return form;
+    } catch {
+      return await fallback.text();
+    }
+  }
+  if (contentType.includes("application/x-www-form-urlencoded")) {
+    return new URLSearchParams(await request.text());
+  }
+  return await request.text();
+}
+
 export async function handleInboundRoute(request, env) {
   const auth = await authorizeRequest(request, env, {
     scope: "ingest",
@@ -49,8 +67,8 @@ export async function handleInboundRoute(request, env) {
 
   const tenant = auth.tenant;
   const settings = await getSettings(env, tenant);
-  const rawBody = await request.text();
-  const parsed = await parseEmail(rawBody, { maxBodyLength: settings.maxBodyLength });
+  const payload = await readEmailPayload(request);
+  const parsed = await parseEmail(payload, { maxBodyLength: settings.maxBodyLength });
   const sender = parsed.from || "Unknown Sender";
   const subject = parsed.subject || "(No Subject)";
   const bodyText = parsed.body || "";

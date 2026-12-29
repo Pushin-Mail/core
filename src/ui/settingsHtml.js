@@ -80,7 +80,7 @@ export const settingsHtml = `<!DOCTYPE html>
         </div>
         <div class="tab-panel" id="guideTabWebhook">
           <ol>
-            <li>Create a free inbound address on <strong>CloudMailin</strong> or <strong>Resend Inbound</strong>.</li>
+            <li>Create a free inbound address on <a href="https://www.cloudmailin.com" target="_blank" rel="noopener noreferrer"><strong>CloudMailin</strong></a> or <a href="https://resend.com/docs/dashboard/receiving/introduction" target="_blank" rel="noopener noreferrer"><strong>Resend Inbound</strong></a>.</li>
             <li>Set the forwarding webhook target URL to:</li>
           </ol>
           <div class="token-display" id="quickIngestUrl"></div>
@@ -88,7 +88,7 @@ export const settingsHtml = `<!DOCTYPE html>
         </div>
         <div class="tab-panel hidden" id="guideTabRouting">
           <ol>
-            <li>Open Cloudflare Dashboard &rarr; your domain &rarr; <strong>Email &rarr; Email Routing</strong>.</li>
+            <li>Open <a href="https://dash.cloudflare.com" target="_blank" rel="noopener noreferrer">Cloudflare Dashboard</a> &rarr; your domain &rarr; <strong>Email &rarr; Email Routing</strong>.</li>
             <li>Add a routing rule (or catch-all) with action <strong>Send to a Worker</strong> and select this Worker.</li>
             <li>No webhook token is needed for native Email Routing.</li>
           </ol>
@@ -165,9 +165,9 @@ export const settingsHtml = `<!DOCTYPE html>
       <label>Admin URL:</label>
       <div class="token-display" id="adminUrl"></div>
       <div class="hint hidden" id="adminUrlNote">Signed in via HttpOnly cookie — paste your token in Token &amp; Session to generate a tokenized bookmark link.</div>
-      <label>Webhook Ingest URL (CloudMailin / Resend Inbound):</label>
+      <label>Webhook Ingest URL (<a href="https://www.cloudmailin.com" target="_blank" rel="noopener noreferrer">CloudMailin</a> / <a href="https://resend.com/docs/dashboard/receiving/introduction" target="_blank" rel="noopener noreferrer">Resend Inbound</a>):</label>
       <div class="token-display" id="ingestUrl"></div>
-      <label>Message Webhook URL (Webhooks / n8n / Zapier / Custom Relays):</label>
+      <label>Message Webhook URL (Webhooks / <a href="https://n8n.io" target="_blank" rel="noopener noreferrer">n8n</a> / <a href="https://zapier.com" target="_blank" rel="noopener noreferrer">Zapier</a> / Custom Relays):</label>
       <div class="token-display" id="ingestMessageUrl"></div>
       <div class="btn-bar">
         <button type="button" class="small" id="copyAdminUrl">Copy Admin URL</button>
@@ -192,6 +192,7 @@ export const settingsHtml = `<!DOCTYPE html>
             </select>
           </div>
         </div>
+        <div class="hint hidden" id="aiProviderLinks"></div>
         <div id="openaiPresetsWrap" class="hidden">
           <label>Quick Host Presets:</label>
           <div class="preset-pills" id="openaiPresets"></div>
@@ -200,7 +201,7 @@ export const settingsHtml = `<!DOCTYPE html>
         <input type="text" id="aiModels">
         <button type="button" class="secondary small" id="useDefaultModels">Use Provider Default Models</button>
         <div id="gatewayWrap">
-          <label>AI Gateway ID (optional):</label>
+          <label>AI Gateway ID (optional — <a href="https://dash.cloudflare.com/?to=/:account/ai/ai-gateway" target="_blank" rel="noopener noreferrer">Cloudflare AI Gateway</a>):</label>
           <input type="text" id="aiGatewayId" placeholder="Optional — leave blank for direct Workers AI">
         </div>
         <div id="baseUrlWrap" class="hidden">

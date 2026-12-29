@@ -33,7 +33,7 @@ After deploying:
 
 > Cloudflare KV is eventually consistent globally. If you deploy to a public URL and want to eliminate the brief first-run claim window, prefer the zero-GitHub `npx` / `npm run quick-deploy` flow or pin `ADMIN_TOKEN` via `npx wrangler secret put ADMIN_TOKEN`.
 
-If clicking the button reports `"Your GitHub authorization has expired"`, uninstall **Cloudflare Workers and Pages** under **GitHub → Settings → Applications → Installed GitHub Apps** and retry, or use the zero-GitHub flow above.
+If clicking the button reports `"Your GitHub authorization has expired"`, uninstall **Cloudflare Workers and Pages** under **[GitHub → Settings → Applications → Installed GitHub Apps](https://github.com/settings/installations)** and retry, or use the zero-GitHub flow above.
 
 ### Cloudflare: Manual CLI Deploy (`workers.dev` + Webhook Ingest)
 
@@ -49,7 +49,7 @@ npx wrangler secret put ADMIN_TOKEN
 npx wrangler secret put INGEST_TOKEN
 ```
 
-Open `https://<your-worker>.<subdomain>.workers.dev/settings?token=<ADMIN_TOKEN>`, copy the **Webhook Ingest URL**, and point **CloudMailin** (`@cloudmailin.net`) or **Resend Inbound** (`@<id>.resend.app`) at it.
+Open `https://<your-worker>.<subdomain>.workers.dev/settings?token=<ADMIN_TOKEN>`, copy the **Webhook Ingest URL**, and point **[CloudMailin](https://www.cloudmailin.com)** (`@cloudmailin.net`) or **[Resend Inbound](https://resend.com/docs/dashboard/receiving/introduction)** (`@<id>.resend.app`) at it.
 
 ### Cloudflare: Custom Domain (Email Routing)
 
@@ -78,11 +78,11 @@ Set `SQLITE_FILE=/data/triage.sqlite` for persistent SQLite storage and `ENABLE_
 
 ### Vercel (with Upstash Redis)
 
-Deploy with `vercel.json`. Provision an Upstash Redis database and set `UPSTASH_REDIS_REST_URL`, `UPSTASH_REDIS_REST_TOKEN`, `ADMIN_TOKEN`, `INGEST_TOKEN`, and your LLM provider key (`OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, or `GEMINI_API_KEY`).
+Deploy with `vercel.json`. Provision an [Upstash Redis](https://upstash.com) database on [Vercel](https://vercel.com) and set `UPSTASH_REDIS_REST_URL`, `UPSTASH_REDIS_REST_TOKEN`, `ADMIN_TOKEN`, `INGEST_TOKEN`, and your LLM provider key (`OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, or `GEMINI_API_KEY`).
 
 ### Deno Deploy
 
-Deploy `deno.js` with `deno.json`. State persists automatically in Deno KV when available.
+Deploy `deno.js` with `deno.json` on [Deno Deploy](https://deno.com/deploy). State persists automatically in Deno KV when available.
 
 > **Provider note:** Fresh deployments default their AI provider to Cloudflare Workers AI without reading `AI_PROVIDER`. On Node.js, Docker, Vercel, or Deno, open `/settings` (or seed your store) to select `"openai"` (including OpenRouter, Groq, or local Ollama), `"anthropic"`, or `"gemini"`.
 
@@ -123,9 +123,9 @@ Configure variables via `wrangler.jsonc` (`vars`), `.dev.vars` (local), host env
 
 Configure rules, quiet hours, and targets directly in `/settings` (live field definitions are served by `GET /notifiers`). Watch for three common quirks:
 
-- **Discord:** Set the destination channel's notification setting to **All Messages** so webhook posts trigger mobile push alerts.
-- **Telegram:** Message your bot once, then click **Detect Chat ID** in `/settings` (or call `POST /test/telegram/chats`) to populate `chatId`.
-- **ntfy (`ntfy.sh`):** Unauthenticated publishes from Cloudflare Workers share egress IPs and can hit `ntfy.sh`'s daily quota (`42908`). Configure a Bearer token, use a self-hosted/alternate `server`, or choose Pushover/Telegram.
+- **Discord:** Set the destination channel's notification setting to **All Messages** so webhook posts trigger mobile push alerts ([Discord Webhook guide](https://support.discord.com/hc/en-us/articles/228383668-Intro-to-Webhooks)).
+- **Telegram:** Message your bot (created via [@BotFather](https://t.me/BotFather)) once, then click **Detect Chat ID** in `/settings` (or call `POST /test/telegram/chats`) to populate `chatId`.
+- **ntfy ([ntfy.sh](https://ntfy.sh)):** Unauthenticated publishes from Cloudflare Workers share egress IPs and can hit `ntfy.sh`'s daily quota (`42908`). Configure a Bearer token, use a self-hosted/alternate `server`, or choose [Pushover](https://pushover.net)/Telegram.
 
 ## Monitoring & Backups
 
