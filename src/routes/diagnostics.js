@@ -5,6 +5,7 @@ import { dispatchNotifications, getNotificationTargets, getSettings } from "../c
 import { sendTestToTarget, fetchTelegramChats } from "../notifiers/index.js";
 import { getErrorMessage, getErrorStatusCode } from "../core/errors.js";
 import { authorizeRequest, jsonResponse } from "./auth.js";
+import { readEmailPayload } from "./inbound.js";
 
 const isPlainObject = (value) => Boolean(value && typeof value === "object" && !Array.isArray(value));
 
@@ -25,15 +26,11 @@ async function extractTestEmail(request, maxBodyLength) {
       messageId: ""
     };
   }
-  const contentType = request.headers.get("content-type") || "";
-  const bodyText = await request.text();
-  if (!bodyText) {
+  const payload = await readEmailPayload(request);
+  if (typeof payload === "string" && !payload) {
     return { from: "Unknown Sender", to: "", replyTo: "", subject: "(No Subject)", body: "", date: "", messageId: "" };
   }
-  if (contentType.includes("application/json") || bodyText.trim().startsWith("{")) {
-    return parseEmail(bodyText, { maxBodyLength });
-  }
-  return parseEmail(bodyText, { maxBodyLength });
+  return parseEmail(payload, { maxBodyLength });
 }
 
 export async function handleTestRoute(request, env) {

@@ -34,7 +34,7 @@ When an optional RBAC `AUTH_PROVIDER` is configured, requests return `401 Unauth
 
 Ingests an incoming email, runs pre-rules and AI triage (with deduplication when `Message-ID` is present), and dispatches push notifications when urgent.
 
-- **Accepted payloads:** Raw RFC 5322 MIME, CloudMailin JSON (`envelope`, `headers`, `plain`, `html`), Resend Inbound JSON (`data` wrapper or top-level fields), Mailgun-style JSON (`body-plain`, `body-html`), or generic JSON (`from`/`sender`, `subject`, `body`/`text`/`html`, or nested `email`).
+- **Accepted payloads:** Raw RFC 5322 MIME, `multipart/form-data` ([CloudMailin](https://www.cloudmailin.com) Multipart - Normalized / Multipart / Raw Format, Mailgun, or SendGrid — note SendGrid's raw RFC 5322 string `headers` field is not parsed for `messageId`/`date`/`replyTo`), `application/x-www-form-urlencoded` (Mailgun / form webhook relays), [CloudMailin](https://www.cloudmailin.com) JSON (`envelope`, `headers` object or `json+ns` header array, `plain`, `html`, `reply_plain`), [Resend Inbound](https://resend.com/docs/dashboard/receiving/introduction) JSON (`data` wrapper or top-level fields), Mailgun-style JSON (`body-plain`, `body-html`, `stripped-text`), or generic JSON (`from`/`sender`, `subject`, `body`/`text`/`html`, or nested `email`). Real `headers.from` / `headers.to` take precedence over SMTP `envelope.from` / `envelope.to`.
 - **Responses:**
   - `200 OK`: `{ "status": "processed", "triage": { ...TriageResult } }`
   - `401 Unauthorized` / `403 Forbidden`: Missing/invalid token or insufficient role
@@ -70,7 +70,7 @@ Ingests a canonical `MessageEnvelope` (`email | chat | event | notification`) or
 
 | Method | Path | Behavior |
 |--------|------|----------|
-| `GET` / `POST` | `/test/inbound` | Runs a built-in synthetic email (`GET`) or supplied JSON/raw MIME payload (`POST`) through full parse → triage → dispatch. Returns `TriageResult` (`200`) or `{ "status": "error", "error": "..." }` (`502`) |
+| `GET` / `POST` | `/test/inbound` | Runs a built-in synthetic email (`GET`) or supplied JSON, raw MIME, `multipart/form-data`, or `application/x-www-form-urlencoded` payload (`POST`) through full parse → triage → dispatch. Returns `TriageResult` (`200`) or `{ "status": "error", "error": "..." }` (`502`) |
 | `POST` | `/test/ai` | Dry-runs pre-rules and AI classification (`dryRun: true`) for `{ "sender", "to?", "subject", "body", "date?" }`. Returns `TriageResult` (`200`) or `502` |
 | `POST` | `/test/message` | Tests a canonical `MessageEnvelope` or shorthand message payload (`dryRun` defaults to `true`). Returns `TriageResult` (`200`), `400` on invalid payload, or `502` on triage failure |
 | `POST` | `/test/notify` | Sends a test alert to an unsaved target JSON payload (e.g., `{ "type": "ntfy", "topic": "..." }`). Returns `200` (`status: "sent"`), `400` on missing `type`, or `502` on delivery error |

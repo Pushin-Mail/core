@@ -1,11 +1,51 @@
 export const settingsUiHelpers = `
-  const CHANNEL_HINTS = {
-    ntfy: 'No account needed. A private topic is auto-generated for you — subscribe to it in the ntfy app or open the link below.',
-    pushover: 'Open pushover.net to copy your User Key, and pushover.net/apps/build to create an App Token.',
-    telegram: 'Step 1: Create a bot with @BotFather and paste Bot Token. Step 2: Message your bot /start, then click Detect Chat ID.',
-    discord: 'Channel Settings -> Integrations -> Webhooks -> New Webhook. Set channel notifications to All Messages for mobile push.',
-    slack: 'Create an Incoming Webhook in your Slack app and paste the URL below.',
-    bark: 'Copy the Device Token shown on the home screen of the Bark iOS app.'
+  const appendRichParts = (container, parts) => {
+    container.innerHTML = '';
+    if (!Array.isArray(parts)) return;
+    parts.forEach((part) => {
+      if (typeof part === 'string') {
+        container.appendChild(document.createTextNode(part));
+        return;
+      }
+      if (!part || typeof part.href !== 'string' || !part.label) return;
+      let parsedUrl = null;
+      try {
+        const candidate = new URL(part.href);
+        if (candidate.protocol === 'http:' || candidate.protocol === 'https:') parsedUrl = candidate;
+      } catch {
+        parsedUrl = null;
+      }
+      if (!parsedUrl) {
+        container.appendChild(document.createTextNode(String(part.label)));
+        return;
+      }
+      const anchor = document.createElement('a');
+      anchor.href = parsedUrl.toString();
+      anchor.target = '_blank';
+      anchor.rel = 'noopener noreferrer';
+      anchor.textContent = String(part.label);
+      container.appendChild(anchor);
+    });
+  };
+
+  const CHANNEL_GUIDES = {
+    ntfy: ['No account needed on ', { label: 'ntfy.sh', href: 'https://ntfy.sh' }, '. A private topic is auto-generated for you — subscribe to it in the ntfy app or open the link below.'],
+    pushover: ['Open ', { label: 'pushover.net', href: 'https://pushover.net' }, ' to copy your User Key, and ', { label: 'pushover.net/apps/build', href: 'https://pushover.net/apps/build' }, ' to create an App Token.'],
+    telegram: ['Step 1: Create a bot with ', { label: '@BotFather', href: 'https://t.me/BotFather' }, ' and paste Bot Token. Step 2: Message your bot /start, then click Detect Chat ID.'],
+    discord: ['Channel Settings -> Integrations -> Webhooks -> New Webhook (', { label: 'Discord Webhook guide', href: 'https://support.discord.com/hc/en-us/articles/228383668-Intro-to-Webhooks' }, '). Set channel notifications to All Messages for mobile push.'],
+    slack: ['Create an Incoming Webhook in ', { label: 'Slack Apps', href: 'https://api.slack.com/apps' }, ' and paste the URL below.'],
+    bark: ['Copy the Device Token shown on the home screen of the ', { label: 'Bark iOS app', href: 'https://github.com/Finb/Bark' }, '.'],
+    gotify: ['Point Server URL and App Token at your self-hosted ', { label: 'Gotify', href: 'https://gotify.net' }, ' server.'],
+    pushbullet: ['Create an Access Token under ', { label: 'Pushbullet Account Settings', href: 'https://www.pushbullet.com/#settings/account' }, '.'],
+    apns: ['Generate an ES256 provider key in ', { label: 'Apple Developer Keys', href: 'https://developer.apple.com/account/resources/authkeys/list' }, '.'],
+    fcm: ['Find your Project ID and credentials in the ', { label: 'Firebase Console', href: 'https://console.firebase.google.com' }, '.']
+  };
+
+  const PROVIDER_GUIDES = {
+    cloudflare: ['Browse models in ', { label: 'Workers AI Docs', href: 'https://developers.cloudflare.com/workers-ai/models/' }, ' or manage gateways in ', { label: 'Cloudflare AI Gateway', href: 'https://dash.cloudflare.com/?to=/:account/ai/ai-gateway' }, '.'],
+    openai: ['API keys: ', { label: 'OpenAI', href: 'https://platform.openai.com/api-keys' }, ' · ', { label: 'OpenRouter', href: 'https://openrouter.ai/keys' }, ' · ', { label: 'Groq', href: 'https://console.groq.com/keys' }, ' · Local: ', { label: 'Ollama', href: 'https://ollama.com' }, '.'],
+    anthropic: ['Create an API key in ', { label: 'Anthropic Console', href: 'https://console.anthropic.com/settings/keys' }, '.'],
+    gemini: ['Create an API key in ', { label: 'Google AI Studio', href: 'https://aistudio.google.com/apikey' }, '.']
   };
 
   const OPENAI_HOST_PRESETS = [

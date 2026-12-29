@@ -35,7 +35,7 @@ This authenticates via Wrangler OAuth, provisions `SETTINGS_KV` and `AI`, create
 
 Zero required environment variables — after deploying, open your Worker URL (`/`) and click **Create Workspace & Open Settings** to generate tokens, sign in via an `HttpOnly` session cookie, and configure/test a push channel.
 
-> If clicking the button reports `"Your GitHub authorization has expired"`, uninstall **Cloudflare Workers and Pages** under **GitHub → Settings → Applications → Installed GitHub Apps** and retry, or use the zero-GitHub `npx` / `npm run quick-deploy` flow above.
+> If clicking the button reports `"Your GitHub authorization has expired"`, uninstall **Cloudflare Workers and Pages** under **[GitHub → Settings → Applications → Installed GitHub Apps](https://github.com/settings/installations)** and retry, or use the zero-GitHub `npx` / `npm run quick-deploy` flow above.
 
 ## Other Ways to Run
 

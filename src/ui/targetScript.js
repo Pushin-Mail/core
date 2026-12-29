@@ -103,11 +103,18 @@ export const settingsTargetScript = `
     container.innerHTML = '';
     const schema = notifierSchemas.find((s) => s.type === type);
     if (!schema) return;
-    const hintText = schema.hint || (typeof CHANNEL_HINTS !== 'undefined' ? CHANNEL_HINTS[type] : '');
-    if (hintText) {
+    const guide = typeof CHANNEL_GUIDES !== 'undefined' && Object.prototype.hasOwnProperty.call(CHANNEL_GUIDES, type)
+      ? CHANNEL_GUIDES[type]
+      : null;
+    if (guide && typeof appendRichParts === 'function') {
       const hint = document.createElement('div');
       hint.className = 'hint';
-      hint.textContent = hintText;
+      appendRichParts(hint, guide);
+      container.appendChild(hint);
+    } else if (schema.hint) {
+      const hint = document.createElement('div');
+      hint.className = 'hint';
+      hint.textContent = schema.hint;
       container.appendChild(hint);
     }
     const seeded = { ...values };

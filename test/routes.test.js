@@ -416,3 +416,134 @@ test("settings and diagnostic routes reject malformed or non-object JSON payload
   assert.equal(protoRes.status, 502);
   assert.match((await protoRes.json()).message, /Unknown notification type: toString/);
 });
+
+test("/inbound/email and /test/inbound parse multipart/form-data and urlencoded CloudMailin/Mailgun webhooks and dedupe by headers[message_id]", async () => {
+  const seenPrompts = [];
+  const store = createMemoryStore({
+    settings: { notificationTargets: [{ id: "1", type: "ntfy", topic: "alerts" }] }
+  });
+  const env = {
+    ADMIN_TOKEN: "adm",
+    INGEST_TOKEN: "secret-ingest",
+    SETTINGS_STORE: store,
+    AI: {
+      run: async (_model, input) => {
+        const prompt = input?.messages?.map((m) => m.content).join("\n") || JSON.stringify(input);
+        seenPrompts.push(prompt);
+        return { response: { is_urgent: true, account_type: "PERSONAL", reason: "Urgent test", summary: "Summary text" } };
+      }
+    }
+  };
+
+  const makeMultipart = (msgId, subject) => {
+    const form = new FormData();
+    form.append("envelope[from]", "patricksim09+SRS=abc=KP=gmail.com=sender@hotmail.com");
+    form.append("envelope[to]", "c63e6e25654088b85d58@cloudmailin.net");
+    form.append("headers[from]", "HaHaBlah <taphahablah@gmail.com>");
+    form.append("headers[to]", "Patrick Sim <patricksim09@hotmail.com>");
+    form.append("headers[subject]", subject);
+    form.append("headers[message_id]", msgId);
+    form.append("plain", "Important multipart body.");
+    return form;
+  };
+
+  const firstRes = await handleRequest(new Request("https://ex.com/inbound/email?token=secret-ingest", {
+    method: "POST",
+    body: makeMultipart("<mp-dedupe-1@gmail.com>", "Re: Urgent Multipart Check")
+  }), env);
+  assert.equal(firstRes.status, 200);
+  const firstJson = await firstRes.json();
+  assert.equal(firstJson.status, "processed");
+  assert.equal(firstJson.triage._meta.deduplicated, false);
+  assert.ok(seenPrompts[0].includes("HaHaBlah <taphahablah@gmail.com>"));
+  assert.ok(seenPrompts[0].includes("Re: Urgent Multipart Check"));
+  assert.ok(!seenPrompts[0].includes("(No Subject)"));
+  assert.ok(!seenPrompts[0].includes("Unknown Sender"));
+
+  const dupRes = await handleRequest(new Request("https://ex.com/inbound/email?token=secret-ingest", {
+    method: "POST",
+    body: makeMultipart("<mp-dedupe-1@gmail.com>", "Re: Urgent Multipart Check")
+  }), env);
+  assert.equal(dupRes.status, 200);
+  assert.equal((await dupRes.json()).triage._meta.deduplicated, true);
+
+  const formParams = new URLSearchParams({
+    from: "Sender <sender@mailgun.test>",
+    recipient: "me@example.com",
+    subject: "URL-Encoded Alert",
+    "body-plain": "Encoded body text",
+    "Message-Id": "<urlencoded-1@mailgun.test>"
+  });
+  const encRes = await handleRequest(new Request("https://ex.com/inbound/email", {
+    method: "POST",
+    headers: { "X-Ingest-Token": "secret-ingest", "Content-Type": "application/x-www-form-urlencoded" },
+    body: formParams.toString()
+  }), env);
+  assert.equal(encRes.status, 200);
+  assert.ok(seenPrompts[1].includes("Sender <sender@mailgun.test>"));
+  assert.ok(seenPrompts[1].includes("URL-Encoded Alert"));
+
+  const diagRes = await handleRequest(new Request("https://ex.com/test/inbound?token=adm", {
+    method: "POST",
+    body: makeMultipart("<diag-mp-1@gmail.com>", "Diag Multipart Subject")
+  }), env);
+  assert.equal(diagRes.status, 200);
+  assert.ok(seenPrompts[2].includes("Diag Multipart Subject"));
+  assert.ok(seenPrompts[2].includes("HaHaBlah <taphahablah@gmail.com>"));
+
+  const boundary = "----fallbackboundary";
+  const rawMultipart = [
+    `--${boundary}\r\nContent-Disposition: form-data; name="headers[from]"\r\n\r\nFallback <fallback@example.com>\r\n`,
+    `--${boundary}\r\nContent-Disposition: form-data; name="headers[subject]"\r\n\r\nFallback Multipart Subject\r\n`,
+    `--${boundary}\r\nContent-Disposition: form-data; name="plain"\r\n\r\nRecovered via fallback text parser.\r\n`,
+    `--${boundary}--\r\n`
+  ].join("");
+  const fallbackRes = await handleRequest(new Request("https://ex.com/inbound/email", {
+    method: "POST",
+    headers: { "X-Ingest-Token": "secret-ingest", "Content-Type": "multipart/form-data" },
+    body: rawMultipart
+  }), env);
+  assert.equal(fallbackRes.status, 200);
+  assert.ok(seenPrompts[3].includes("Fallback <fallback@example.com>"));
+  assert.ok(seenPrompts[3].includes("Fallback Multipart Subject"));
+});
+
+test("setup and settings HTML render clickable external service links with safe target and rel attributes", async () => {
+  const store = createMemoryStore();
+  const setupRes = await handleRequest(new Request("https://ex.com/", { headers: { Accept: "text/html" } }), { SETTINGS_STORE: store });
+  assert.equal(setupRes.status, 200);
+  const setupHtml = await setupRes.text();
+  for (const url of [
+    "https://ntfy.sh",
+    "https://t.me/BotFather",
+    "https://pushover.net",
+    "https://api.slack.com/apps",
+    "https://www.cloudmailin.com",
+    "https://resend.com/docs/dashboard/receiving/introduction",
+    "https://dash.cloudflare.com"
+  ]) {
+    assert.ok(setupHtml.includes(`href="${url}"`), `setupHtml missing link ${url}`);
+  }
+
+  const settingsRes = await handleRequest(new Request("https://ex.com/settings?token=adm"), { ADMIN_TOKEN: "adm", SETTINGS_STORE: store });
+  assert.equal(settingsRes.status, 200);
+  const settingsHtml = await settingsRes.text();
+  for (const url of [
+    "https://www.cloudmailin.com",
+    "https://resend.com/docs/dashboard/receiving/introduction",
+    "https://dash.cloudflare.com",
+    "https://dash.cloudflare.com/?to=/:account/ai/ai-gateway",
+    "https://n8n.io",
+    "https://zapier.com",
+    "https://pushover.net",
+    "https://pushover.net/apps/build",
+    "https://t.me/BotFather",
+    "https://ntfy.sh",
+    "https://api.slack.com/apps",
+    "https://platform.openai.com/api-keys"
+  ]) {
+    assert.ok(settingsHtml.includes(url), `settingsHtml missing link ${url}`);
+  }
+  assert.ok(settingsHtml.includes('id="aiProviderLinks"'));
+  assert.ok(settingsHtml.includes('target="_blank" rel="noopener noreferrer"'));
+});

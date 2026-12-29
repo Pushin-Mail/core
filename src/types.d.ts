@@ -423,7 +423,7 @@ export interface ConfigModule {
 }
 
 export interface ParseEmailModule {
-  parseEmail: (rawEmail: string | Record<string, any>, options?: { maxBodyLength?: number }) => Promise<ParsedEmail>;
+  parseEmail: (rawEmail: string | Record<string, any> | FormData | URLSearchParams, options?: { maxBodyLength?: number }) => Promise<ParsedEmail>;
 }
 
 export interface CloudflareProviderModule {

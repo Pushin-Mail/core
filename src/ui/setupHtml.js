@@ -76,6 +76,7 @@ const setupStyles = `
   }
   h1 { margin: 0 0 8px; font-size: 1.45rem; letter-spacing: -0.02em; }
   p { margin: 0 0 18px; color: var(--muted); font-size: 0.95rem; }
+  a { color: var(--primary); }
   label { display: block; font-size: 0.88rem; font-weight: 600; margin-bottom: 6px; }
   input {
     width: 100%;
@@ -156,9 +157,9 @@ export function renderSetupHtml({ mode = "login", errorMessage = "", fromSetting
     <h1>Your Email Triage Worker is Live!</h1>
     <p>Create your workspace in one click. We will generate private admin and webhook tokens automatically and sign you in.</p>
     <ol class="steps">
-      <li>Pick a push channel (ntfy, Telegram, Discord, Pushover, Slack...)</li>
+      <li>Pick a push channel (<a href="https://ntfy.sh" target="_blank" rel="noopener noreferrer">ntfy</a>, <a href="https://t.me/BotFather" target="_blank" rel="noopener noreferrer">Telegram</a>, <a href="https://support.discord.com/hc/en-us/articles/228383668-Intro-to-Webhooks" target="_blank" rel="noopener noreferrer">Discord</a>, <a href="https://pushover.net" target="_blank" rel="noopener noreferrer">Pushover</a>, <a href="https://api.slack.com/apps" target="_blank" rel="noopener noreferrer">Slack</a>...)</li>
       <li>Run a quick test alert to verify delivery</li>
-      <li>Connect email forwarding or Cloudflare Email Routing</li>
+      <li>Connect email forwarding (<a href="https://www.cloudmailin.com" target="_blank" rel="noopener noreferrer">CloudMailin</a> / <a href="https://resend.com/docs/dashboard/receiving/introduction" target="_blank" rel="noopener noreferrer">Resend Inbound</a>) or <a href="https://dash.cloudflare.com" target="_blank" rel="noopener noreferrer">Cloudflare Email Routing</a></li>
     </ol>
     <form id="setupForm">
       <button type="submit" id="submitBtn">Create Workspace &amp; Open Settings</button>
