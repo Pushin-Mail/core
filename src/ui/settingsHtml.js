@@ -3,6 +3,7 @@ import { settingsUiHelpers } from "./uiHelpers.js";
 import { settingsTargetScript } from "./targetScript.js";
 import { settingsProfileScript } from "./profileScript.js";
 import { settingsTestPipelineScript } from "./testPipelineScript.js";
+import { settingsUpdateScript } from "./updateScript.js";
 import { settingsClientScript } from "./clientScript.js";
 
 export const settingsHtml = `<!DOCTYPE html>
@@ -20,6 +21,7 @@ export const settingsHtml = `<!DOCTYPE html>
       <span id="dirtyBadge" class="badge ok">Loaded</span>
     </div>
     <div class="topbar-actions">
+      <button type="button" class="pill update-pill hidden" id="updatePillBtn">Update available</button>
       <button type="button" class="secondary small" id="toggleAuthDrawer">Token &amp; Session</button>
       <button type="button" class="secondary small" id="signOutBtn">Sign Out</button>
     </div>
@@ -273,6 +275,85 @@ export const settingsHtml = `<!DOCTYPE html>
         </div>
       </div>
     </details>
+
+    <details class="section section-details" id="softwareUpdatesSection">
+      <summary>Software Updates <span id="updateSectionBadge" class="badge">Not checked</span></summary>
+      <div class="details-body">
+        <div class="update-meta-grid">
+          <div class="update-meta-card"><span class="hint">Current version</span><strong id="updateCurrentVersion">Untracked (source deploy)</strong></div>
+          <div class="update-meta-card"><span class="hint">Latest signed release</span><strong id="updateLatestVersion">Not checked</strong></div>
+          <div class="update-meta-card"><span class="hint">Runtime</span><strong id="updateRuntimeLabel">-</strong></div>
+        </div>
+        <div class="hint" id="updateCommitSummary">Not checked yet</div>
+        <div class="hint hidden" id="updateMemoryLine"></div>
+        <div class="update-alert hidden" id="updateAlertBox"></div>
+        <div class="btn-bar">
+          <button type="button" class="secondary" id="updateCheckBtn">Check Now</button>
+          <button type="button" id="updateApplyBtn" disabled>Update to Latest</button>
+          <button type="button" class="danger hidden" id="updateRollbackBtn">Rollback</button>
+          <a class="hidden" id="updateDashboardLink" target="_blank" rel="noopener noreferrer">Open Deployment Dashboard</a>
+          <a class="hidden" id="updateCompareLink" target="_blank" rel="noopener noreferrer">View Diff on GitHub</a>
+        </div>
+        <div id="updateActionResult"></div>
+
+        <h3>Auto-Update</h3>
+        <label class="inline-check"><input type="checkbox" id="updateAutoEnabled"> Enable automatic updates (off by default)</label>
+        <div class="row">
+          <div>
+            <label>Check cadence:</label>
+            <select id="updateCadence">
+              <option value="6h">Every 6 hours</option>
+              <option value="daily">Daily (04:00 UTC)</option>
+              <option value="weekly">Weekly (Sun 04:00 UTC)</option>
+            </select>
+          </div>
+          <label class="inline-check" style="margin-top: 28px;"><input type="checkbox" id="updateNotifySuccess"> Notify on successful auto-update</label>
+        </div>
+        <button type="button" class="secondary small" id="updateSaveConfigBtn">Save Auto-Update Settings</button>
+
+        <h3>Update Credentials</h3>
+        <div class="hint" id="updateVaultBadge">Stored in dedicated non-exported key (set SECRET_VAULT_KEY to encrypt)</div>
+        <div id="cfCredsGroup" class="hidden">
+          <div class="hint">Create a scoped token at <a href="https://dash.cloudflare.com/profile/api-tokens" target="_blank" rel="noopener noreferrer">Cloudflare API Tokens</a> with <strong>Workers Scripts: Edit</strong> permission.</div>
+          <div class="row">
+            <div><label>Account ID <span id="cfAccountIdBadge" class="badge env-pinned-tag">Not set</span></label><input type="text" id="cfAccountId" placeholder="32-char Cloudflare Account ID"></div>
+            <div><label>Worker Name <span id="cfWorkerNameBadge" class="badge env-pinned-tag">Not set</span></label><input type="text" id="cfWorkerName" placeholder="pushin-mail-core"></div>
+          </div>
+          <label>Cloudflare API Token <span id="cfApiTokenBadge" class="badge env-pinned-tag">Not set</span></label>
+          <input type="password" id="cfApiToken" placeholder="Workers Scripts: Edit token">
+        </div>
+        <div id="vercelCredsGroup" class="hidden">
+          <label>Deploy Hook URL <span id="vercelDeployHookUrlBadge" class="badge env-pinned-tag">Not set</span></label>
+          <input type="password" id="vercelDeployHookUrl" placeholder="https://api.vercel.com/v1/integrations/deploy/...">
+          <div class="row">
+            <div><label>Vercel Token <span id="vercelTokenBadge" class="badge env-pinned-tag">Not set</span></label><input type="password" id="vercelToken" placeholder="Optional API token"></div>
+            <div><label>Project ID <span id="vercelProjectIdBadge" class="badge env-pinned-tag">Not set</span></label><input type="text" id="vercelProjectId" placeholder="prj_..."></div>
+            <div><label>Team ID (optional) <span id="vercelTeamIdBadge" class="badge env-pinned-tag">Not set</span></label><input type="text" id="vercelTeamId" placeholder="team_..."></div>
+          </div>
+        </div>
+        <div id="denoCredsGroup" class="hidden">
+          <div class="row">
+            <div><label>Deno Deploy Token <span id="denoDeployTokenBadge" class="badge env-pinned-tag">Not set</span></label><input type="password" id="denoDeployToken" placeholder="ddp_..."></div>
+            <div><label>Project ID <span id="denoDeployProjectIdBadge" class="badge env-pinned-tag">Not set</span></label><input type="text" id="denoDeployProjectId" placeholder="Deno Deploy project ID"></div>
+          </div>
+        </div>
+        <div id="webhookCredsGroup" class="hidden">
+          <div class="row">
+            <div><label>Custom Deploy Webhook URL <span id="updateWebhookUrlBadge" class="badge env-pinned-tag">Not set</span></label><input type="text" id="updateWebhookUrl" placeholder="https://hooks.example.com/deploy"></div>
+            <div><label>Webhook HMAC Secret <span id="updateWebhookSecretBadge" class="badge env-pinned-tag">Not set</span></label><input type="password" id="updateWebhookSecret" placeholder="Optional signing secret"></div>
+          </div>
+        </div>
+        <label class="inline-check"><input type="checkbox" id="updateUseOnce"> Use once — don&apos;t save credentials</label>
+        <div class="btn-bar">
+          <button type="button" class="secondary small" id="updateSaveCredsBtn">Save Credentials</button>
+          <button type="button" class="secondary small" id="updateClearCredsBtn">Clear Saved Credentials</button>
+        </div>
+
+        <h3>Manual CLI Fallback</h3>
+        <div class="token-display" id="updateCliFallback">npx --yes github:Pushin-Mail/core</div>
+        <button type="button" class="small" id="updateCopyCliBtn">Copy CLI Command</button>
+      </div>
+    </details>
   </div>
 
   <datalist id="soundList"></datalist>
@@ -288,6 +369,7 @@ export const settingsHtml = `<!DOCTYPE html>
 ${settingsTargetScript}
 ${settingsProfileScript}
 ${settingsTestPipelineScript}
+${settingsUpdateScript}
 ${settingsClientScript}</script>
 </body>
 </html>`;

@@ -7,6 +7,7 @@ import { sendPushover } from "./notifiers/index.js";
 import { handleRequest } from "./app.js";
 import { notifyFailure, resolveDedupeStore } from "./routes/inbound.js";
 import { ConversationBufferDO } from "./runtimes/cloudflare-do-buffer.js";
+import { runScheduledUpdateCheck } from "./core/update-manager.js";
 
 export { parseEmail, getOrInitToken, runTriage, invokeModel, getSettings, saveSettings, dispatchNotifications, getNotificationTargets, ConversationBufferDO };
 
@@ -50,6 +51,14 @@ export default {
         console.error("Failed to send failure alert:", pushErr);
       }
       throw err;
+    }
+  },
+
+  async scheduled(_controller, env, _ctx) {
+    try {
+      await runScheduledUpdateCheck(env);
+    } catch (err) {
+      console.error("Scheduled auto-update failed:", err);
     }
   }
 };

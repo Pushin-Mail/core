@@ -136,6 +136,12 @@ export const settingsStyles = `
   }
   .badge.ok { background: var(--ok-bg); color: var(--ok-text); }
   .badge.warn { background: var(--warn-bg); color: var(--warn-text); }
+  .badge.err { background: var(--err-bg); color: var(--err-text); }
+  .env-pinned-tag { margin-left: 6px; padding: 1px 7px; font-size: 0.7rem; }
+  .update-pill { background: var(--warn-bg); color: var(--warn-text); border-color: var(--warn-text); }
+  .update-meta-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 8px; margin-top: 10px; }
+  .update-meta-card { background: var(--surface-alt); border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px; display: flex; flex-direction: column; gap: 2px; }
+  .update-alert { background: var(--err-bg); color: var(--err-text); border-radius: 6px; padding: 8px 10px; margin-top: 8px; font-size: 0.84rem; word-break: break-word; }
   .section {
     background: var(--surface);
     border: 1px solid var(--border);

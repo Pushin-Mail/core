@@ -66,6 +66,20 @@ Ingests a canonical `MessageEnvelope` (`email | chat | event | notification`) or
 | `POST` | `/settings/reset` | Resets rules, AI settings, and prompt to defaults (`{ "keepTargets": true }` preserves `notificationTargets`); returns `200` `{ "success": true, "settings": ... }` |
 | `POST` | `/settings/rotate-token` | Rotates `"INGEST_TOKEN"` (default) or `"ADMIN_TOKEN"` (`{ "key": "ADMIN_TOKEN" }`) in storage (refreshing the `HttpOnly` cookie when rotating non-env-pinned `ADMIN_TOKEN` from a cookie session); returns `200` `{ "success": true, "key": "...", "token": "...", "envPinned": false }`. Rotate env-pinned tokens via your host secrets (`npx wrangler secret put`) |
 
+## Software Updates (`ADMIN_TOKEN` / `org_admin`)
+
+All `/system/update/*` endpoints return `Cache-Control: no-store`, require `ADMIN_TOKEN` (`org_admin` role when `AUTH_PROVIDER` is configured), and enforce same-origin checks for cookie-authenticated mutations. `/system/update/cron` accepts `CRON_SECRET` / `UPDATE_CRON_SECRET` via `Authorization: Bearer <secret>` or `X-Cron-Secret` (or `org_admin` on `POST`).
+
+| Method | Path | Behavior |
+|--------|------|----------|
+| `GET` | `/system/update/status` | Returns current build info, cached (15 min) or fresh (`?refresh=1`) Ed25519-verified latest release metadata, runtime adapter telemetry, auto-update config, and masked credential status |
+| `POST` | `/system/update/check` | Forces a fresh manifest fetch and Ed25519 signature verification |
+| `POST` | `/system/update/config` | Saves `autoUpdate`, `cadence` (`6h` / `daily` / `weekly`), `notifyOnSuccess`, and optional `credentials` (or `clearCredentials: true` / `useOnce: true`); dynamically syncs Cloudflare Cron Triggers when supported |
+| `POST` | `/system/update/credentials` | Saves updater credentials in a dedicated non-exported store key (vault-encrypted when `SECRET_VAULT_KEY` is set) or clears them (`{ "clear": true }`) |
+| `POST` | `/system/update/apply` | Verifies the signed manifest and SHA-256 artifact checksum, then applies the update via the active runtime adapter. Optional `{ "credentials": { ... } }` is used ephemerally and never persisted |
+| `POST` | `/system/update/rollback` | Rolls back to the previous working version on Cloudflare Workers or Node.js/Docker (returns `supported: false` with `dashboardUrl` on Vercel/Deno) |
+| `GET` / `POST` | `/system/update/cron` | Runs the scheduled auto-update check (respecting `autoUpdate` and the `lastFailedSha` circuit breaker) |
+
 ## Pipeline Diagnostics (`ADMIN_TOKEN`)
 
 | Method | Path | Behavior |

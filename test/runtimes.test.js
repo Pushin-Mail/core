@@ -92,7 +92,15 @@ test("settings UI scopes target and category selectors, guards _meta on reset, a
     "URL.createObjectURL",
     "candidate.protocol === 'http:' || candidate.protocol === 'https:'",
     "sessionStorage.removeItem('et_welcome_token')",
-    "encodeURIComponent(welcomeTok)"
+    "encodeURIComponent(welcomeTok)",
+    "updatePillBtn",
+    "softwareUpdatesSection",
+    "updateApplyBtn",
+    "updateRollbackBtn",
+    "updateUseOnce",
+    "e.target.closest('#softwareUpdatesSection')",
+    "!info.previewOnly",
+    "clearAllCredentialInputs"
   ]) {
     assert.ok(html.includes(uxMarker), `Missing UX marker: ${uxMarker}`);
   }

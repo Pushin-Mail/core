@@ -55,11 +55,12 @@ export function createFileStore(filePath) {
   };
 }
 
-export function createNodeHandler(env = {}) {
+export function createNodeHandler(env = {}, options = {}) {
   const runtimeEnv = {
     SETTINGS_STORE: env.SETTINGS_STORE || createMemoryStore(),
     ...env
   };
+  const getHandler = typeof options?.getHandler === "function" ? options.getHandler : () => handleRequest;
 
   return async (req, res) => {
     const host = req.headers.host || "localhost";
@@ -74,7 +75,8 @@ export function createNodeHandler(env = {}) {
       body: req.method !== "GET" && req.method !== "HEAD" ? body : undefined
     });
 
-    const response = await handleRequest(request, runtimeEnv);
+    const activeHandler = getHandler();
+    const response = await activeHandler(request, runtimeEnv);
     res.statusCode = response.status;
     response.headers.forEach((value, key) => res.setHeader(key, value));
     res.end(new Uint8Array(await response.arrayBuffer()));
@@ -82,10 +84,10 @@ export function createNodeHandler(env = {}) {
 }
 
 export function startNodeServer(options = {}) {
-  const { port = 8787, env = {}, dataFile = "" } = options;
+  const { port = 8787, env = {}, dataFile = "", getHandler } = options;
   const baseEnv = Object.assign({}, env);
   const store = dataFile ? createFileStore(dataFile) : (baseEnv["SETTINGS_STORE"] || createMemoryStore());
-  const handler = createNodeHandler({ ...baseEnv, SETTINGS_STORE: store });
+  const handler = createNodeHandler({ ...baseEnv, SETTINGS_STORE: store }, { getHandler });
   const server = http.createServer(handler);
   return new Promise((resolve) => {
     server.listen(port, () => resolve(server));

@@ -19,7 +19,7 @@ npm install
 npm run quick-deploy
 ```
 
-This authenticates via Wrangler OAuth, deploys the Worker (auto-provisioning `SETTINGS_KV` and `AI`), preserves existing secrets on re-deploy, uploads any missing `ADMIN_TOKEN` / `INGEST_TOKEN` secrets over `stdin`, and prints your Settings UI and Webhook Ingest URLs. Pass `--help` to `npm run quick-deploy -- --help` for supported flags (`--name`, `--account-id`, `--admin-token`, `--ingest-token`, `--rotate-tokens`, `--skip-secrets`, `--dry-run`).
+This authenticates via Wrangler OAuth, deploys the Worker (auto-provisioning `SETTINGS_KV` and `AI`), preserves existing secrets on re-deploy, uploads any missing `ADMIN_TOKEN` / `INGEST_TOKEN` secrets over `stdin`, auto-populates `CLOUDFLARE_ACCOUNT_ID` and `CLOUDFLARE_WORKER_NAME` (best-effort), and prints your Settings UI and Webhook Ingest URLs. Pass `--help` to `npm run quick-deploy -- --help` for supported flags (`--name`, `--account-id`, `--cf-api-token`, `--admin-token`, `--ingest-token`, `--rotate-tokens`, `--skip-secrets`, `--dry-run`).
 
 ### Cloudflare: One-Click Button (Requires GitHub)
 
@@ -86,6 +86,20 @@ Deploy `deno.js` with `deno.json` on [Deno Deploy](https://deno.com/deploy). Sta
 
 > **Provider note:** Fresh deployments default their AI provider to Cloudflare Workers AI without reading `AI_PROVIDER`. On Node.js, Docker, Vercel, or Deno, open `/settings` (or seed your store) to select `"openai"` (including OpenRouter, Groq, or local Ollama), `"anthropic"`, or `"gemini"`.
 
+## In-App Updates & Auto-Update
+
+Every green push to `main` publishes Ed25519-signed bundles (`worker.mjs`, `node-server.mjs`, `deno-bundle.mjs`, and `manifest.json`) to the rolling `latest` GitHub Release. Unsigned manifests, untrusted signing keys, mismatched repositories, and SHA-256 mismatches are rejected (fail-closed).
+
+Open **Software Updates** in `/settings` (a topbar pill appears when an update is available) to check versions (cached 15 minutes), trigger **Update to Latest**, roll back (Cloudflare Workers and Node.js/Docker), or opt into **Auto-Update** (off by default, daily cadence, `6h` / `daily` / `weekly`, with failure alerts and a `lastFailedSha` circuit breaker):
+
+- **Cloudflare Workers:** Requires a scoped API token (`Workers Scripts: Edit`), Account ID, and Worker name (auto-populated by `quick-deploy`, or pass `--cf-api-token`). Uploads via the Workers REST API with `keep_bindings` so `SETTINGS_KV`, `AI`, Durable Objects, and secrets stay intact. Toggling **Auto-Update** registers or removes a dynamic Cron Trigger via the Schedules API (zero cron slots used when off).
+- **Node.js & Docker:** Downloads and verifies `node-server.mjs` under `UPDATE_DIR` (`/data/updates` in Docker), smoke-tests it, flushes any active chat buffer, and hot-swaps in process while persisting `current.json` (falling back to baked-in `src/` if a bundle fails to boot). Memory guardrails (`UPDATE_MAX_HOT_SWAPS`, `UPDATE_MAX_MEMORY_MB`) trigger a clean restart/exit when limits are reached so long-running processes stay bounded.
+- **Vercel:** Provide `VERCEL_DEPLOY_HOOK_URL` (or `VERCEL_TOKEN` + `VERCEL_PROJECT_ID`). For scheduled auto-updates, call `GET`/`POST /system/update/cron` with `Authorization: Bearer <CRON_SECRET>`.
+- **Deno Deploy:** Provide `DENO_DEPLOY_TOKEN` and `DENO_DEPLOY_PROJECT_ID`; `Deno.cron()` checks on schedule when Auto-Update is enabled.
+- **Custom Webhook fallback:** Set `UPDATE_WEBHOOK_URL` (and optional `UPDATE_WEBHOOK_SECRET` for `X-Pushin-Signature` HMAC-SHA256) to notify Watchtower, Portainer, Coolify, Render, or Fly.io.
+
+Credentials prefer environment/Wrangler secrets over stored UI values and are never exported in `/settings/export` backups. You can also check **Use once — don't save credentials** in `/settings` for ephemeral updates.
+
 ## Environment Variables & Secrets
 
 Configure variables via `wrangler.jsonc` (`vars`), `.dev.vars` (local), host environment variables, or `npx wrangler secret put <KEY>` (production):
@@ -116,6 +130,22 @@ Configure variables via `wrangler.jsonc` (`vars`), `.dev.vars` (local), host env
 | `BUFFER_DEBOUNCE_MS` | Idle debounce window for persistent chat buffer | `10000` |
 | `BUFFER_MAX_WAIT_MS` | Maximum wait before forcing a chat burst flush | `45000` |
 | `BUFFER_ALERT_COOLDOWN_MS` | Alert cooldown window per conversation | `0` |
+| `UPDATE_REPO` | Env-only override for update source repository (`owner/repo`) | `Pushin-Mail/core` |
+| `UPDATE_PUBLIC_KEYS` | Env-only JSON map (`keyId` → base64 SPKI Ed25519 public key) overriding pinned keys | — |
+| `DISABLE_UPDATE_CHECK` | Disable automatic background update checks on `/settings` load and schedulers (`true` / `1`) | `false` |
+| `CLOUDFLARE_API_TOKEN` | Scoped Cloudflare API token (`Workers Scripts: Edit`) for in-app updates/cron | — |
+| `CLOUDFLARE_ACCOUNT_ID` | Cloudflare Account ID for in-app updates (auto-populated by `quick-deploy`) | — |
+| `CLOUDFLARE_WORKER_NAME` | Cloudflare Worker script name for in-app updates (auto-populated by `quick-deploy`) | — |
+| `VERCEL_DEPLOY_HOOK_URL` | Vercel Deploy Hook URL for in-app updates (capability secret) | — |
+| `VERCEL_TOKEN` / `VERCEL_PROJECT_ID` / `VERCEL_TEAM_ID` | Vercel REST API deployment credentials | — |
+| `DENO_DEPLOY_TOKEN` / `DENO_DEPLOY_PROJECT_ID` | Deno Deploy REST API credentials | — |
+| `UPDATE_WEBHOOK_URL` / `UPDATE_WEBHOOK_SECRET` | Optional custom deploy webhook URL and HMAC-SHA256 secret | — |
+| `CRON_SECRET` / `UPDATE_CRON_SECRET` | Bearer / `X-Cron-Secret` token protecting `/system/update/cron` | — |
+| `UPDATE_DIR` | Persistent bundle overlay directory for Node.js/Docker | `/data/updates` (Docker), sibling `updates/` next to `SQLITE_FILE`/`DATA_FILE`, or `<cwd>/.pushin-updates` |
+| `UPDATE_MAX_HOT_SWAPS` | Max in-process Node.js hot-swaps before a clean restart | `5` |
+| `UPDATE_MAX_MEMORY_MB` | RSS MB ceiling before Node.js stages/restarts cleanly (`0` disables) | `256` |
+| `UPDATE_KEEP_BUNDLES` | Number of recent verified Node.js bundles retained on disk | `3` |
+| `UPDATE_RESTART_MODE` | Node.js restart strategy (`auto`, `exit`, `respawn`, `block`) | `auto` |
 
 **Precedence:** On a fresh store, `AI_MODELS` and `AI_GATEWAY_ID` apply as defaults while `aiProvider` starts as `"cloudflare"`. Once you save configuration in `/settings`, saved values override env defaults (`AI_PROVIDER` applies only when saved `aiProvider` is empty). Conversely, `ADMIN_TOKEN` and `INGEST_TOKEN` set in the environment always override store-persisted tokens — rotate env-pinned tokens through your host secrets (`npx wrangler secret put`) rather than `/settings/rotate-token`.
 

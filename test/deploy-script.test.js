@@ -7,6 +7,8 @@ import {
   parseArgs,
   resolveWranglerCommand,
   isAuthenticated,
+  extractAccountIdFromWhoami,
+  readWorkerNameFromWranglerConfig,
   extractWorkerUrl,
   extractUrlFromOutputFile,
   parseSecretNames,
@@ -18,14 +20,14 @@ import {
 
 test("parseArgs parses defaults, all flags, and rejects invalid arguments", () => {
   assert.deepEqual(parseArgs([]), {
-    name: null, accountId: null, adminToken: null, ingestToken: null,
+    name: null, accountId: null, cfApiToken: null, adminToken: null, ingestToken: null,
     rotateTokens: false, skipSecrets: false, dryRun: false, help: false
   });
   assert.deepEqual(parseArgs([
-    "--name", "my-worker-1", "--account-id=acc_123", "--admin-token", "adm",
+    "--name", "my-worker-1", "--account-id=acc_123", "--cf-api-token", "cf_tok", "--admin-token", "adm",
     "--ingest-token=ing", "--rotate-tokens", "--dry-run", "-h"
   ]), {
-    name: "my-worker-1", accountId: "acc_123", adminToken: "adm", ingestToken: "ing",
+    name: "my-worker-1", accountId: "acc_123", cfApiToken: "cf_tok", adminToken: "adm", ingestToken: "ing",
     rotateTokens: true, skipSecrets: false, dryRun: true, help: true
   });
   assert.equal(parseArgs(["--skip-secrets"]).skipSecrets, true);
@@ -33,6 +35,7 @@ test("parseArgs parses defaults, all flags, and rejects invalid arguments", () =
   assert.throws(() => parseArgs(["--name", "bad;name"]), /Invalid --name/);
   assert.throws(() => parseArgs(["--account-id", "bad id"]), /Invalid --account-id/);
   assert.throws(() => parseArgs(["--skip-secrets", "--rotate-tokens"]), /Cannot combine --skip-secrets/);
+  assert.throws(() => parseArgs(["--skip-secrets", "--cf-api-token", "cf"]), /Cannot combine --skip-secrets/);
   assert.throws(() => parseArgs(["--skip-secrets", "--admin-token", "a"]), /Cannot combine --skip-secrets/);
   assert.throws(() => parseArgs(["--unknown"]), /Unknown option/);
   assert.throws(() => parseArgs(["positional"]), /Unexpected argument/);
@@ -63,6 +66,10 @@ test("output parsers handle ANSI colors, WRANGLER_OUTPUT_FILE_PATH, and trailing
   assert.equal(isAuthenticated("You are logged in", 0), true);
   assert.equal(isAuthenticated("You are not authenticated.", 0), false);
   assert.equal(isAuthenticated("ok", 1), false);
+  assert.equal(extractAccountIdFromWhoami("Account ID: 0123456789ABCDEF0123456789abcdef"), "0123456789abcdef0123456789abcdef");
+  assert.equal(extractAccountIdFromWhoami("0123456789abcdef0123456789abcdef and fedcba9876543210fedcba9876543210"), null);
+  assert.equal(readWorkerNameFromWranglerConfig("/repo", () => true, () => '{ "name": "pushin-mail-core" }'), "pushin-mail-core");
+  assert.equal(readWorkerNameFromWranglerConfig("/repo", () => false, () => ""), null);
 
   const esc = String.fromCharCode(27);
   assert.equal(
@@ -99,6 +106,17 @@ test("buildSecretPlan generates missing tokens, preserves existing, and honors o
 
   const rotated = buildSecretPlan({
     existingSecrets: new Set(["ADMIN_TOKEN", "INGEST_TOKEN"]), rotateTokens: true, adminToken: "custom-adm", generateToken: gen
+  });
+  assert.deepEqual(buildSecretPlan({
+    existingSecrets: new Set(["ADMIN_TOKEN", "INGEST_TOKEN"]),
+    accountId: "acc_auto",
+    workerName: "pushin-mail-core",
+    cfApiToken: "cf-secret-1",
+    generateToken: gen
+  }).toUpload, {
+    CLOUDFLARE_ACCOUNT_ID: "acc_auto",
+    CLOUDFLARE_WORKER_NAME: "pushin-mail-core",
+    CLOUDFLARE_API_TOKEN: "cf-secret-1"
   });
   assert.deepEqual(rotated.toUpload, { ADMIN_TOKEN: "custom-adm", INGEST_TOKEN: "gen_3" });
   assert.equal(rotated.tokens.ADMIN_TOKEN.status, "provided");
@@ -161,6 +179,9 @@ test("runQuickDeploy preserves existing secrets even if stderr has [] and forwar
     if (args[0] === "secret" && args[1] === "list") {
       return { code: 0, stdout: JSON.stringify([{ name: "ADMIN_TOKEN" }, { name: "INGEST_TOKEN" }]), stderr: "[]" };
     }
+    if (args[0] === "secret" && args[1] === "bulk") {
+      return { code: 0, stdout: "Success", stderr: "" };
+    }
     throw new Error(`Unexpected call: ${args.join(" ")}`);
   };
 
@@ -173,7 +194,16 @@ test("runQuickDeploy preserves existing secrets even if stderr has [] and forwar
   });
 
   assert.equal(result.ok, true);
-  assert.deepEqual(calls.map((c) => c.args), [["whoami"], ["deploy", "--name", "custom-mail"], ["secret", "list", "--format", "json", "--name", "custom-mail"]]);
+  assert.deepEqual(calls.map((c) => c.args), [
+    ["whoami"],
+    ["deploy", "--name", "custom-mail"],
+    ["secret", "list", "--format", "json", "--name", "custom-mail"],
+    ["secret", "bulk", "--name", "custom-mail"]
+  ]);
+  assert.deepEqual(JSON.parse(calls[3].opts.stdin), {
+    CLOUDFLARE_ACCOUNT_ID: "acc_999",
+    CLOUDFLARE_WORKER_NAME: "custom-mail"
+  });
   assert.equal(calls[1].opts.env.CLOUDFLARE_ACCOUNT_ID, "acc_999");
   assert.ok(logs.join("\n").includes("Existing secrets preserved"));
 });

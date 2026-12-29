@@ -167,6 +167,39 @@ export interface RuntimeEnv extends Partial<Cloudflare.Env> {
   CONVERSATION_BUFFER?: ConversationBuffer | null;
   CONVERSATION_BUFFER_DO?: DurableObjectNamespace;
   BUFFER_CONFIG?: Record<string, unknown>;
+  UPDATE_REPO?: string;
+  UPDATE_PUBLIC_KEYS?: string | Record<string, string>;
+  UPDATE_RUNTIME?: string;
+  UPDATE_ADAPTER?: UpdateAdapter;
+  UPDATE_CRON_SECRET?: string;
+  CRON_SECRET?: string;
+  DISABLE_UPDATE_CHECK?: string;
+  BUILD_COMMIT_SHA?: string;
+  BUILD_TIMESTAMP?: string;
+  VERCEL_GIT_COMMIT_SHA?: string;
+  GIT_COMMIT_SHA?: string;
+  CLOUDFLARE_API_TOKEN?: string;
+  CLOUDFLARE_ACCOUNT_ID?: string;
+  CLOUDFLARE_WORKER_NAME?: string;
+  VERCEL?: string;
+  VERCEL_ENV?: string;
+  VERCEL_URL?: string;
+  VERCEL_DEPLOY_HOOK_URL?: string;
+  VERCEL_TOKEN?: string;
+  VERCEL_PROJECT_ID?: string;
+  VERCEL_TEAM_ID?: string;
+  DENO_DEPLOYMENT_ID?: string;
+  DENO_DEPLOY_TOKEN?: string;
+  DENO_DEPLOY_PROJECT_ID?: string;
+  UPDATE_WEBHOOK_URL?: string;
+  UPDATE_WEBHOOK_SECRET?: string;
+  UPDATE_DIR?: string;
+  UPDATE_MAX_HOT_SWAPS?: string | number;
+  UPDATE_MAX_MEMORY_MB?: string | number;
+  UPDATE_KEEP_BUNDLES?: string | number;
+  UPDATE_RESTART_MODE?: string;
+  SQLITE_FILE?: string;
+  DATA_FILE?: string;
 }
 
 export type Env = RuntimeEnv;
@@ -432,4 +465,109 @@ export interface CloudflareProviderModule {
 
 export interface PushoverNotifierModule {
   sendPushover: (target: NotificationTarget, payload: Partial<NotificationPayload>) => Promise<any>;
+}
+
+export interface UpdateBuildInfo {
+  tracked: boolean;
+  version: string;
+  commitSha: string | null;
+  shortSha: string | null;
+  builtAt: string | null;
+  bundleTarget: string | null;
+  label: string;
+  source: "bundle" | "env" | "source";
+}
+
+export interface UpdateArtifact {
+  file: string;
+  sha256: string;
+  size: number;
+}
+
+export interface UpdateManifest {
+  schemaVersion: number;
+  repo: string;
+  releaseTag: string;
+  version: string;
+  commitSha: string;
+  shortSha: string;
+  commitMessage: string;
+  builtAt: string;
+  keyId: string;
+  artifacts: Record<string, UpdateArtifact>;
+  signature: string;
+}
+
+export interface UpdateAdapter {
+  runtime: string;
+  artifactTarget: string | null;
+  supportsRollback: boolean;
+  supportsDynamicSchedule: boolean;
+  getMissingCredentials?: (creds: Record<string, string>) => string[];
+  isConfigured: (creds: Record<string, string>) => boolean;
+  getDashboardUrl?: (creds: Record<string, string>) => string | null;
+  getCliFallback?: (repo: string) => string;
+  getTelemetry?: () => Record<string, any> | null;
+  apply: (ctx: {
+    manifest: UpdateManifest;
+    artifact: { bytes: Uint8Array; text: string; sha256: string; size: number; file: string } | null;
+    creds: Record<string, string>;
+    env: Env;
+    fetchFn?: typeof fetch;
+    repo: string;
+  }) => Promise<Record<string, any>>;
+  rollback: (ctx: {
+    creds: Record<string, string>;
+    env: Env;
+    fetchFn?: typeof fetch;
+  }) => Promise<Record<string, any>>;
+  syncSchedule?: (ctx: {
+    enabled: boolean;
+    cron: string;
+    previousCron: string | null;
+    creds: Record<string, string>;
+    fetchFn?: typeof fetch;
+  }) => Promise<Record<string, any>>;
+}
+
+export interface UpdateStatus {
+  current: UpdateBuildInfo;
+  latest: Omit<UpdateManifest, "schemaVersion" | "repo" | "artifacts" | "signature"> | null;
+  repo: string;
+  disabled: boolean;
+  checkedAt: string | null;
+  signatureValid: boolean;
+  verificationError: string | null;
+  updateAvailable: boolean;
+  compareUrl: string;
+  config: {
+    autoUpdate: boolean;
+    cadence: "6h" | "daily" | "weekly";
+    notifyOnSuccess: boolean;
+    managedCron: string | null;
+  };
+  cadences: Record<string, { cron: string; intervalMs: number; label: string }>;
+  state: {
+    lastAutoCheckAt: string | null;
+    lastAppliedSha: string | null;
+    lastAppliedAt: string | null;
+    lastFailedSha: string | null;
+    lastError: string | null;
+    lastFailedAt: string | null;
+  };
+  adapter: {
+    runtime: string;
+    mode: string;
+    configured: boolean;
+    missingCredentials: string[];
+    supportsRollback: boolean;
+    supportsDynamicSchedule: boolean;
+    dashboardUrl: string | null;
+    cliFallback: string;
+    telemetry: Record<string, any> | null;
+  };
+  credentials: {
+    fields: Record<string, { configured: boolean; source: "env" | "store" | "none"; value?: string }>;
+    vaultEncrypted: boolean;
+  };
 }

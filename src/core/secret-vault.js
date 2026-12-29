@@ -1,6 +1,19 @@
 import { tenantScopeKey } from "./context.js";
 
-const FORBIDDEN_EXPORT_KEYS = new Set(["secrets", "secretVault", "oauthTokens", "mtprotoSession", "vaultEntries"]);
+const FORBIDDEN_EXPORT_KEYS = new Set([
+  "secrets",
+  "secretVault",
+  "oauthTokens",
+  "mtprotoSession",
+  "vaultEntries",
+  "updateCredentials",
+  "cloudflareApiToken",
+  "vercelToken",
+  "vercelDeployHookUrl",
+  "denoDeployToken",
+  "updateWebhookUrl",
+  "updateWebhookSecret"
+]);
 
 function buildVaultKey(scope, keyPrefix = "secret") {
   if (typeof scope === "string") return `${keyPrefix}:${scope}`;
@@ -111,7 +124,7 @@ export function createEncryptedSecretVault(stateStore, options = {}) {
   };
 }
 
-export function resolveSecretVault(env, stateStore = null) {
+export function resolveSecretVault(env, stateStore) {
   if (env?.SECRET_VAULT) return env.SECRET_VAULT;
   if (stateStore && env?.SECRET_VAULT_KEY) {
     return createEncryptedSecretVault(stateStore, { masterKey: env.SECRET_VAULT_KEY });

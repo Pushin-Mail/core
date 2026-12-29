@@ -8,6 +8,7 @@ COPY scripts/start-server.js ./scripts/start-server.js
 
 ENV PORT=8787
 ENV DATA_FILE=/data/settings.json
+ENV UPDATE_DIR=/data/updates
 VOLUME ["/data"]
 EXPOSE 8787
 

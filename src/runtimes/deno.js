@@ -1,5 +1,6 @@
 import { handleRequest } from "../app.js";
 import { createMemoryStore, resolveStore } from "../core/store.js";
+import { runScheduledUpdateCheck } from "../core/update-manager.js";
 
 export function createDenoKvStore(kv, options = {}) {
   const prefix = Array.isArray(options.prefix) ? options.prefix : [String(options.prefix || "triage")];
@@ -47,8 +48,25 @@ function buildDenoEnv(baseEnv, kv) {
   return merged;
 }
 
+export function startDenoAutoUpdateCron(env) {
+  const deno = globalThis.Deno;
+  if (typeof deno?.cron !== "function") return false;
+  if (env?.DISABLE_UPDATE_CHECK === "true" || env?.DISABLE_UPDATE_CHECK === "1") return false;
+  deno.cron("pushin-mail-auto-update", "0 */6 * * *", async () => {
+    try {
+      await runScheduledUpdateCheck(env, { respectCadence: true });
+    } catch (err) {
+      console.error("Deno auto-update error:", err);
+    }
+  });
+  return true;
+}
+
 export function createDenoHandler(options = {}) {
   const env = buildDenoEnv(options.env, options.kv);
+  if (options.enableAutoUpdateCron === true) {
+    startDenoAutoUpdateCron(env);
+  }
   return (request) => handleRequest(request, env);
 }
 
@@ -58,7 +76,11 @@ export async function startDenoServer(options = {}) {
     throw new Error("startDenoServer requires the Deno runtime");
   }
   const kv = options.kv || (typeof deno.openKv === "function" ? await deno.openKv(options.kvPath) : null);
-  const handler = createDenoHandler({ env: options.env, kv });
+  const handler = createDenoHandler({
+    env: options.env,
+    kv,
+    enableAutoUpdateCron: options.enableAutoUpdateCron !== false
+  });
   const port = Number(options.port ?? deno.env?.get?.("PORT") ?? 8787);
   return deno.serve({ port }, handler);
 }

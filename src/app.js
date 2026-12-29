@@ -1,6 +1,7 @@
 import { listProviders } from "./providers/index.js";
 import { listNotifierSchemas } from "./notifiers/index.js";
 import { handleSettingsRoute } from "./routes/settings.js";
+import { handleUpdateRoute } from "./routes/update.js";
 import { handleTestRoute } from "./routes/diagnostics.js";
 import { handleInboundRoute, handleInboundMessageRoute } from "./routes/inbound.js";
 import { handleLandingPage, handleSetupRoute } from "./routes/setup.js";
@@ -15,6 +16,10 @@ export async function handleRequest(request, env) {
 
   if (url.pathname === "/settings" || url.pathname.startsWith("/settings/")) {
     return handleSettingsRoute(request, env);
+  }
+
+  if (url.pathname === "/system/update" || url.pathname.startsWith("/system/update/")) {
+    return handleUpdateRoute(request, env);
   }
 
   if (url.pathname.startsWith("/test/")) {

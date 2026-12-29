@@ -26,7 +26,7 @@ const localPlugin = {
 };
 
 export default [
-  { ignores: ["worker-configuration.d.ts", ".wrangler/**"] },
+  { ignores: ["worker-configuration.d.ts", ".wrangler/**", "dist/**"] },
   js.configs.recommended,
   {
     files: ["src/**/*.js", "test/**/*.js"],
@@ -42,6 +42,7 @@ export default [
         console: "readonly",
         Headers: "readonly",
         FormData: "readonly",
+        Blob: "readonly",
         ReadableStream: "readonly",
         TextDecoder: "readonly",
         TextEncoder: "readonly",
@@ -94,6 +95,17 @@ export default [
         Buffer: "readonly",
         setTimeout: "readonly",
         clearTimeout: "readonly",
+        setInterval: "readonly",
+        clearInterval: "readonly",
+        crypto: "readonly",
+        TextEncoder: "readonly",
+        TextDecoder: "readonly",
+        fetch: "readonly",
+        Response: "readonly",
+        Request: "readonly",
+        Headers: "readonly",
+        btoa: "readonly",
+        atob: "readonly",
       },
       ecmaVersion: "latest",
       sourceType: "module",
