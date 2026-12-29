@@ -9,6 +9,12 @@ export const settingsUpdateScript = `
     }
   };
 
+  const inferWorkerNameFromHostname = (hostname) => {
+    const parts = String(hostname || '').trim().toLowerCase().split('.');
+    if (parts.length !== 4 || parts[2] !== 'workers' || parts[3] !== 'dev') return '';
+    return /^[a-z0-9][a-z0-9-]{0,62}$/.test(parts[0]) ? parts[0] : '';
+  };
+
   const setFieldSourceBadge = (inputId, badgeId, meta) => {
     const input = el(inputId);
     const badge = el(badgeId);
@@ -178,6 +184,14 @@ export const settingsUpdateScript = `
 
     setFieldSourceBadge('cfAccountId', 'cfAccountIdBadge', credFields.cloudflareAccountId);
     setFieldSourceBadge('cfWorkerName', 'cfWorkerNameBadge', credFields.cloudflareWorkerName);
+    if (rt === 'cloudflare') {
+      const cfWorkerInput = el('cfWorkerName');
+      const cfWorkerInfo = credFields.cloudflareWorkerName;
+      if (cfWorkerInput && !cfWorkerInput.disabled && !cfWorkerInput.value && (!cfWorkerInfo || cfWorkerInfo.source === 'none')) {
+        const inferred = inferWorkerNameFromHostname(window.location?.hostname);
+        if (inferred) cfWorkerInput.value = inferred;
+      }
+    }
     setFieldSourceBadge('cfApiToken', 'cfApiTokenBadge', credFields.cloudflareApiToken);
     setFieldSourceBadge('vercelDeployHookUrl', 'vercelDeployHookUrlBadge', credFields.vercelDeployHookUrl);
     setFieldSourceBadge('vercelToken', 'vercelTokenBadge', credFields.vercelToken);
