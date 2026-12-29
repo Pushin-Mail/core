@@ -259,15 +259,26 @@ export const settingsClientScript = `
 
   const saveAllSettings = async (btn) => withButtonLoading(btn, 'Saving...', async () => {
     const res = await apiCall('/settings', { method: 'POST', body: JSON.stringify(buildSettingsPayload()) });
-    if (res.ok) {
-      isDirty = false;
-      setSaveStatus('All changes saved ✓', 'ok');
-      showResult('testResults', 'All settings saved successfully', true);
-    } else {
+    if (!res.ok) {
       setSaveStatus('Save failed: ' + (res.data.error || res.status), 'err');
       showResult('testResults', 'Error: ' + (res.data.error || res.status), false);
+      return false;
     }
-    return res.ok;
+    if (typeof hasUnsavedUpdateCredentials === 'function' && hasUnsavedUpdateCredentials()) {
+      const credRes = await saveUpdateCredentialsRequest();
+      if (!credRes.ok) {
+        const errMsg = credRes.data?.error || credRes.status;
+        setSaveStatus('Save failed: ' + errMsg, 'err');
+        showResult('testResults', 'Error saving credentials: ' + errMsg, false);
+        showResult('updateActionResult', 'Failed saving credentials: ' + errMsg, false);
+        return false;
+      }
+      showResult('updateActionResult', 'Update credentials saved.', true);
+    }
+    isDirty = false;
+    setSaveStatus('All changes saved ✓', 'ok');
+    showResult('testResults', 'All settings saved successfully', true);
+    return true;
   });
 
   const loadAll = async (silentOn401 = false) => {

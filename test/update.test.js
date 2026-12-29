@@ -42,6 +42,7 @@ import { createEncryptedSecretVault, sanitizeSettingsForExport } from "../src/co
 import { createRbacAuthProvider } from "../src/core/auth-provider.js";
 import { handleRequest } from "../src/app.js";
 import { settingsUpdateScript } from "../src/ui/updateScript.js";
+import { settingsClientScript } from "../src/ui/clientScript.js";
 import { generateUpdateKeypair } from "../scripts/update-keygen.js";
 import { buildReleaseArtifacts } from "../scripts/build-release.js";
 
@@ -673,4 +674,186 @@ test("settingsUpdateScript prefills cloudflareWorkerName from a workers.dev host
   });
   assert.equal(pinned.value, "env-worker");
   assert.equal(pinned.disabled, true);
+});
+
+test("saveAllSettings saves dirty update credentials and respects useOnce and failures", async () => {
+  const createHarness = (apiImpl) => {
+    const nodes = new Map();
+    const calls = [];
+    const makeNode = (id) => {
+      const listeners = new Map();
+      return {
+        id,
+        value: "",
+        type: ["cfApiToken", "vercelDeployHookUrl", "vercelToken", "denoDeployToken", "updateWebhookSecret"].includes(id) ? "password" : "text",
+        disabled: false,
+        checked: false,
+        placeholder: "",
+        textContent: "",
+        href: "",
+        className: "",
+        open: false,
+        children: [],
+        innerHTML: "",
+        style: {},
+        classList: { add() {}, remove() {}, toggle() {}, contains() { return false; } },
+        prepend() {},
+        querySelectorAll() { return []; },
+        querySelector() { return null; },
+        addEventListener(type, fn) {
+          const list = listeners.get(type) || [];
+          list.push(fn);
+          listeners.set(type, list);
+        },
+        emit(type) {
+          for (const fn of listeners.get(type) || []) fn({ target: this });
+        },
+        closest() { return null; }
+      };
+    };
+    const el = (id) => {
+      if (!nodes.has(id)) nodes.set(id, makeNode(id));
+      return nodes.get(id);
+    };
+    const fetchMock = async (urlStr, options = {}) => {
+      const url = new URL(urlStr);
+      const body = options.body ? JSON.parse(options.body) : undefined;
+      calls.push({ method: options.method || "GET", pathname: url.pathname, body });
+      const res = await apiImpl(url.pathname, options.method || "GET", body);
+      return {
+        ok: res.status >= 200 && res.status < 300,
+        status: res.status,
+        text: async () => JSON.stringify(res.data || {})
+      };
+    };
+    const factory = new Function(
+      "document",
+      "window",
+      "fetch",
+      "URL",
+      "URLSearchParams",
+      "setTimeout",
+      "withButtonLoading",
+      "copyWithFeedback",
+      "formatUtcOffset",
+      "getBrowserTimezoneOffset",
+      "bindPipelineTests",
+      "readPromptProfile",
+      "renderPromptProfile",
+      "createTargetCard",
+      "readTargetCard",
+      "createCategoryRow",
+      "defaultProfileCategories",
+      "PUSHOVER_SOUNDS",
+      "OPENAI_HOST_PRESETS",
+      `${settingsUpdateScript}\n${settingsClientScript.split("const initialParams")[0]}\nreturn { el, saveAllSettings, bindUpdateControls, renderUpdateStatus, getIsDirty: () => isDirty };`
+    );
+    const doc = {
+      getElementById: el,
+      querySelectorAll: () => [],
+      createElement: () => makeNode("dyn")
+    };
+    const win = {
+      location: { origin: "https://pushin-mail-core.acct.workers.dev", hostname: "pushin-mail-core.acct.workers.dev", search: "", href: "https://pushin-mail-core.acct.workers.dev/settings" },
+      history: { replaceState() {} },
+      addEventListener() {}
+    };
+    const api = factory(
+      doc,
+      win,
+      fetchMock,
+      URL,
+      URLSearchParams,
+      setTimeout,
+      async (_btn, _label, fn) => fn(),
+      () => {},
+      () => "UTC+00:00",
+      () => 0,
+      () => {},
+      () => null,
+      () => {},
+      () => makeNode("card"),
+      () => ({}),
+      () => makeNode("cat"),
+      [],
+      [],
+      []
+    );
+    return { ...api, calls, el };
+  };
+
+  const statusPayload = {
+    adapter: { runtime: "cloudflare" },
+    credentials: { fields: {} }
+  };
+
+  const untouched = createHarness(async (pathname) => {
+    if (pathname === "/settings") return { status: 200, data: { success: true } };
+    return { status: 200, data: statusPayload };
+  });
+  untouched.bindUpdateControls();
+  untouched.renderUpdateStatus(statusPayload);
+  assert.equal(untouched.el("cfWorkerName").value, "pushin-mail-core");
+  const untouchedOk = await untouched.saveAllSettings(null);
+  assert.equal(untouchedOk, true);
+  assert.deepEqual(
+    untouched.calls.map((c) => `${c.method} ${c.pathname}`),
+    ["POST /settings"]
+  );
+
+  const edited = createHarness(async (pathname) => {
+    if (pathname === "/settings") return { status: 200, data: { success: true } };
+    if (pathname === "/system/update/credentials") return { status: 200, data: { success: true } };
+    return { status: 200, data: statusPayload };
+  });
+  edited.bindUpdateControls();
+  edited.renderUpdateStatus(statusPayload);
+  edited.el("cfAccountId").value = "1234567890abcdef1234567890abcdef";
+  edited.el("cfAccountId").emit("input");
+  edited.el("cfApiToken").value = "cf-secret-token";
+  edited.el("cfApiToken").emit("input");
+  assert.equal(edited.getIsDirty(), true);
+  const editedOk = await edited.saveAllSettings(null);
+  assert.equal(editedOk, true);
+  assert.equal(edited.getIsDirty(), false);
+  assert.equal(edited.el("cfApiToken").value, "");
+  assert.deepEqual(
+    edited.calls.map((c) => `${c.method} ${c.pathname}`),
+    ["POST /settings", "POST /system/update/credentials", "GET /system/update/status"]
+  );
+  assert.deepEqual(edited.calls[1].body, {
+    cloudflareAccountId: "1234567890abcdef1234567890abcdef",
+    cloudflareWorkerName: "pushin-mail-core",
+    cloudflareApiToken: "cf-secret-token"
+  });
+
+  const useOnce = createHarness(async (pathname) => {
+    if (pathname === "/settings") return { status: 200, data: { success: true } };
+    return { status: 200, data: statusPayload };
+  });
+  useOnce.bindUpdateControls();
+  useOnce.el("updateUseOnce").checked = true;
+  useOnce.el("cfApiToken").value = "temp-token";
+  useOnce.el("cfApiToken").emit("input");
+  const useOnceOk = await useOnce.saveAllSettings(null);
+  assert.equal(useOnceOk, true);
+  assert.deepEqual(
+    useOnce.calls.map((c) => `${c.method} ${c.pathname}`),
+    ["POST /settings"]
+  );
+  assert.equal(useOnce.el("cfApiToken").value, "temp-token");
+
+  const failing = createHarness(async (pathname) => {
+    if (pathname === "/settings") return { status: 200, data: { success: true } };
+    if (pathname === "/system/update/credentials") return { status: 403, data: { error: "Forbidden" } };
+    return { status: 200, data: statusPayload };
+  });
+  failing.bindUpdateControls();
+  failing.el("cfApiToken").value = "cf-secret-token";
+  failing.el("cfApiToken").emit("input");
+  const failingOk = await failing.saveAllSettings(null);
+  assert.equal(failingOk, false);
+  assert.equal(failing.getIsDirty(), true);
+  assert.equal(failing.el("cfApiToken").value, "cf-secret-token");
+  assert.equal(failing.el("dirtyBadge").textContent, "Error");
 });

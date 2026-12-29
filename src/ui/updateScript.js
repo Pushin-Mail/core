@@ -1,5 +1,20 @@
 export const settingsUpdateScript = `
   let updateStateData = null;
+  let updateCredsDirty = false;
+
+  const UPDATE_CRED_FIELDS = [
+    ['cfAccountId', 'cloudflareAccountId'],
+    ['cfWorkerName', 'cloudflareWorkerName'],
+    ['cfApiToken', 'cloudflareApiToken'],
+    ['vercelDeployHookUrl', 'vercelDeployHookUrl'],
+    ['vercelToken', 'vercelToken'],
+    ['vercelProjectId', 'vercelProjectId'],
+    ['vercelTeamId', 'vercelTeamId'],
+    ['denoDeployToken', 'denoDeployToken'],
+    ['denoDeployProjectId', 'denoDeployProjectId'],
+    ['updateWebhookUrl', 'updateWebhookUrl'],
+    ['updateWebhookSecret', 'updateWebhookSecret']
+  ];
 
   const isSafeHttpsUrl = (raw) => {
     try {
@@ -43,20 +58,7 @@ export const settingsUpdateScript = `
 
   const collectUpdateCredentials = () => {
     const out = {};
-    const fields = [
-      ['cfAccountId', 'cloudflareAccountId'],
-      ['cfWorkerName', 'cloudflareWorkerName'],
-      ['cfApiToken', 'cloudflareApiToken'],
-      ['vercelDeployHookUrl', 'vercelDeployHookUrl'],
-      ['vercelToken', 'vercelToken'],
-      ['vercelProjectId', 'vercelProjectId'],
-      ['vercelTeamId', 'vercelTeamId'],
-      ['denoDeployToken', 'denoDeployToken'],
-      ['denoDeployProjectId', 'denoDeployProjectId'],
-      ['updateWebhookUrl', 'updateWebhookUrl'],
-      ['updateWebhookSecret', 'updateWebhookSecret']
-    ];
-    fields.forEach(([domId, key]) => {
+    UPDATE_CRED_FIELDS.forEach(([domId, key]) => {
       const node = el(domId);
       if (!node || node.disabled) return;
       const val = node.value.trim();
@@ -65,8 +67,12 @@ export const settingsUpdateScript = `
     return out;
   };
 
+  const hasUnsavedUpdateCredentials = () => (
+    updateCredsDirty && !el('updateUseOnce')?.checked && Object.keys(collectUpdateCredentials()).length > 0
+  );
+
   const clearAllCredentialInputs = () => {
-    ['cfAccountId', 'cfWorkerName', 'cfApiToken', 'vercelDeployHookUrl', 'vercelToken', 'vercelProjectId', 'vercelTeamId', 'denoDeployToken', 'denoDeployProjectId', 'updateWebhookUrl', 'updateWebhookSecret'].forEach((id) => {
+    UPDATE_CRED_FIELDS.forEach(([id]) => {
       const node = el(id);
       if (node && !node.disabled) node.value = '';
     });
@@ -235,7 +241,28 @@ export const settingsUpdateScript = `
     showResult('updateActionResult', 'Update submitted. Refresh this page in a few seconds once the new version propagates.', true);
   };
 
+  const saveUpdateCredentialsRequest = async () => {
+    const creds = collectUpdateCredentials();
+    const res = await apiCall('/system/update/credentials', { method: 'POST', body: JSON.stringify(creds) });
+    if (res.ok) {
+      updateCredsDirty = false;
+      clearPasswordInputs();
+      await loadUpdateStatus(false);
+    }
+    return res;
+  };
+
   const bindUpdateControls = () => {
+    UPDATE_CRED_FIELDS.forEach(([id]) => {
+      const node = el(id);
+      if (!node || typeof node.addEventListener !== 'function') return;
+      const onCredInput = () => {
+        updateCredsDirty = true;
+        if (typeof markDirty === 'function') markDirty();
+      };
+      node.addEventListener('input', onCredInput);
+      node.addEventListener('change', onCredInput);
+    });
     el('updatePillBtn').onclick = () => {
       const sec = el('softwareUpdatesSection');
       sec.open = true;
@@ -252,12 +279,9 @@ export const settingsUpdateScript = `
     });
     el('updateCopyCliBtn').onclick = () => copyWithFeedback(el('updateCopyCliBtn'), el('updateCliFallback').textContent);
     el('updateSaveCredsBtn').onclick = () => withButtonLoading(el('updateSaveCredsBtn'), 'Saving...', async () => {
-      const creds = collectUpdateCredentials();
-      const res = await apiCall('/system/update/credentials', { method: 'POST', body: JSON.stringify(creds) });
+      const res = await saveUpdateCredentialsRequest();
       if (res.ok) {
-        clearPasswordInputs();
         showResult('updateActionResult', 'Update credentials saved.', true);
-        await loadUpdateStatus(false);
       } else {
         showResult('updateActionResult', 'Failed saving credentials: ' + (res.data?.error || res.status), false);
       }
@@ -265,6 +289,7 @@ export const settingsUpdateScript = `
     el('updateClearCredsBtn').onclick = () => withButtonLoading(el('updateClearCredsBtn'), 'Clearing...', async () => {
       const res = await apiCall('/system/update/credentials', { method: 'POST', body: JSON.stringify({ clear: true }) });
       if (res.ok) {
+        updateCredsDirty = false;
         clearAllCredentialInputs();
         showResult('updateActionResult', 'Saved update credentials cleared.', true);
         await loadUpdateStatus(false);
@@ -284,7 +309,10 @@ export const settingsUpdateScript = `
       if (Object.keys(creds).length > 0) payload.credentials = creds;
       const res = await apiCall('/system/update/config', { method: 'POST', body: JSON.stringify(payload) });
       if (res.ok) {
-        if (!useOnce) clearPasswordInputs();
+        if (!useOnce) {
+          if (Object.keys(creds).length > 0) updateCredsDirty = false;
+          clearPasswordInputs();
+        }
         renderUpdateStatus(res.data.status);
         showResult('updateActionResult', 'Auto-update settings saved.', true);
       } else {
