@@ -321,6 +321,7 @@ export const settingsClientScript = `
 
   bindPipelineTests();
   if (typeof bindUpdateControls === 'function') bindUpdateControls();
+  if (typeof bindSourceControls === 'function') bindSourceControls();
   el('toggleAuthDrawer').onclick = () => el('authDrawer').classList.toggle('hidden');
   el('showSettings').onclick = () => loadAll(false);
   el('signOutBtn').onclick = async () => {
@@ -348,6 +349,7 @@ export const settingsClientScript = `
     btn.onclick = () => {
       const tab = btn.dataset.guideTab;
       document.querySelectorAll('[data-guide-tab]').forEach((b) => b.classList.toggle('active', b === btn));
+      el('guideTabSignin').classList.toggle('hidden', tab !== 'signin');
       el('guideTabWebhook').classList.toggle('hidden', tab !== 'webhook');
       el('guideTabRouting').classList.toggle('hidden', tab !== 'routing');
     };
@@ -429,7 +431,7 @@ export const settingsClientScript = `
   });
 
   const onAreaMutation = (e) => {
-    if (e.target.closest('#softwareUpdatesSection')) return;
+    if (e.target.closest('#softwareUpdatesSection') || e.target.closest('#emailSourcesArea')) return;
     if (e.target.closest('section, details') && !e.target.id?.startsWith('test') && !e.target.id?.startsWith('msg')) markDirty();
   };
   el('settingsArea').addEventListener('input', onAreaMutation);
@@ -457,5 +459,6 @@ export const settingsClientScript = `
       window.history.replaceState({}, '', cleanUrl.pathname + cleanUrl.search);
     }
     if (loaded && typeof loadUpdateStatus === 'function') loadUpdateStatus(false);
+    if (loaded && typeof loadEmailSources === 'function') loadEmailSources();
   });
 `;

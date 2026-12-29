@@ -20,14 +20,14 @@ import {
 
 test("parseArgs parses defaults, all flags, and rejects invalid arguments", () => {
   assert.deepEqual(parseArgs([]), {
-    name: null, accountId: null, cfApiToken: null, adminToken: null, ingestToken: null,
+    name: null, accountId: null, cfApiToken: null, adminToken: null, ingestToken: null, secretVaultKey: null,
     rotateTokens: false, skipSecrets: false, dryRun: false, help: false
   });
   assert.deepEqual(parseArgs([
     "--name", "my-worker-1", "--account-id=acc_123", "--cf-api-token", "cf_tok", "--admin-token", "adm",
-    "--ingest-token=ing", "--rotate-tokens", "--dry-run", "-h"
+    "--ingest-token=ing", "--secret-vault-key=vk_1", "--rotate-tokens", "--dry-run", "-h"
   ]), {
-    name: "my-worker-1", accountId: "acc_123", cfApiToken: "cf_tok", adminToken: "adm", ingestToken: "ing",
+    name: "my-worker-1", accountId: "acc_123", cfApiToken: "cf_tok", adminToken: "adm", ingestToken: "ing", secretVaultKey: "vk_1",
     rotateTokens: true, skipSecrets: false, dryRun: true, help: true
   });
   assert.equal(parseArgs(["--skip-secrets"]).skipSecrets, true);
@@ -37,6 +37,7 @@ test("parseArgs parses defaults, all flags, and rejects invalid arguments", () =
   assert.throws(() => parseArgs(["--skip-secrets", "--rotate-tokens"]), /Cannot combine --skip-secrets/);
   assert.throws(() => parseArgs(["--skip-secrets", "--cf-api-token", "cf"]), /Cannot combine --skip-secrets/);
   assert.throws(() => parseArgs(["--skip-secrets", "--admin-token", "a"]), /Cannot combine --skip-secrets/);
+  assert.throws(() => parseArgs(["--skip-secrets", "--secret-vault-key", "v"]), /Cannot combine --skip-secrets/);
   assert.throws(() => parseArgs(["--unknown"]), /Unknown option/);
   assert.throws(() => parseArgs(["positional"]), /Unexpected argument/);
   assert.throws(() => parseArgs(["--name"]), /Missing value/);
@@ -94,10 +95,10 @@ test("buildSecretPlan generates missing tokens, preserves existing, and honors o
   const gen = () => `gen_${++seq}`;
 
   const fresh = buildSecretPlan({ existingSecrets: new Set(), generateToken: gen });
-  assert.deepEqual(fresh.toUpload, { ADMIN_TOKEN: "gen_1", INGEST_TOKEN: "gen_2" });
+  assert.deepEqual(fresh.toUpload, { ADMIN_TOKEN: "gen_1", INGEST_TOKEN: "gen_2", SECRET_VAULT_KEY: "gen_3" });
   assert.equal(fresh.tokens.ADMIN_TOKEN.status, "generated");
 
-  const preserved = buildSecretPlan({ existingSecrets: new Set(["ADMIN_TOKEN", "INGEST_TOKEN"]), generateToken: gen });
+  const preserved = buildSecretPlan({ existingSecrets: new Set(["ADMIN_TOKEN", "INGEST_TOKEN", "SECRET_VAULT_KEY"]), generateToken: gen });
   assert.deepEqual(preserved.toUpload, {});
   assert.deepEqual(preserved.tokens, {
     ADMIN_TOKEN: { value: null, status: "preserved" },
@@ -105,10 +106,10 @@ test("buildSecretPlan generates missing tokens, preserves existing, and honors o
   });
 
   const rotated = buildSecretPlan({
-    existingSecrets: new Set(["ADMIN_TOKEN", "INGEST_TOKEN"]), rotateTokens: true, adminToken: "custom-adm", generateToken: gen
+    existingSecrets: new Set(["ADMIN_TOKEN", "INGEST_TOKEN", "SECRET_VAULT_KEY"]), rotateTokens: true, adminToken: "custom-adm", generateToken: gen
   });
   assert.deepEqual(buildSecretPlan({
-    existingSecrets: new Set(["ADMIN_TOKEN", "INGEST_TOKEN"]),
+    existingSecrets: new Set(["ADMIN_TOKEN", "INGEST_TOKEN", "SECRET_VAULT_KEY"]),
     accountId: "acc_auto",
     workerName: "pushin-mail-core",
     cfApiToken: "cf-secret-1",
@@ -118,7 +119,7 @@ test("buildSecretPlan generates missing tokens, preserves existing, and honors o
     CLOUDFLARE_WORKER_NAME: "pushin-mail-core",
     CLOUDFLARE_API_TOKEN: "cf-secret-1"
   });
-  assert.deepEqual(rotated.toUpload, { ADMIN_TOKEN: "custom-adm", INGEST_TOKEN: "gen_3" });
+  assert.deepEqual(rotated.toUpload, { ADMIN_TOKEN: "custom-adm", INGEST_TOKEN: "gen_4" });
   assert.equal(rotated.tokens.ADMIN_TOKEN.status, "provided");
   assert.equal(rotated.tokens.INGEST_TOKEN.status, "generated");
 });
@@ -163,10 +164,11 @@ test("runQuickDeploy runs interactive login/deploy with WRANGLER_OUTPUT_FILE_PAT
   assert.equal(calls[3].opts.env.WRANGLER_OUTPUT_FILE_PATH, "/tmp/deploy-out.jsonl");
   const bulkCall = calls[5];
   assert.deepEqual(bulkCall.args, ["secret", "bulk"]);
-  assert.deepEqual(JSON.parse(bulkCall.opts.stdin), { ADMIN_TOKEN: "tok_1", INGEST_TOKEN: "tok_2" });
+  assert.deepEqual(JSON.parse(bulkCall.opts.stdin), { ADMIN_TOKEN: "tok_1", INGEST_TOKEN: "tok_2", SECRET_VAULT_KEY: "tok_3" });
   const output = logs.join("\n");
   assert.ok(output.includes("https://my-app.sub.workers.dev/settings?token=tok_1"));
   assert.ok(output.includes("https://my-app.sub.workers.dev/inbound/email?token=tok_2"));
+  assert.ok(!output.includes("tok_3"));
 });
 
 test("runQuickDeploy preserves existing secrets even if stderr has [] and forwards --name and --account-id", async () => {
@@ -177,7 +179,7 @@ test("runQuickDeploy preserves existing secrets even if stderr has [] and forwar
     if (args[0] === "whoami") return { code: 0, stdout: "Logged in", stderr: "" };
     if (args[0] === "deploy") return { code: 0, stdout: "https://custom-mail.sub.workers.dev", stderr: "" };
     if (args[0] === "secret" && args[1] === "list") {
-      return { code: 0, stdout: JSON.stringify([{ name: "ADMIN_TOKEN" }, { name: "INGEST_TOKEN" }]), stderr: "[]" };
+      return { code: 0, stdout: JSON.stringify([{ name: "ADMIN_TOKEN" }, { name: "INGEST_TOKEN" }, { name: "SECRET_VAULT_KEY" }]), stderr: "[]" };
     }
     if (args[0] === "secret" && args[1] === "bulk") {
       return { code: 0, stdout: "Success", stderr: "" };
@@ -281,6 +283,7 @@ test("runQuickDeploy aborts safely on secret list errors and never leaks tokens,
       run: async (_c, args) => {
         if (args[0] === "whoami") return { code: 0, stdout: "ok", stderr: "" };
         if (args[0] === "deploy") return { code: 0, stdout: "https://w.sub.workers.dev", stderr: "" };
+        if (args[0] === "secret" && args[1] === "list") return { code: 0, stdout: JSON.stringify([{ name: "SECRET_VAULT_KEY" }]), stderr: "" };
         if (args[0] === "secret" && args[1] === "bulk") return { code: 1, stdout: "", stderr: "Upload failed" };
         throw new Error(`Unexpected: ${args.join(" ")}`);
       },
@@ -301,4 +304,33 @@ test("runQuickDeploy aborts safely on secret list errors and never leaks tokens,
   );
   assert.equal(spawnRes.code, 0);
   assert.equal(spawnRes.stdout.trim(), "in:hello-stdin");
+});
+
+test("runQuickDeploy --rotate-tokens inspects existing secrets and preserves SECRET_VAULT_KEY", async () => {
+  const calls = [];
+  let seq = 0;
+  await runQuickDeploy(["--rotate-tokens"], {
+    projectRoot: "/repo",
+    env: {},
+    resolveWrangler: () => ({ command: "node", prefixArgs: ["wrangler.js"], shell: false }),
+    run: async (_c, args, opts) => {
+      calls.push({ args, opts });
+      if (args[0] === "whoami") return { code: 0, stdout: "ok", stderr: "" };
+      if (args[0] === "deploy") return { code: 0, stdout: "https://w.sub.workers.dev", stderr: "" };
+      if (args[0] === "secret" && args[1] === "list") {
+        return { code: 0, stdout: JSON.stringify([{ name: "ADMIN_TOKEN" }, { name: "INGEST_TOKEN" }, { name: "SECRET_VAULT_KEY" }]), stderr: "" };
+      }
+      if (args[0] === "secret" && args[1] === "bulk") return { code: 0, stdout: "Success", stderr: "" };
+      throw new Error(`Unexpected: ${args.join(" ")}`);
+    },
+    generateToken: () => `rot_${++seq}`,
+    log: () => {}
+  });
+  const listCall = calls.find((c) => c.args[0] === "secret" && c.args[1] === "list");
+  assert.ok(listCall);
+  const bulkCall = calls.find((c) => c.args[0] === "secret" && c.args[1] === "bulk");
+  const uploaded = JSON.parse(bulkCall.opts.stdin);
+  assert.equal(uploaded.ADMIN_TOKEN, "rot_1");
+  assert.equal(uploaded.INGEST_TOKEN, "rot_2");
+  assert.equal("SECRET_VAULT_KEY" in uploaded, false);
 });

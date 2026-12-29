@@ -40,6 +40,14 @@ function parseUidValidity(responseText) {
   return match ? Number(match[1]) : null;
 }
 
+function tagImapAuthError(err) {
+  const msg = err instanceof Error ? err.message : String(err || "");
+  if (/AUTHENTICATIONFAILED|invalid credentials|login failed|NO\s+\[AUTH|auth failed/i.test(msg)) {
+    return Object.assign(err instanceof Error ? err : new Error(msg), { statusCode: 401, code: "auth_expired" });
+  }
+  return err;
+}
+
 export function createImapConnector(options = {}) {
   const {
     host,
@@ -52,6 +60,7 @@ export function createImapConnector(options = {}) {
     vaultScope = null,
     tokenManager = null,
     mailbox = "INBOX",
+    folders = [],
     transportFactory,
     cursorStore = null,
     tenant,
@@ -62,6 +71,10 @@ export function createImapConnector(options = {}) {
   if (!user) throw new Error("createImapConnector: user is required");
   if (typeof transportFactory !== "function") throw new Error("createImapConnector: transportFactory is required");
 
+  const activeMailboxes = Array.isArray(folders) && folders.length > 0
+    ? folders.map((f) => String(f || "").trim()).filter(Boolean)
+    : [mailbox || "INBOX"];
+  const primaryMailbox = activeMailboxes[0] || "INBOX";
   const scope = { tenant, provider: "imap", accountId };
   const health = createConnectorHealth();
   let transport = null;
@@ -88,18 +101,49 @@ export function createImapConnector(options = {}) {
         effectiveAccessToken = stored?.accessToken || "";
         effectivePassword = stored?.password || "";
       }
-      if (effectiveAccessToken) {
-        await sendCmd(`AUTHENTICATE XOAUTH2 ${encodeXoauth2(user, effectiveAccessToken)}`);
-      } else {
-        await sendCmd(`LOGIN "${escapeImapQuoted(user)}" "${escapeImapQuoted(effectivePassword)}"`);
+      try {
+        if (effectiveAccessToken) {
+          await sendCmd(`AUTHENTICATE XOAUTH2 ${encodeXoauth2(user, effectiveAccessToken)}`);
+        } else {
+          await sendCmd(`LOGIN "${escapeImapQuoted(user)}" "${escapeImapQuoted(effectivePassword)}"`);
+        }
+      } catch (err) {
+        throw tagImapAuthError(err);
       }
-      const examineRes = await sendCmd(`EXAMINE "${escapeImapQuoted(mailbox)}"`);
+      const examineRes = await sendCmd(`EXAMINE "${escapeImapQuoted(primaryMailbox)}"`);
       health.setConnected(true);
       return { uidValidity: parseUidValidity(examineRes) };
     },
+    async bootstrapCursor() {
+      if (!transport) await this.connect();
+      const examineRes = await sendCmd(`EXAMINE "${escapeImapQuoted(primaryMailbox)}"`);
+      const uidValidity = parseUidValidity(examineRes);
+      const searchRes = await sendCmd("UID SEARCH ALL");
+      const uids = parseUidList(searchRes);
+      const highestUid = uids.length > 0 ? Math.max(...uids) : 0;
+      const cursor = { uidValidity, lastUid: highestUid };
+      if (cursorStore) await cursorStore.setCursor(scope, cursor);
+      return cursor;
+    },
+    async fetchRecent(limit = 3) {
+      if (!transport) await this.connect();
+      const examineRes = await sendCmd(`EXAMINE "${escapeImapQuoted(primaryMailbox)}"`);
+      const uidValidity = parseUidValidity(examineRes);
+      const searchRes = await sendCmd("UID SEARCH ALL");
+      const max = Math.max(1, Math.min(10, Number(limit) || 3));
+      const uids = parseUidList(searchRes).slice(-max).reverse();
+      const envelopes = [];
+      for (const uid of uids) {
+        const rawResponse = await sendCmd(`UID FETCH ${uid} (BODY.PEEK[])`);
+        const rawMime = extractImapLiteral(rawResponse);
+        const parsed = await parseEmail(rawMime, { maxBodyLength });
+        envelopes.push(emailToEnvelope({ ...parsed, messageId: parsed.messageId || `imap:${uidValidity || 0}:${uid}` }, { provider: "imap", accountId, maxBodyLength }));
+      }
+      return envelopes;
+    },
     async syncNew() {
       if (!transport) await this.connect();
-      const examineRes = await sendCmd(`EXAMINE "${escapeImapQuoted(mailbox)}"`);
+      const examineRes = await sendCmd(`EXAMINE "${escapeImapQuoted(primaryMailbox)}"`);
       const uidValidity = parseUidValidity(examineRes);
       const saved = cursorStore ? await cursorStore.getCursor(scope) : null;
       const lastUid = saved && (!uidValidity || saved.uidValidity === uidValidity) ? Number(saved.lastUid || 0) : 0;
@@ -114,15 +158,16 @@ export function createImapConnector(options = {}) {
         envelopes.push(emailToEnvelope({ ...parsed, messageId: parsed.messageId || `imap:${uidValidity || 0}:${uid}` }, { provider: "imap", accountId, maxBodyLength }));
         if (uid > newestUid) newestUid = uid;
       }
-      if (cursorStore && (uids.length > 0 || !saved)) {
+      const validityChanged = Boolean(saved && uidValidity && saved.uidValidity !== uidValidity);
+      if (cursorStore && (uids.length > 0 || !saved || validityChanged)) {
         await cursorStore.setCursor(scope, { uidValidity, lastUid: newestUid });
       }
       health.recordEvent();
       return { envelopes, cursor: { uidValidity, lastUid: newestUid } };
     },
-    async idleOnce(timeoutMs = 29 * 60 * 1000) {
+    async idleOnce(timeoutMs = 29 * 60 * 1000, idleOptions = {}) {
       if (!transport) await this.connect();
-      return transport.idle ? transport.idle(timeoutMs) : false;
+      return transport.idle ? transport.idle(timeoutMs, idleOptions) : false;
     },
     async disconnect() {
       if (transport) {

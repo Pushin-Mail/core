@@ -43,30 +43,51 @@ export function normalizeGmailMessage(msg, options = {}) {
   }, { provider: "gmail", accountId: options.accountId || "default", maxBodyLength: options.maxBodyLength });
 }
 
+function buildGmailError(prefix, status, message) {
+  const err = new Error(`${prefix} (${status}): ${message || "error"}`);
+  if (status === 401 || /invalid_grant|invalid credentials|unauthorized/i.test(String(message || ""))) {
+    return Object.assign(err, { statusCode: 401, code: "auth_expired" });
+  }
+  if (status === 429) {
+    return Object.assign(err, { statusCode: 429, code: "rate_limited" });
+  }
+  return Object.assign(err, { statusCode: status || 502 });
+}
+
 export function createGmailConnector(options = {}) {
   const {
     tokenManager,
     cursorStore = null,
     tenant,
     accountId = "default",
+    labelIds = ["INBOX"],
     fetch: fetchImpl = globalThis.fetch,
-    baseUrl = GMAIL_BASE
+    baseUrl = GMAIL_BASE,
+    maxBodyLength = 2000
   } = options;
   if (!tokenManager) throw new Error("createGmailConnector: tokenManager is required");
 
+  const activeLabels = Array.isArray(labelIds) ? labelIds.map((l) => String(l || "").trim()).filter(Boolean) : [];
   const scope = { tenant, provider: "gmail", accountId };
   const authHeaders = async () => ({
     Authorization: `Bearer ${await tokenManager.getAccessToken()}`,
     "Content-Type": "application/json"
   });
 
+  const matchesLabels = (msgData) => {
+    if (activeLabels.length === 0) return true;
+    if (!Array.isArray(msgData?.labelIds)) return true;
+    return msgData.labelIds.some((label) => activeLabels.includes(String(label)));
+  };
+
   return {
     id: "gmail",
     kind: "email",
+    readOnly: true,
     async bootstrapCursor() {
       const res = await fetchImpl(`${baseUrl}/users/me/profile`, { headers: await authHeaders() });
-      const data = await res.json();
-      if (!res.ok) throw new Error(`Gmail profile failed (${res.status}): ${data?.error?.message || "error"}`);
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw buildGmailError("Gmail profile failed", res.status, data?.error?.message);
       const cursor = { historyId: String(data.historyId || "") };
       if (cursorStore && cursor.historyId) await cursorStore.setCursor(scope, cursor);
       return cursor;
@@ -78,11 +99,17 @@ export function createGmailConnector(options = {}) {
         const cursor = await this.bootstrapCursor();
         return { envelopes: [], historyId: cursor.historyId };
       }
-      const res = await fetchImpl(`${baseUrl}/users/me/history?startHistoryId=${encodeURIComponent(since)}&historyTypes=messageAdded`, {
+      const query = new URLSearchParams({ startHistoryId: String(since), historyTypes: "messageAdded" });
+      if (activeLabels.length === 1 && activeLabels[0]) query.set("labelId", activeLabels[0]);
+      const res = await fetchImpl(`${baseUrl}/users/me/history?${query.toString()}`, {
         headers: await authHeaders()
       });
-      const data = await res.json();
-      if (!res.ok) throw new Error(`Gmail history failed (${res.status}): ${data?.error?.message || "error"}`);
+      if (res.status === 404) {
+        const cursor = await this.bootstrapCursor();
+        return { envelopes: [], historyId: cursor.historyId, rebootstrapped: true };
+      }
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw buildGmailError("Gmail history failed", res.status, data?.error?.message);
       const ids = new Set();
       for (const h of data.history || []) {
         for (const added of h.messagesAdded || []) {
@@ -92,24 +119,46 @@ export function createGmailConnector(options = {}) {
       const envelopes = [];
       for (const id of ids) {
         const msgRes = await fetchImpl(`${baseUrl}/users/me/messages/${encodeURIComponent(id)}?format=full`, { headers: await authHeaders() });
-        const msgData = await msgRes.json();
-        if (msgRes.ok) {
-          const env = normalizeGmailMessage(msgData, { accountId });
+        const msgData = await msgRes.json().catch(() => ({}));
+        if (msgRes.status === 401) throw buildGmailError("Gmail message fetch failed", 401, msgData?.error?.message);
+        if (msgRes.ok && matchesLabels(msgData)) {
+          const env = normalizeGmailMessage(msgData, { accountId, maxBodyLength });
           if (env) envelopes.push(env);
         }
       }
       const nextHistoryId = String(data.historyId || since);
-      if (cursorStore) await cursorStore.setCursor(scope, { historyId: nextHistoryId });
+      if (cursorStore && (!saved?.historyId || envelopes.length > 0)) {
+        await cursorStore.setCursor(scope, { historyId: nextHistoryId });
+      }
       return { envelopes, historyId: nextHistoryId };
     },
-    async watch(topicName, labelIds = ["INBOX"]) {
+    async fetchRecent(limit = 3) {
+      const query = new URLSearchParams({ maxResults: String(Math.max(1, Math.min(10, Number(limit) || 3))) });
+      for (const label of activeLabels) query.append("labelIds", label);
+      const res = await fetchImpl(`${baseUrl}/users/me/messages?${query.toString()}`, { headers: await authHeaders() });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw buildGmailError("Gmail list failed", res.status, data?.error?.message);
+      const list = Array.isArray(data.messages) ? data.messages : [];
+      const envelopes = [];
+      for (const item of list) {
+        if (!item?.id) continue;
+        const msgRes = await fetchImpl(`${baseUrl}/users/me/messages/${encodeURIComponent(item.id)}?format=full`, { headers: await authHeaders() });
+        const msgData = await msgRes.json().catch(() => ({}));
+        if (msgRes.ok) {
+          const env = normalizeGmailMessage(msgData, { accountId, maxBodyLength });
+          if (env) envelopes.push(env);
+        }
+      }
+      return envelopes;
+    },
+    async watch(topicName, watchLabels = ["INBOX"]) {
       const res = await fetchImpl(`${baseUrl}/users/me/watch`, {
         method: "POST",
         headers: await authHeaders(),
-        body: JSON.stringify({ topicName, labelIds })
+        body: JSON.stringify({ topicName, labelIds: watchLabels })
       });
-      const data = await res.json();
-      if (!res.ok) throw new Error(`Gmail watch failed (${res.status}): ${data?.error?.message || "error"}`);
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw buildGmailError("Gmail watch failed", res.status, data?.error?.message);
       return data;
     },
     async handleWebhook(request) {

@@ -4,6 +4,7 @@ import { settingsTargetScript } from "./targetScript.js";
 import { settingsProfileScript } from "./profileScript.js";
 import { settingsTestPipelineScript } from "./testPipelineScript.js";
 import { settingsUpdateScript } from "./updateScript.js";
+import { settingsSourcesScript } from "./sourcesScript.js";
 import { settingsClientScript } from "./clientScript.js";
 
 export const settingsHtml = `<!DOCTYPE html>
@@ -77,10 +78,101 @@ export const settingsHtml = `<!DOCTYPE html>
       <div class="step" id="qsStep3">
         <div class="step-head"><span class="step-num" id="qsNum3">3</span> Connect your email</div>
         <div class="tab-bar">
-          <button type="button" class="pill tab-btn active" data-guide-tab="webhook">Zero-Domain Webhook</button>
+          <button type="button" class="pill tab-btn active" data-guide-tab="signin">Sign In to Email</button>
+          <button type="button" class="pill tab-btn" data-guide-tab="webhook">Forwarding Webhook</button>
           <button type="button" class="pill tab-btn" data-guide-tab="routing">Cloudflare Email Routing</button>
         </div>
-        <div class="tab-panel" id="guideTabWebhook">
+        <div class="tab-panel" id="guideTabSignin">
+          <div id="emailSourcesArea">
+            <div class="hint"><span id="sourceDeliveryBadge" class="badge">Scheduled poll (every 2 min)</span> Strictly read-only access — emails are never marked read or modified.</div>
+            <div id="sourceVaultBanner" class="update-alert hidden">
+              <strong>Encryption key required:</strong> Set <code>SECRET_VAULT_KEY</code> before storing mailbox credentials.
+              <div class="token-display">npx wrangler secret put SECRET_VAULT_KEY</div>
+              <button type="button" class="secondary small" id="sourceCopyVaultCmd">Copy Command</button>
+            </div>
+            <div class="inline-row" style="margin-top:8px;">
+              <input type="email" id="sourceEmailInput" placeholder="you@gmail.com (auto-detect provider)">
+              <button type="button" class="secondary" id="sourceDetectBtn">Detect</button>
+            </div>
+            <div class="channel-pills" id="sourceProviderPills"></div>
+            <div id="sourceSignInCard" class="notification-target hidden">
+              <div class="notification-target-header">
+                <strong id="sourceCardTitle">Provider</strong>
+                <span class="badge ok">Read-only</span>
+              </div>
+              <div class="tab-bar hidden" id="sourceAuthModeTabs"></div>
+              <div id="sourceUnsupportedBox" class="update-alert hidden"></div>
+              <div class="hint" id="sourceMethodGuide"></div>
+              <div class="row">
+                <div><label>Account Label (optional):</label><input type="text" id="sourceLabelInput" placeholder="Work / Personal"></div>
+                <div><label>Folders / Labels:</label><input type="text" id="sourceFoldersInput" value="INBOX" placeholder="INBOX"></div>
+              </div>
+              <div id="sourceRegionWrap" class="hidden">
+                <label>Zoho Region:</label>
+                <select id="sourceRegionSelect">
+                  <option value="com">Global (.com)</option>
+                  <option value="eu">Europe (.eu)</option>
+                  <option value="in">India (.in)</option>
+                  <option value="au">Australia (.com.au)</option>
+                  <option value="jp">Japan (.jp)</option>
+                  <option value="ca">Canada (.ca)</option>
+                </select>
+              </div>
+              <div id="sourceFormWrap">
+                <label id="sourcePasswordLabel">App Password:</label>
+                <input type="password" id="sourcePasswordInput" placeholder="16-char app password">
+                <details class="sub-details" id="sourceAdvancedDetails">
+                  <summary>Server Settings</summary>
+                  <div id="sourceImapFields">
+                    <div class="row">
+                      <div><label>IMAP Host:</label><input type="text" id="sourceHostInput" placeholder="imap.example.com"></div>
+                      <div><label>Port:</label><input type="number" id="sourcePortInput" value="993"></div>
+                    </div>
+                    <label class="inline-check"><input type="checkbox" id="sourceTlsInput" checked> Use TLS</label>
+                  </div>
+                  <div id="sourceJmapFields" class="hidden">
+                    <label>JMAP Origin URL:</label><input type="text" id="sourceOriginInput" placeholder="https://api.fastmail.com">
+                  </div>
+                </details>
+                <div class="btn-bar">
+                  <button type="button" id="sourceConnectBtn">Connect Mailbox</button>
+                  <button type="button" class="secondary small" id="sourceJumpForwardBtn">Use Forwarding Instead</button>
+                </div>
+              </div>
+              <div id="sourceOAuthWrap" class="hidden">
+                <div id="sourceGmailTestingWarn" class="test-result fail hidden">Google Cloud Testing mode expires refresh tokens every 7 days. For non-expiring personal Gmail setup, use App Password (IMAP).</div>
+                <div class="btn-bar">
+                  <span id="sourceOAuthStatusBadge" class="badge warn">Client ID required</span>
+                  <button type="button" id="sourceOAuthActionBtn">Sign In</button>
+                </div>
+                <div id="sourceRedirectUriWrap">
+                  <label>OAuth Redirect URI:</label>
+                  <div class="token-display" id="sourceOAuthRedirectUri"></div>
+                  <button type="button" class="secondary small" id="sourceCopyRedirectBtn">Copy Redirect URI</button>
+                </div>
+                <details class="sub-details">
+                  <summary>BYO OAuth App Credentials</summary>
+                  <div class="row">
+                    <div><label>Client ID:</label><input type="text" id="sourceOAuthClientIdInput" placeholder="OAuth Client ID"></div>
+                    <div><label>Client Secret (optional):</label><input type="password" id="sourceOAuthSecretInput" placeholder="OAuth Client Secret"></div>
+                  </div>
+                  <button type="button" class="secondary small" id="sourceSaveOAuthAppBtn">Save OAuth App</button>
+                </details>
+                <div id="sourceDeviceBox" class="notification-target hidden">
+                  <div class="hint">Visit <a id="sourceDeviceLink" href="https://microsoft.com/devicelogin" target="_blank" rel="noopener noreferrer">microsoft.com/devicelogin</a> and enter this code:</div>
+                  <div class="token-display" id="sourceDeviceCode"></div>
+                  <div class="btn-bar"><button type="button" class="secondary small" id="sourceDeviceCopyBtn">Copy Code</button></div>
+                  <div class="hint" id="sourceDeviceStatus">Waiting...</div>
+                </div>
+              </div>
+            </div>
+            <div id="sourceActionResult"></div>
+            <h3>Connected Mailboxes</h3>
+            <div id="connectedSourcesEmpty" class="empty-state">No signed-in mailboxes yet. Pick a provider above, or use Forwarding Webhook / Cloudflare Email Routing.</div>
+            <div id="connectedSourcesList"></div>
+          </div>
+        </div>
+        <div class="tab-panel hidden" id="guideTabWebhook">
           <ol>
             <li>Create a free inbound address on <a href="https://www.cloudmailin.com" target="_blank" rel="noopener noreferrer"><strong>CloudMailin</strong></a> or <a href="https://resend.com/docs/dashboard/receiving/introduction" target="_blank" rel="noopener noreferrer"><strong>Resend Inbound</strong></a>.</li>
             <li>Set the forwarding webhook target URL to:</li>
@@ -370,6 +462,7 @@ ${settingsTargetScript}
 ${settingsProfileScript}
 ${settingsTestPipelineScript}
 ${settingsUpdateScript}
+${settingsSourcesScript}
 ${settingsClientScript}</script>
 </body>
 </html>`;

@@ -1,43 +1,4 @@
-function concatBytes(chunks) {
-  const total = chunks.reduce((sum, c) => sum + c.byteLength, 0);
-  const out = new Uint8Array(total);
-  let offset = 0;
-  for (const chunk of chunks) {
-    out.set(chunk, offset);
-    offset += chunk.byteLength;
-  }
-  return out;
-}
-
-function findTaggedCompletionEnd(bytes, tag) {
-  const text = new TextDecoder("utf-8").decode(bytes);
-  const lines = text.split("\r\n");
-  let skipBytes = 0;
-  let cursor = 0;
-  for (let i = 0; i < lines.length; i++) {
-    const line = lines[i];
-    if (line === undefined) continue;
-    const lineByteLen = new TextEncoder().encode(line).byteLength + (i < lines.length - 1 ? 2 : 0);
-    if (skipBytes > 0) {
-      skipBytes -= lineByteLen;
-      cursor += lineByteLen;
-      continue;
-    }
-    const literalMatch = line.match(/\{(\d+)\}$/);
-    if (literalMatch) {
-      skipBytes = Number(literalMatch[1]);
-      cursor += lineByteLen;
-      continue;
-    }
-    const taggedRe = new RegExp(`^${tag}\\s+(OK|NO|BAD)(\\s|$)`, "i");
-    const taggedMatch = i < lines.length - 1 ? line.match(taggedRe) : null;
-    if (taggedMatch?.[1]) {
-      return { endByte: cursor + lineByteLen, status: taggedMatch[1].toUpperCase() };
-    }
-    cursor += lineByteLen;
-  }
-  return null;
-}
+import { concatBytes, findTaggedCompletionEnd } from "./imap-framing.js";
 
 export async function createNodeImapTransport(options = {}) {
   const { host, port = 993, tls = true } = options;
@@ -109,32 +70,113 @@ export async function createNodeImapTransport(options = {}) {
 
   return {
     sendCommand,
-    idle(timeoutMs = 60000) {
+    idle(timeoutMs = 60000, idleOptions = {}) {
+      const signal = idleOptions?.signal;
+      const doneTimeoutMs = Number(idleOptions?.doneTimeoutMs) > 0 ? Number(idleOptions.doneTimeoutMs) : 5000;
       return enqueue(async () => {
+        if (signal?.aborted) return false;
         const tag = `IDLE${++idleSeq}`;
         socket.write(`${tag} IDLE\r\n`);
-        await waitFor((buf) => {
-          const text = new TextDecoder("utf-8").decode(buf);
-          const idx = text.indexOf("\r\n");
-          if (idx === -1) return null;
-          const firstLine = text.slice(0, idx);
-          if (!firstLine.startsWith("+")) return null;
-          return { endByte: new TextEncoder().encode(firstLine + "\r\n").byteLength };
+        const handshake = await new Promise((resolve, reject) => {
+          let settled = false;
+          const finish = (fn, val) => {
+            if (settled) return;
+            settled = true;
+            clearTimeout(hsTimer);
+            signal?.removeEventListener("abort", onHsAbort);
+            fn(val);
+          };
+          const onHsAbort = () => {
+            waiter = null;
+            socket.destroy?.();
+            finish(resolve, { aborted: true });
+          };
+          const hsTimer = setTimeout(() => {
+            waiter = null;
+            socket.destroy?.();
+            finish(reject, new Error("IMAP IDLE handshake timed out"));
+          }, doneTimeoutMs);
+          const hsHandle = Object(hsTimer);
+          if (typeof hsHandle.unref === "function") hsHandle.unref();
+          if (signal?.aborted) { onHsAbort(); return; }
+          signal?.addEventListener("abort", onHsAbort, { once: true });
+          waitFor((buf) => {
+            const text = new TextDecoder("utf-8").decode(buf);
+            const idx = text.indexOf("\r\n");
+            if (idx === -1) return null;
+            const firstLine = text.slice(0, idx);
+            if (firstLine.startsWith("+")) {
+              return { endByte: new TextEncoder().encode(firstLine + "\r\n").byteLength, ok: true };
+            }
+            const tagged = findTaggedCompletionEnd(buf, tag);
+            if (tagged) return { endByte: tagged.endByte, ok: false, status: tagged.status };
+            return null;
+          }).then(
+            (res) => finish(resolve, { aborted: false, meta: res.meta }),
+            (err) => finish(reject, err)
+          );
         });
+        if (handshake.aborted) return false;
+        if (!handshake.meta?.ok) {
+          socket.destroy?.();
+          throw new Error(`IMAP IDLE rejected by server (${handshake.meta?.status || "ERROR"})`);
+        }
 
+        let aborted = false;
         const woke = await new Promise((resolve, reject) => {
-          const timer = setTimeout(() => resolve(false), timeoutMs);
+          let settled = false;
+          const finish = (fn, val) => {
+            if (settled) return;
+            settled = true;
+            clearTimeout(timer);
+            signal?.removeEventListener("abort", onAbort);
+            fn(val);
+          };
+          const onAbort = () => {
+            aborted = true;
+            waiter = null;
+            finish(resolve, false);
+          };
+          const timer = setTimeout(() => {
+            waiter = null;
+            finish(resolve, false);
+          }, timeoutMs);
+          const timerHandle = Object(timer);
+          if (typeof timerHandle.unref === "function") timerHandle.unref();
+          if (signal?.aborted) { onAbort(); return; }
+          signal?.addEventListener("abort", onAbort, { once: true });
           waitFor((buf) => {
             const text = new TextDecoder("utf-8").decode(buf);
             const match = text.match(/^\* \d+ EXISTS\r\n/im);
             if (!match || match.index === undefined) return null;
             return { endByte: new TextEncoder().encode(text.slice(0, match.index + match[0].length)).byteLength };
-          }).then(() => { clearTimeout(timer); resolve(true); }, (err) => { clearTimeout(timer); reject(err); });
+          }).then(() => finish(resolve, true), (err) => finish(reject, err));
         });
 
         waiter = null;
-        socket.write("DONE\r\n");
-        await waitFor((buf) => findTaggedCompletionEnd(buf, tag));
+        if (aborted) {
+          socket.destroy?.();
+          return false;
+        }
+        try {
+          socket.write("DONE\r\n");
+          await new Promise((resolve, reject) => {
+            const doneTimer = setTimeout(() => {
+              waiter = null;
+              socket.destroy?.();
+              reject(new Error("IMAP IDLE DONE timed out"));
+            }, doneTimeoutMs);
+            const handle = Object(doneTimer);
+            if (typeof handle.unref === "function") handle.unref();
+            waitFor((buf) => findTaggedCompletionEnd(buf, tag)).then(
+              () => { clearTimeout(doneTimer); resolve(undefined); },
+              (err) => { clearTimeout(doneTimer); reject(err); }
+            );
+          });
+        } catch (err) {
+          socket.destroy?.();
+          if (!aborted) throw err;
+        }
         return woke;
       });
     },

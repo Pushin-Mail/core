@@ -26,6 +26,10 @@ test("settings routes handle HTML, JSON with ingestToken, partial POST, export, 
   const htmlRes = await handleRequest(new Request("https://ex.com/settings?token=adm"), env);
   assert.equal(htmlRes.status, 200);
   assert.ok(htmlRes.headers.get("Content-Type").includes("text/html"));
+  const html = await htmlRes.text();
+  assert.ok(html.includes("Sign In to Email"));
+  assert.ok(html.includes("Forwarding Webhook"));
+  assert.ok(html.includes("Cloudflare Email Routing"));
 
   const postRes = await handleRequest(new Request("https://ex.com/settings", {
     method: "POST",

@@ -66,6 +66,26 @@ Ingests a canonical `MessageEnvelope` (`email | chat | event | notification`) or
 | `POST` | `/settings/reset` | Resets rules, AI settings, and prompt to defaults (`{ "keepTargets": true }` preserves `notificationTargets`); returns `200` `{ "success": true, "settings": ... }` |
 | `POST` | `/settings/rotate-token` | Rotates `"INGEST_TOKEN"` (default) or `"ADMIN_TOKEN"` (`{ "key": "ADMIN_TOKEN" }`) in storage (refreshing the `HttpOnly` cookie when rotating non-env-pinned `ADMIN_TOKEN` from a cookie session); returns `200` `{ "success": true, "key": "...", "token": "...", "envPinned": false }`. Rotate env-pinned tokens via your host secrets (`npx wrangler secret put`) |
 
+## Direct Email Sign-In (`/sources/*`)
+
+Admin `/sources*` endpoints return `Cache-Control: no-store`, require `ADMIN_TOKEN` (`org_admin` when `AUTH_PROVIDER` is configured), and enforce same-origin checks on cookie-authenticated mutations. Storing mailbox credentials or BYO OAuth app secrets fails closed with `503` (`code: "vault_required"`) unless `SECRET_VAULT_KEY` is configured.
+
+| Method | Path | Behavior |
+|--------|------|----------|
+| `GET` | `/sources/catalog` | Provider catalog (`email-providers.json` parity), runtime capabilities, `vaultReady`, and masked BYO OAuth app config |
+| `POST` | `/sources/discover` | Offline catalog + direct domain (`.well-known/jmap`, `autoconfig`, MX, SRV) lookup for `{ "email" }` (never queries third-party Mozilla ISPDB) |
+| `GET` | `/sources` | Lists sanitized connected mailboxes scoped to the authenticated tenant (no secrets) |
+| `POST` | `/sources/connect` | Connects read-only App Password (`imap`), JMAP token (`jmap`), or local Proton Bridge (Node/Docker only), bootstrapping the cursor to "now" |
+| `PATCH` / `DELETE` | `/sources/:id` | Updates metadata (`label`, `folders`, `pollIntervalMinutes`, `paused`, overrides) or deletes the account, encrypted secrets, and cursor |
+| `POST` | `/sources/:id/reconnect` | Tests and replaces credentials while preserving existing sync cursor and rules |
+| `POST` | `/sources/:id/dry-run` | Triages up to 3 latest `INBOX` emails with `dryRun: true` (zero pushes, zero cursor writes) |
+| `POST` | `/sources/sync` / `/sources/:id/sync` | Runs manual sync (tenant-scoped for RBAC principals) |
+| `GET` / `POST` | `/sources/cron` | Scheduled sync trigger gated by `SOURCES_CRON_SECRET` / `CRON_SECRET` (or `org_admin` on `POST`) |
+| `POST` | `/sources/oauth-apps` | Saves or clears BYO OAuth app `clientId`/`clientSecret` inside `SecretVault` |
+| `POST` / `GET` | `/sources/oauth/:provider/start`, `/callback` | OAuth 2.0 PKCE start and single-use `state` callback (`gmail`, `ms_graph`, `fastmail`, `zoho`) |
+| `POST` | `/sources/oauth/ms_graph/device/start`, `/poll` | Microsoft Entra Device Code Flow (zero redirect URI) |
+| `POST` | `/sources/webhook/(ms-graph\|gmail\|jmap)/:accountId` | Fail-closed provider webhook receivers validating per-account secrets from `SecretVault` |
+
 ## Software Updates (`ADMIN_TOKEN` / `org_admin`)
 
 All `/system/update/*` endpoints return `Cache-Control: no-store`, require `ADMIN_TOKEN` (`org_admin` role when `AUTH_PROVIDER` is configured), and enforce same-origin checks for cookie-authenticated mutations. `/system/update/cron` accepts `CRON_SECRET` / `UPDATE_CRON_SECRET` via `Authorization: Bearer <secret>` or `X-Cron-Secret` (or `org_admin` on `POST`).

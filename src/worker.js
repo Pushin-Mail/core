@@ -7,9 +7,16 @@ import { sendPushover } from "./notifiers/index.js";
 import { handleRequest } from "./app.js";
 import { notifyFailure, resolveDedupeStore } from "./routes/inbound.js";
 import { ConversationBufferDO } from "./runtimes/cloudflare-do-buffer.js";
+import { createCloudflareImapTransport } from "./runtimes/cloudflare-imap-transport.js";
+import { runScheduledEmailSync } from "./core/email-sync.js";
 import { runScheduledUpdateCheck } from "./core/update-manager.js";
 
 export { parseEmail, getOrInitToken, runTriage, invokeModel, getSettings, saveSettings, dispatchNotifications, getNotificationTargets, ConversationBufferDO };
+
+function withWorkerTransports(env) {
+  if (env?.IMAP_TRANSPORT_FACTORY) return env;
+  return { ...env, IMAP_TRANSPORT_FACTORY: createCloudflareImapTransport };
+}
 
 export async function sendPushoverAlert(env, payload) {
   const targets = await getNotificationTargets(env);
@@ -23,7 +30,7 @@ export async function sendPushoverAlert(env, payload) {
 
 export default {
   async fetch(request, env, _ctx) {
-    return handleRequest(request, env);
+    return handleRequest(request, withWorkerTransports(env));
   },
 
   async email(message, env, _ctx) {
@@ -54,9 +61,16 @@ export default {
     }
   },
 
-  async scheduled(_controller, env, _ctx) {
+  async scheduled(controller, env, _ctx) {
+    const workerEnv = withWorkerTransports(env);
     try {
-      await runScheduledUpdateCheck(env);
+      await runScheduledEmailSync(workerEnv);
+    } catch (err) {
+      console.error("Scheduled email sync failed:", err);
+    }
+    if (controller?.cron === "*/2 * * * *") return;
+    try {
+      await runScheduledUpdateCheck(workerEnv, { respectCadence: true });
     } catch (err) {
       console.error("Scheduled auto-update failed:", err);
     }

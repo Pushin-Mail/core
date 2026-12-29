@@ -12,6 +12,10 @@ export * from "./email/ms-graph.js";
 export * from "./email/gmail.js";
 export * from "./email/jmap.js";
 export * from "./email/imap.js";
+export * from "./email/zoho.js";
+export * from "./email/provider-catalog.js";
+export * from "./email/discovery.js";
+export * from "./email/oauth-flow.js";
 export * from "./events/ops-webhook.js";
 
 export const CONNECTOR_CATALOG = [
@@ -19,6 +23,7 @@ export const CONNECTOR_CATALOG = [
   { id: "ms_graph", kind: "email", mode: "oauth_webhook_delta", readOnly: true, label: "Microsoft Graph Mail" },
   { id: "gmail", kind: "email", mode: "oauth_pubsub_history", readOnly: true, label: "Gmail API" },
   { id: "jmap", kind: "email", mode: "push_changes", readOnly: true, label: "JMAP" },
+  { id: "zoho", kind: "email", mode: "oauth_poll", readOnly: true, label: "Zoho Mail API" },
   { id: "imap", kind: "email", mode: "persistent_idle", readOnly: true, label: "IMAP / IDLE" },
   { id: "slack", kind: "chat", mode: "webhook", readOnly: true, label: "Slack Events API" },
   { id: "discord", kind: "chat", mode: "gateway", readOnly: true, label: "Discord Bot API (Gateway)" },

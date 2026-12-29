@@ -74,6 +74,23 @@ declare module "node:tls" {
   export function connect(options: any, cb?: () => void): any;
 }
 
+declare module "node:dns/promises" {
+  export function resolveMx(domain: string): Promise<Array<{ exchange: string; priority: number }>>;
+  export function resolveSrv(name: string): Promise<Array<{ name: string; port: number; priority: number; weight: number }>>;
+}
+
+declare module "cloudflare:sockets" {
+  export function connect(
+    address: string | { hostname: string; port: number },
+    options?: { secureTransport?: "on" | "off" | "starttls"; allowHalfOpen?: boolean }
+  ): {
+    readable: ReadableStream<Uint8Array>;
+    writable: WritableStream<Uint8Array>;
+    opened: Promise<unknown>;
+    close(): Promise<void>;
+  };
+}
+
 declare module "telegram" {
   export class TelegramClient {
     constructor(session: any, apiId: number, apiHash: string, options?: any);
