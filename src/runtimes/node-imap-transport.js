@@ -96,8 +96,6 @@ export async function createNodeImapTransport(options = {}) {
             socket.destroy?.();
             finish(reject, new Error("IMAP IDLE handshake timed out"));
           }, doneTimeoutMs);
-          const hsHandle = Object(hsTimer);
-          if (typeof hsHandle.unref === "function") hsHandle.unref();
           if (signal?.aborted) { onHsAbort(); return; }
           signal?.addEventListener("abort", onHsAbort, { once: true });
           waitFor((buf) => {
@@ -166,8 +164,6 @@ export async function createNodeImapTransport(options = {}) {
               socket.destroy?.();
               reject(new Error("IMAP IDLE DONE timed out"));
             }, doneTimeoutMs);
-            const handle = Object(doneTimer);
-            if (typeof handle.unref === "function") handle.unref();
             waitFor((buf) => findTaggedCompletionEnd(buf, tag)).then(
               () => { clearTimeout(doneTimer); resolve(undefined); },
               (err) => { clearTimeout(doneTimer); reject(err); }

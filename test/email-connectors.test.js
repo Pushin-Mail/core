@@ -434,6 +434,33 @@ test("Cloudflare and Deno IMAP transports frame tagged responses over streams", 
   await assert.rejects(() => doneTimeoutTransport.idle(60000, { doneTimeoutMs: 30 }), /DONE timed out/);
   assert.equal(doneDestroyed, true);
 
+  let hsDestroyed = false;
+  const hsTimeoutTransport = await createNodeImapTransport({
+    socket: {
+      on() {},
+      write() {},
+      end() {},
+      destroy() { hsDestroyed = true; }
+    }
+  });
+  await assert.rejects(() => hsTimeoutTransport.idle(60000, { doneTimeoutMs: 30 }), /handshake timed out/);
+  assert.equal(hsDestroyed, true);
+
+  const rejectListeners = {};
+  let rejectDestroyed = false;
+  const rejectTransport = await createNodeImapTransport({
+    socket: {
+      on(evt, fn) { rejectListeners[evt] = fn; },
+      write(chunk) {
+        if (chunk.includes("IDLE\r\n")) rejectListeners.data(new TextEncoder().encode("IDLE1 NO disabled\r\n"));
+      },
+      end() {},
+      destroy() { rejectDestroyed = true; }
+    }
+  });
+  await assert.rejects(() => rejectTransport.idle(60000, { doneTimeoutMs: 500 }), /IDLE rejected by server/);
+  assert.equal(rejectDestroyed, true);
+
   const listeners = {};
   let destroyed = false;
   const abortTransport = await createNodeImapTransport({
