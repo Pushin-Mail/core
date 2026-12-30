@@ -9,6 +9,7 @@ import {
   isEmailVaultReady,
   listEmailSources,
   requireEmailVault,
+  sanitizeEmailSourceRecord,
   saveOAuthAppCredentials,
   saveSourceCredentials,
   updateEmailSourceMetadata,
@@ -188,7 +189,7 @@ async function handleConnectSource(request, env, auth) {
     if (!isValidJmapOrigin(origin)) return jsonResponse({ error: "Valid HTTPS JMAP origin is required." }, 400, NO_STORE);
     if (!token) return jsonResponse({ error: "JMAP API token is required." }, 400, NO_STORE);
     const id = `src-${generateRandomNonce(8)}`;
-    const record = { id, providerId, connectorType: "jmap", authMode: "jmap_token", email, label: String(body.label || email || preset?.label || "JMAP"), folders: body.folders || ["INBOX"], origin, status: "connected", paused: false };
+    const record = sanitizeEmailSourceRecord({ id, providerId, connectorType: "jmap", authMode: "jmap_token", email, label: String(body.label || email || preset?.label || "JMAP"), folders: body.folders, origin, status: "connected", paused: false });
     const tempVault = createMemorySecretVault();
     await tempVault.setSecret({ tenant: auth.tenant, provider: "email-source", accountId: id, name: "credentials" }, { accessToken: token });
     try {
@@ -218,7 +219,7 @@ async function handleConnectSource(request, env, auth) {
   }
 
   const id = `src-${generateRandomNonce(8)}`;
-  const record = { id, providerId, connectorType: "imap", authMode, email, label: String(body.label || email), folders: body.folders || ["INBOX"], region, host, port, tls, status: "connected", paused: false };
+  const record = sanitizeEmailSourceRecord({ id, providerId, connectorType: "imap", authMode, email, label: String(body.label || email), folders: body.folders, region, host, port, tls, status: "connected", paused: false });
   const tempVault = createMemorySecretVault();
   await tempVault.setSecret({ tenant: auth.tenant, provider: "email-source", accountId: id, name: "credentials" }, { password });
   try {

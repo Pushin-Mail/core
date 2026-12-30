@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { handleRequest } from "../src/app.js";
 import { createMemoryStore } from "../src/core/store.js";
 import { createRbacAuthProvider } from "../src/core/auth-provider.js";
-import { dryRunEmailSource, runScheduledEmailSync, sanitizeSourceErrorText, syncEmailSource } from "../src/core/email-sync.js";
+import { createConnectorForSource, dryRunEmailSource, runScheduledEmailSync, sanitizeSourceErrorText, syncEmailSource } from "../src/core/email-sync.js";
 import { listEmailSources, upsertEmailSource, saveSourceCredentials } from "../src/core/email-sources.js";
 import { saveOrgPolicy } from "../src/core/org-policy.js";
 import { createNodeConnectorSupervisor } from "../src/runtimes/node-connector-supervisor.js";
@@ -950,6 +950,15 @@ test("settings sources UI guides enforce honest OAuth readiness, regional links,
   const apiCalls = [];
   const apiCall = async (path, options = {}) => {
     apiCalls.push({ path, options });
+    if (String(path).includes("/sources/oauth/")) {
+      return { ok: false, status: 400, data: { error: "stop" } };
+    }
+    if (path === "/sources/catalog") {
+      return { ok: true, status: 200, data: { providers: listEmailProviderCatalog(), oauthApps: {} } };
+    }
+    if (path === "/sources") {
+      return { ok: true, status: 200, data: { sources: [], vaultReady: true } };
+    }
     return { ok: true, status: 200, data: { oauthApps: {} } };
   };
   const documentMock = {
@@ -1083,6 +1092,51 @@ test("settings sources UI guides enforce honest OAuth readiness, regional links,
   el("sourceRegionSelect").onchange();
   assert.equal(el("sourceOAuthCredsDetails").open, true);
   assert.ok(collectHrefs(el("sourceOAuthLinksBar")).includes("https://api-console.zoho.in/"));
+
+  harness.setState({ providerId: "gmail", authMode: "app_password" });
+  harness.renderSignInCard();
+  el("sourceEmailInput").value = "user@gmail.com";
+  el("sourcePasswordInput").value = "abcd efgh ijkl mnop";
+  el("sourceFoldersInput").value = "INBOX";
+  apiCalls.length = 0;
+  await el("sourceConnectBtn").onclick();
+  const connectCallSingle = apiCalls.find((c) => c.path === "/sources/connect");
+  assert.ok(connectCallSingle);
+  assert.deepEqual(JSON.parse(connectCallSingle.options.body).folders, ["INBOX"]);
+
+  el("sourcePasswordInput").value = "abcd efgh ijkl mnop";
+  el("sourceFoldersInput").value = "Work, INBOX";
+  apiCalls.length = 0;
+  await el("sourceConnectBtn").onclick();
+  const connectCallMulti = apiCalls.find((c) => c.path === "/sources/connect");
+  assert.ok(connectCallMulti);
+  assert.deepEqual(JSON.parse(connectCallMulti.options.body).folders, ["Work", "INBOX"]);
+
+  harness.setState({
+    providerId: "outlook",
+    authMode: "oauth_device_code",
+    oauthApps: { ms_graph: { configured: true, source: "vault", hasSecret: false, clientIdPreview: "ms1234…" } }
+  });
+  harness.renderSignInCard();
+  el("sourceFoldersInput").value = "INBOX, Alerts";
+  apiCalls.length = 0;
+  await el("sourceOAuthActionBtn").onclick();
+  const deviceStartCall = apiCalls.find((c) => c.path === "/sources/oauth/ms_graph/device/start");
+  assert.ok(deviceStartCall);
+  assert.deepEqual(JSON.parse(deviceStartCall.options.body).folders, ["INBOX", "Alerts"]);
+
+  harness.setState({
+    providerId: "gmail",
+    authMode: "oauth_pkce",
+    oauthApps: { gmail: { configured: true, source: "vault", hasSecret: true, clientIdPreview: "gm1234…" } }
+  });
+  harness.renderSignInCard();
+  el("sourceFoldersInput").value = "Important, INBOX";
+  apiCalls.length = 0;
+  await el("sourceOAuthActionBtn").onclick();
+  const gmailStartCall = apiCalls.find((c) => c.path === "/sources/oauth/gmail/start");
+  assert.ok(gmailStartCall);
+  assert.deepEqual(JSON.parse(gmailStartCall.options.body).folders, ["Important", "INBOX"]);
 });
 
 test("handleOAuthCallback preserves Microsoft AADSTS recovery hints in redirect sourceError", async () => {
@@ -1124,4 +1178,182 @@ test("handleOAuthCallback preserves Microsoft AADSTS recovery hints in redirect 
   assert.match(sourceError, /Allow public client flows/);
   assert.match(sourceError, /Client Secret for Web PKCE/);
   assert.match(sourceError, /AADSTS7000218/);
+});
+
+test("connect and OAuth routes normalize string folders before bootstrapping IMAP, JMAP, Gmail, and MS Graph", async () => {
+  const store = createMemoryStore();
+  const examined = [];
+  const strictImapFactory = async () => ({
+    async sendCommand(tag, cmd) {
+      if (cmd.startsWith("EXAMINE ")) {
+        const match = cmd.match(/^EXAMINE "([^"]*)"$/);
+        const box = match?.[1] || "";
+        examined.push(box);
+        if (box === "I") {
+          throw new Error(`IMAP command failed: ${tag} NO [NONEXISTENT] Unknown Mailbox: I (Failure)`);
+        }
+        return "* 0 EXISTS\r\n* OK [UIDVALIDITY 42]\r\n* OK [UIDNEXT 1]\r\nA OK";
+      }
+      if (cmd.startsWith("UID SEARCH ALL")) return "* SEARCH\r\nA OK";
+      return "A OK";
+    },
+    async idle() { return false; },
+    close() {}
+  });
+  mockFetchHandler = async (url) => {
+    if (url.includes("/.well-known/jmap")) {
+      return new Response(JSON.stringify({
+        apiUrl: "https://jmap.example.com/api",
+        primaryAccounts: { "urn:ietf:params:jmap:mail": "acc1" }
+      }));
+    }
+    if (url.includes("jmap.example.com/api")) {
+      return new Response(JSON.stringify({
+        methodResponses: [
+          ["Email/query", { queryState: "s1", ids: [] }, "q1"],
+          ["Email/get", { state: "s1", list: [] }, "g0"]
+        ]
+      }));
+    }
+    if (url.includes("/devicecode")) {
+      return new Response(JSON.stringify({
+        device_code: "dc-folder",
+        user_code: "WXYZ-1234",
+        verification_uri: "https://microsoft.com/devicelogin",
+        expires_in: 600,
+        interval: 5
+      }));
+    }
+    if (url.includes("/oauth2/v2.0/token")) {
+      return new Response(JSON.stringify({ access_token: "ms-at", refresh_token: "ms-rt", expires_in: 3600 }));
+    }
+    if (url.includes("/v1.0/me?")) return new Response(JSON.stringify({ mail: "bob@outlook.com" }));
+    if (url.includes("/messages/delta")) return new Response(JSON.stringify({ value: [], "@odata.deltaLink": "https://graph.microsoft.com/v1.0/delta?t=2" }));
+    if (url.includes("oauth2.googleapis.com/token")) {
+      return new Response(JSON.stringify({ access_token: "g-at", refresh_token: "g-rt", expires_in: 3600 }));
+    }
+    if (url.includes("gmail.googleapis.com/gmail/v1/users/me/profile")) {
+      return new Response(JSON.stringify({ emailAddress: "alice@gmail.com", historyId: "700" }));
+    }
+    return new Response(JSON.stringify({}));
+  };
+  const env = {
+    ADMIN_TOKEN: "adm",
+    SETTINGS_STORE: store,
+    SECRET_VAULT_KEY: "vault-secret-folders",
+    IMAP_TRANSPORT_FACTORY: strictImapFactory,
+    GMAIL_OAUTH_CLIENT_ID: "g-cid",
+    GMAIL_OAUTH_CLIENT_SECRET: "g-sec",
+    MS_GRAPH_OAUTH_CLIENT_ID: "ms-cid"
+  };
+
+  const gmailSingleRes = await handleRequest(new Request("https://app.example.com/sources/connect", {
+    method: "POST",
+    headers: { "X-Admin-Token": "adm", "Content-Type": "application/json" },
+    body: JSON.stringify({
+      providerId: "gmail",
+      connectorType: "imap",
+      authMode: "app_password",
+      email: "user@gmail.com",
+      password: "app-password-16",
+      folders: "INBOX"
+    })
+  }), env);
+  assert.equal(gmailSingleRes.status, 201);
+  const gmailSingle = (await gmailSingleRes.json()).source;
+  assert.deepEqual(gmailSingle.folders, ["INBOX"]);
+
+  const gmailMultiRes = await handleRequest(new Request("https://app.example.com/sources/connect", {
+    method: "POST",
+    headers: { "X-Admin-Token": "adm", "Content-Type": "application/json" },
+    body: JSON.stringify({
+      providerId: "gmail",
+      connectorType: "imap",
+      authMode: "app_password",
+      email: "user@gmail.com",
+      password: "app-password-16",
+      folders: "Work, INBOX"
+    })
+  }), env);
+  assert.equal(gmailMultiRes.status, 201);
+  const gmailMulti = (await gmailMultiRes.json()).source;
+  assert.deepEqual(gmailMulti.folders, ["Work", "INBOX"]);
+
+  assert.ok(!examined.includes("I"));
+  assert.ok(examined.includes("INBOX"));
+  assert.ok(examined.includes("Work"));
+
+  const jmapRes = await handleRequest(new Request("https://app.example.com/sources/connect", {
+    method: "POST",
+    headers: { "X-Admin-Token": "adm", "Content-Type": "application/json" },
+    body: JSON.stringify({
+      providerId: "fastmail",
+      connectorType: "jmap",
+      authMode: "jmap_token",
+      email: "user@fastmail.com",
+      token: "jmap-tok",
+      origin: "https://api.fastmail.com",
+      folders: "INBOX"
+    })
+  }), env);
+  assert.equal(jmapRes.status, 201);
+  assert.deepEqual((await jmapRes.json()).source.folders, ["INBOX"]);
+
+  const gmailStartRes = await handleRequest(new Request("https://app.example.com/sources/oauth/gmail/start", {
+    method: "POST",
+    headers: { "X-Admin-Token": "adm", "Content-Type": "application/json" },
+    body: JSON.stringify({ email: "alice@gmail.com", folders: "INBOX, Alerts" })
+  }), env);
+  assert.equal(gmailStartRes.status, 200);
+  const gmailBindCookie = (gmailStartRes.headers.get("Set-Cookie") || "").split(";")[0];
+  const gmailStartData = await gmailStartRes.json();
+  const gmailState = await store.getJson(`oauth:state:${gmailStartData.state}`);
+  assert.deepEqual(gmailState.folders, ["INBOX", "Alerts"]);
+
+  const gmailCbRes = await handleRequest(
+    new Request(`https://app.example.com/sources/oauth/gmail/callback?code=c1&state=${encodeURIComponent(gmailStartData.state)}`, {
+      headers: { Cookie: gmailBindCookie }
+    }),
+    env
+  );
+  assert.equal(gmailCbRes.status, 302);
+  const gmailSourceId = new URL(gmailCbRes.headers.get("Location")).searchParams.get("sourceConnected");
+
+  const msStartRes = await handleRequest(new Request("https://app.example.com/sources/oauth/ms_graph/device/start", {
+    method: "POST",
+    headers: { "X-Admin-Token": "adm", "Content-Type": "application/json" },
+    body: JSON.stringify({ email: "bob@outlook.com", folders: "INBOX, Alerts" })
+  }), env);
+  assert.equal(msStartRes.status, 200);
+  const msStartData = await msStartRes.json();
+  const msState = await store.getJson(`oauth:device:${msStartData.flowId}`);
+  assert.deepEqual(msState.folders, ["INBOX", "Alerts"]);
+
+  const msPollRes = await handleRequest(new Request("https://app.example.com/sources/oauth/ms_graph/device/poll", {
+    method: "POST",
+    headers: { "X-Admin-Token": "adm", "Content-Type": "application/json" },
+    body: JSON.stringify({ flowId: msStartData.flowId })
+  }), env);
+  const msPollData = await msPollRes.json();
+  assert.equal(msPollData.status, "authorized");
+  assert.deepEqual(msPollData.source.folders, ["INBOX", "Alerts"]);
+
+  const allSources = await listEmailSources(env);
+  const savedGmailOAuth = allSources.find((s) => s.id === gmailSourceId);
+  assert.deepEqual(savedGmailOAuth.folders, ["INBOX", "Alerts"]);
+
+  examined.length = 0;
+  await saveSourceCredentials(env, "raw-imap-1", { password: "pw" });
+  const rawConnector = await createConnectorForSource({
+    id: "raw-imap-1",
+    connectorType: "imap",
+    host: "imap.gmail.com",
+    port: 993,
+    tls: true,
+    email: "raw@gmail.com",
+    folders: "Work, INBOX"
+  }, env);
+  await rawConnector.connect();
+  assert.deepEqual(examined, ["Work"]);
+  await rawConnector.disconnect();
 });

@@ -40,6 +40,40 @@ function parseUidValidity(responseText) {
   return match ? Number(match[1]) : null;
 }
 
+function resolveImapMailboxes(folders, mailbox) {
+  if (typeof folders === "string") {
+    const parsed = folders.split(",").map((f) => f.trim()).filter(Boolean);
+    if (parsed.length > 0) return parsed;
+  } else if (Array.isArray(folders)) {
+    const parsed = folders.map((f) => String(f || "").trim()).filter(Boolean);
+    if (parsed.length > 0) return parsed;
+  }
+  const fallback = String(mailbox || "INBOX").trim();
+  return [fallback || "INBOX"];
+}
+
+function parseUidNext(responseText) {
+  const match = String(responseText || "").match(/UIDNEXT\s+(\d+)/i);
+  if (!match || !match[1]) return null;
+  const val = Number(match[1]);
+  return Number.isFinite(val) && val >= 1 ? val : null;
+}
+
+function parseExistsCount(responseText) {
+  const match = String(responseText || "").match(/^\*\s+(\d+)\s+EXISTS\b/im);
+  if (!match || !match[1]) return null;
+  const val = Number(match[1]);
+  return Number.isFinite(val) && val >= 0 ? val : null;
+}
+
+function maxUid(uids) {
+  let highest = 0;
+  for (const uid of uids) {
+    if (uid > highest) highest = uid;
+  }
+  return highest;
+}
+
 function tagImapAuthError(err) {
   const msg = err instanceof Error ? err.message : String(err || "");
   if (/AUTHENTICATIONFAILED|invalid credentials|login failed|NO\s+\[AUTH|auth failed/i.test(msg)) {
@@ -71,9 +105,7 @@ export function createImapConnector(options = {}) {
   if (!user) throw new Error("createImapConnector: user is required");
   if (typeof transportFactory !== "function") throw new Error("createImapConnector: transportFactory is required");
 
-  const activeMailboxes = Array.isArray(folders) && folders.length > 0
-    ? folders.map((f) => String(f || "").trim()).filter(Boolean)
-    : [mailbox || "INBOX"];
+  const activeMailboxes = resolveImapMailboxes(folders, mailbox);
   const primaryMailbox = activeMailboxes[0] || "INBOX";
   const scope = { tenant, provider: "imap", accountId };
   const health = createConnectorHealth();
@@ -118,9 +150,14 @@ export function createImapConnector(options = {}) {
       if (!transport) await this.connect();
       const examineRes = await sendCmd(`EXAMINE "${escapeImapQuoted(primaryMailbox)}"`);
       const uidValidity = parseUidValidity(examineRes);
-      const searchRes = await sendCmd("UID SEARCH ALL");
-      const uids = parseUidList(searchRes);
-      const highestUid = uids.length > 0 ? Math.max(...uids) : 0;
+      const uidNext = parseUidNext(examineRes);
+      let highestUid = 0;
+      if (uidNext !== null) {
+        highestUid = uidNext - 1;
+      } else if (parseExistsCount(examineRes) !== 0) {
+        const searchRes = await sendCmd("UID SEARCH ALL");
+        highestUid = maxUid(parseUidList(searchRes));
+      }
       const cursor = { uidValidity, lastUid: highestUid };
       if (cursorStore) await cursorStore.setCursor(scope, cursor);
       return cursor;
@@ -129,8 +166,13 @@ export function createImapConnector(options = {}) {
       if (!transport) await this.connect();
       const examineRes = await sendCmd(`EXAMINE "${escapeImapQuoted(primaryMailbox)}"`);
       const uidValidity = parseUidValidity(examineRes);
-      const searchRes = await sendCmd("UID SEARCH ALL");
+      const existsCount = parseExistsCount(examineRes);
+      if (existsCount === 0) return [];
       const max = Math.max(1, Math.min(10, Number(limit) || 3));
+      const searchCmd = existsCount !== null
+        ? `UID SEARCH ${Math.max(1, existsCount - max + 1)}:${existsCount}`
+        : "UID SEARCH ALL";
+      const searchRes = await sendCmd(searchCmd);
       const uids = parseUidList(searchRes).slice(-max).reverse();
       const envelopes = [];
       for (const uid of uids) {
