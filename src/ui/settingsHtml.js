@@ -4,6 +4,7 @@ import { settingsTargetScript } from "./targetScript.js";
 import { settingsProfileScript } from "./profileScript.js";
 import { settingsTestPipelineScript } from "./testPipelineScript.js";
 import { settingsUpdateScript } from "./updateScript.js";
+import { settingsVaultSetupScript } from "./vaultSetupScript.js";
 import { settingsSourcesScript } from "./sourcesScript.js";
 import { settingsClientScript } from "./clientScript.js";
 
@@ -85,10 +86,62 @@ export const settingsHtml = `<!DOCTYPE html>
         <div class="tab-panel" id="guideTabSignin">
           <div id="emailSourcesArea">
             <div class="hint"><span id="sourceDeliveryBadge" class="badge">Scheduled poll (every 2 min)</span> Strictly read-only access — emails are never marked read or modified.</div>
-            <div id="sourceVaultBanner" class="update-alert hidden">
-              <strong>Encryption key required:</strong> Set <code>SECRET_VAULT_KEY</code> before storing mailbox credentials.
-              <div class="token-display">npx wrangler secret put SECRET_VAULT_KEY</div>
-              <button type="button" class="secondary small" id="sourceCopyVaultCmd">Copy Command</button>
+            <div id="sourceVaultBanner" class="vault-setup-card hidden">
+              <div class="vault-setup-header">
+                <strong>One-time setup: Encryption key (<code>SECRET_VAULT_KEY</code>)</strong>
+                <span class="badge warn">Required for email sign-in</span>
+              </div>
+              <div class="hint">Encrypts stored mailbox passwords and OAuth tokens with AES-256-GCM. Needed once after one-click deploys or older Software Updates — keep this key safe once set.</div>
+              <div id="sourceVaultAutoBox" class="vault-auto-box hidden">
+                <div class="hint" id="sourceVaultAutoDesc" style="color:var(--text);">Saved Cloudflare Update credentials detected. Click below to generate and upload <code>SECRET_VAULT_KEY</code> automatically.</div>
+                <div class="btn-bar">
+                  <button type="button" id="sourceVaultAutoBtn">Auto-Generate &amp; Set SECRET_VAULT_KEY</button>
+                </div>
+              </div>
+              <div id="sourceVaultGuideWrap">
+                <div class="btn-bar">
+                  <a id="sourceVaultDashboardLink" class="btn-link" href="https://dash.cloudflare.com/?to=/:account/workers" target="_blank" rel="noopener noreferrer">Open Cloudflare Worker Settings ↗</a>
+                  <button type="button" class="secondary small" id="sourceVaultCopyNameBtn">Copy Name (SECRET_VAULT_KEY)</button>
+                </div>
+                <ol class="vault-steps" id="sourceVaultSteps"></ol>
+                <label id="sourceVaultKeyLabel">Generated SECRET_VAULT_KEY (256-bit random):</label>
+                <div class="token-display" id="sourceVaultGeneratedKey"></div>
+                <div class="btn-bar">
+                  <button type="button" class="secondary small" id="sourceVaultCopyKeyBtn">Copy Key</button>
+                  <button type="button" class="secondary small" id="sourceVaultRegenKeyBtn">Regenerate</button>
+                  <button type="button" class="small" id="sourceVaultCheckBtn">Check Again</button>
+                </div>
+              </div>
+              <details class="sub-details hidden" id="sourceVaultCfApiDetails">
+                <summary>Or auto-configure now with a Cloudflare API Token</summary>
+                <div class="hint">Create a scoped token at <a href="https://dash.cloudflare.com/profile/api-tokens" target="_blank" rel="noopener noreferrer">Cloudflare API Tokens</a> with <strong>Workers Scripts: Edit</strong> permission (same token used by Software Updates). Used once and never stored.</div>
+                <div class="row">
+                  <div><label>Account ID:</label><input type="text" id="sourceVaultCfAccountId" placeholder="32-char Cloudflare Account ID"></div>
+                  <div><label>Worker Name:</label><input type="text" id="sourceVaultCfWorkerName" placeholder="pushin-mail-core"></div>
+                </div>
+                <label>Cloudflare API Token (used once, never stored):</label>
+                <input type="password" id="sourceVaultCfApiToken" placeholder="Workers Scripts: Edit token">
+                <div class="btn-bar">
+                  <button type="button" class="small" id="sourceVaultCfUploadBtn">Generate &amp; Upload SECRET_VAULT_KEY</button>
+                </div>
+              </details>
+              <details class="sub-details hidden" id="sourceVaultCliDetails">
+                <summary>Or set via Terminal / CLI</summary>
+                <div id="sourceVaultQuickDeployWrap">
+                  <div class="hint">Re-run one-command quick-deploy (auto-generates <code>SECRET_VAULT_KEY</code> and preserves existing tokens):</div>
+                  <div class="token-display">npx --yes github:Pushin-Mail/core</div>
+                  <button type="button" class="secondary small" id="sourceCopyQuickDeployCmd">Copy Quick-Deploy Command</button>
+                </div>
+                <div class="hint" style="margin-top:8px;">From a local checkout or host CLI:</div>
+                <div class="token-display" id="sourceVaultCliCmd">npx wrangler secret put SECRET_VAULT_KEY</div>
+                <button type="button" class="secondary small" id="sourceCopyVaultCmd">Copy Command</button>
+              </details>
+              <div id="sourceVaultActionResult"></div>
+              <div class="vault-alt-links">
+                <span>Don&apos;t need direct mailbox sign-in?</span>
+                <button type="button" class="secondary small" id="sourceVaultJumpWebhookBtn">Forwarding Webhook</button>
+                <button type="button" class="secondary small" id="sourceVaultJumpRoutingBtn">Cloudflare Email Routing</button>
+              </div>
             </div>
             <div class="inline-row" style="margin-top:8px;">
               <input type="email" id="sourceEmailInput" placeholder="you@gmail.com (auto-detect provider)">
@@ -138,6 +191,7 @@ export const settingsHtml = `<!DOCTYPE html>
                   <button type="button" id="sourceConnectBtn">Connect Mailbox</button>
                   <button type="button" class="secondary small" id="sourceJumpForwardBtn">Use Forwarding Instead</button>
                 </div>
+                <div class="hint hidden" id="sourceVaultFormHint">Set <code>SECRET_VAULT_KEY</code> above to enable saving mailbox credentials.</div>
               </div>
               <div id="sourceOAuthWrap" class="hidden">
                 <div id="sourceGmailTestingWarn" class="test-result fail hidden">Google Cloud Testing mode expires refresh tokens every 7 days. For non-expiring personal Gmail setup, use App Password (IMAP).</div>
@@ -145,6 +199,7 @@ export const settingsHtml = `<!DOCTYPE html>
                   <span id="sourceOAuthStatusBadge" class="badge warn">Client ID required</span>
                   <button type="button" id="sourceOAuthActionBtn">Sign In</button>
                 </div>
+                <div class="hint hidden" id="sourceVaultOAuthHint">Set <code>SECRET_VAULT_KEY</code> above to enable saving OAuth credentials.</div>
                 <div id="sourceRedirectUriWrap">
                   <label>OAuth Redirect URI:</label>
                   <div class="token-display" id="sourceOAuthRedirectUri"></div>
@@ -462,6 +517,7 @@ ${settingsTargetScript}
 ${settingsProfileScript}
 ${settingsTestPipelineScript}
 ${settingsUpdateScript}
+${settingsVaultSetupScript}
 ${settingsSourcesScript}
 ${settingsClientScript}</script>
 </body>

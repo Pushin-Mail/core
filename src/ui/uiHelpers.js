@@ -75,6 +75,17 @@ export const settingsUiHelpers = `
     return 'email-triage-' + suffix;
   };
 
+  const generateVaultKeyHex = () => {
+    if (!window.crypto || typeof window.crypto.getRandomValues !== 'function') {
+      throw new Error('Secure random generator (crypto.getRandomValues) is unavailable in this browser.');
+    }
+    const bytes = new Uint8Array(32);
+    window.crypto.getRandomValues(bytes);
+    let hex = '';
+    for (let i = 0; i < bytes.length; i++) hex += bytes[i].toString(16).padStart(2, '0');
+    return hex;
+  };
+
   const getBrowserTimezoneOffset = () => -new Date().getTimezoneOffset();
 
   const formatUtcOffset = (minutes) => {

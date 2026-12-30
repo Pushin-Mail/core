@@ -24,7 +24,8 @@ import {
 } from "../core/email-sync.js";
 import { getErrorMessage, getErrorStatusCode } from "../core/errors.js";
 import { createMemorySecretVault } from "../core/secret-vault.js";
-import { detectRuntime } from "../core/update-adapters.js";
+import { detectRuntime, putCloudflareWorkerSecret } from "../core/update-adapters.js";
+import { getStoredUpdateCredentials, resolveEffectiveCredentials } from "../core/update-store.js";
 import { authorizeRequest, constantTimeEqual, isSameOriginRequest, jsonResponse } from "./auth.js";
 import {
   handleMsDevicePoll,
@@ -86,6 +87,71 @@ function isValidJmapOrigin(origin) {
   } catch {
     return false;
   }
+}
+
+function generateVaultKeyHex() {
+  const bytes = new Uint8Array(32);
+  crypto.getRandomValues(bytes);
+  let hex = "";
+  for (const byte of bytes) hex += byte.toString(16).padStart(2, "0");
+  return hex;
+}
+
+async function buildVaultSetupMetadata(env, runtime) {
+  const ready = isEmailVaultReady(env);
+  if (runtime !== "cloudflare") {
+    return { ready, runtime, canAutoConfigure: false };
+  }
+  const stored = await getStoredUpdateCredentials(env);
+  const creds = resolveEffectiveCredentials(env, stored);
+  return {
+    ready,
+    runtime,
+    canAutoConfigure: Boolean(!ready && creds.cloudflareApiToken && creds.cloudflareAccountId && creds.cloudflareWorkerName),
+    hasApiToken: Boolean(creds.cloudflareApiToken),
+    accountId: creds.cloudflareAccountId || "",
+    workerName: creds.cloudflareWorkerName || ""
+  };
+}
+
+function extractCloudflareEphemeralCreds(body) {
+  const source = isPlainObject(body.credentials) ? body.credentials : body;
+  const out = {};
+  for (const field of ["cloudflareApiToken", "cloudflareAccountId", "cloudflareWorkerName"]) {
+    if (typeof source[field] === "string" && source[field].trim()) {
+      out[field] = source[field].trim();
+    }
+  }
+  return out;
+}
+
+async function handleCloudflareVaultSecret(request, env) {
+  const parsed = await parseObjectBody(request, false);
+  if (parsed.error) return parsed.error;
+  if (env?.SECRET_VAULT_KEY || env?.SECRET_VAULT || isEmailVaultReady(env)) {
+    return jsonResponse({
+      error: "SECRET_VAULT_KEY is already configured. Rotate it manually so existing encrypted mailbox credentials remain readable.",
+      code: "vault_already_configured"
+    }, 409, NO_STORE);
+  }
+  if (detectRuntime(env) !== "cloudflare") {
+    return jsonResponse({ error: "Automatic Cloudflare secret setup is only available on Cloudflare Workers." }, 400, NO_STORE);
+  }
+  const body = parsed.data;
+  const stored = await getStoredUpdateCredentials(env);
+  const creds = resolveEffectiveCredentials(env, stored, extractCloudflareEphemeralCreds(body));
+  if (body.secretValue !== undefined && body.secretValue !== null && typeof body.secretValue !== "string") {
+    return jsonResponse({ error: "secretValue must be a string." }, 400, NO_STORE);
+  }
+  const rawSecret = typeof body.secretValue === "string" ? body.secretValue.trim() : "";
+  const secretValue = rawSecret || generateVaultKeyHex();
+  const result = await putCloudflareWorkerSecret({
+    creds,
+    secretName: "SECRET_VAULT_KEY",
+    secretValue,
+    preventOverwrite: true
+  });
+  return jsonResponse({ success: true, ...result }, 200, NO_STORE);
 }
 
 async function reloadSupervisor(env) {
@@ -235,10 +301,12 @@ export async function handleSourcesRoute(request, env) {
   try {
     if (path === "/sources/catalog" && request.method === "GET") {
       const runtime = detectRuntime(env);
+      const vaultSetup = await buildVaultSetupMetadata(env, runtime);
       return jsonResponse({
         providers: listEmailProviderCatalog(),
         runtime,
-        capabilities: { supportsImapIdle: runtime === "node", supportsServerlessImapPoll: runtime !== "node", supportsProtonBridge: runtime === "node", vaultReady: isEmailVaultReady(env) },
+        capabilities: { supportsImapIdle: runtime === "node", supportsServerlessImapPoll: runtime !== "node", supportsProtonBridge: runtime === "node", vaultReady: vaultSetup.ready },
+        vaultSetup,
         oauthApps: await getMaskedOAuthAppSummary(env, auth.tenant)
       }, 200, NO_STORE);
     }
@@ -249,9 +317,12 @@ export async function handleSourcesRoute(request, env) {
       return jsonResponse(result, 200, NO_STORE);
     }
     if (path === "/sources" && request.method === "GET") {
-      return jsonResponse({ sources: await listEmailSources(env, auth.tenant), runtime: detectRuntime(env), vaultReady: isEmailVaultReady(env) }, 200, NO_STORE);
+      const runtime = detectRuntime(env);
+      const vaultSetup = await buildVaultSetupMetadata(env, runtime);
+      return jsonResponse({ sources: await listEmailSources(env, auth.tenant), runtime, vaultReady: vaultSetup.ready, vaultSetup }, 200, NO_STORE);
     }
     if (path === "/sources/connect" && request.method === "POST") return await handleConnectSource(request, env, auth);
+    if (path === "/sources/vault/cloudflare-secret" && request.method === "POST") return await handleCloudflareVaultSecret(request, env);
     if (path === "/sources/oauth-apps" && request.method === "POST") {
       const parsed = await parseObjectBody(request, true);
       if (parsed.error) return parsed.error;

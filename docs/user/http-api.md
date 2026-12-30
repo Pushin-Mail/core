@@ -72,10 +72,11 @@ Admin `/sources*` endpoints return `Cache-Control: no-store`, require `ADMIN_TOK
 
 | Method | Path | Behavior |
 |--------|------|----------|
-| `GET` | `/sources/catalog` | Provider catalog (`email-providers.json` parity), runtime capabilities, `vaultReady`, and masked BYO OAuth app config |
+| `GET` | `/sources/catalog` | Provider catalog (`email-providers.json` parity), runtime capabilities, `vaultSetup` metadata (never exposes tokens), and masked BYO OAuth app config |
 | `POST` | `/sources/discover` | Offline catalog + direct domain (`.well-known/jmap`, `autoconfig`, MX, SRV) lookup for `{ "email" }` (never queries third-party Mozilla ISPDB) |
-| `GET` | `/sources` | Lists sanitized connected mailboxes scoped to the authenticated tenant (no secrets) |
+| `GET` | `/sources` | Lists sanitized connected mailboxes scoped to the authenticated tenant (no secrets), plus `vaultReady` and `vaultSetup` metadata |
 | `POST` | `/sources/connect` | Connects read-only App Password (`imap`), JMAP token (`jmap`), or local Proton Bridge (Node/Docker only), bootstrapping the cursor to "now" |
+| `POST` | `/sources/vault/cloudflare-secret` | Generates (or accepts a validated 16–512 char `secretValue`) and uploads `SECRET_VAULT_KEY` via Cloudflare Workers Secrets REST API using saved or ephemeral Cloudflare credentials (never stored). Fails closed with `409` (`code: "vault_already_configured"`) if `SECRET_VAULT_KEY` already exists in env or on the Worker |
 | `PATCH` / `DELETE` | `/sources/:id` | Updates metadata (`label`, `folders`, `pollIntervalMinutes`, `paused`, overrides) or deletes the account, encrypted secrets, and cursor |
 | `POST` | `/sources/:id/reconnect` | Tests and replaces credentials while preserving existing sync cursor and rules |
 | `POST` | `/sources/:id/dry-run` | Triages up to 3 latest `INBOX` emails with `dryRun: true` (zero pushes, zero cursor writes) |
