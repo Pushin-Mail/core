@@ -325,6 +325,8 @@ export const settingsStyles = `
   .test-result { padding: 9px 11px; margin: 8px 0 0; border-radius: 6px; font-size: 0.86rem; white-space: pre-wrap; word-break: break-word; }
   .test-result.pass { background: var(--ok-bg); color: var(--ok-text); }
   .test-result.fail { background: var(--err-bg); color: var(--err-text); }
+  .test-result.warn { background: var(--warn-bg); color: var(--warn-text); }
+  .test-result.info { background: var(--info-bg); color: var(--info-text); }
   .hidden { display: none !important; }
   .token-display {
     background: var(--code-bg);

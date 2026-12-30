@@ -13,7 +13,7 @@ import { createZohoConnector } from "../src/connectors/email/zoho.js";
 import { discoverEmailProvider, parseAutoconfigXml } from "../src/connectors/email/discovery.js";
 import { createCloudflareImapTransport } from "../src/runtimes/cloudflare-imap-transport.js";
 import { createDenoImapTransport } from "../src/runtimes/deno-imap-transport.js";
-import { exchangeAuthorizationCode, pollMicrosoftDeviceCode, startMicrosoftDeviceCode } from "../src/connectors/email/oauth-flow.js";
+import { exchangeAuthorizationCode, pollMicrosoftDeviceCode, resolveOAuthAppConfig, startMicrosoftDeviceCode } from "../src/connectors/email/oauth-flow.js";
 
 const mockTokenManager = { getAccessToken: async () => "access-tok" };
 
@@ -541,5 +541,50 @@ test("Microsoft OAuth helpers append actionable hints for common AADSTS misconfi
       }), { status: 400 })
     }),
     /Allow public client flows/
+  );
+
+  await assert.rejects(
+    () => exchangeAuthorizationCode({
+      provider: "ms_graph",
+      clientId: "ms-cid",
+      code: "c1",
+      redirectUri: "https://ex.com/cb",
+      codeVerifier: "v1",
+      fetch: async () => new Response(JSON.stringify({
+        error: "invalid_request",
+        error_description: "AADSTS50011: The redirect URI does not match."
+      }), { status: 400 })
+    }),
+    /Redirect URI[\s\S]*Device Code/
+  );
+
+  const vault = createMemorySecretVault();
+  const tenant = { orgId: "o1", userId: "u1", accountId: "a1" };
+  assert.deepEqual(
+    await resolveOAuthAppConfig({}, vault, "ms_graph", tenant, { builtInClientId: "bi-ms-id" }),
+    { clientId: "bi-ms-id", clientSecret: "", source: "builtin" }
+  );
+  assert.deepEqual(
+    await resolveOAuthAppConfig({}, vault, "ms_graph", tenant, { allowBuiltIn: false, builtInClientId: "bi-ms-id" }),
+    { clientId: "", clientSecret: "", source: "none" }
+  );
+
+  await vault.setSecret(
+    { tenant, provider: "oauth-app", accountId: "ms_graph", name: "app" },
+    { clientId: "vault-ms-id", clientSecret: "vault-ms-sec" }
+  );
+  assert.deepEqual(
+    await resolveOAuthAppConfig({}, vault, "ms_graph", tenant, { allowBuiltIn: false, builtInClientId: "bi-ms-id" }),
+    { clientId: "vault-ms-id", clientSecret: "vault-ms-sec", source: "vault" }
+  );
+  assert.deepEqual(
+    await resolveOAuthAppConfig(
+      { MS_GRAPH_OAUTH_CLIENT_ID: "env-ms-id", MS_GRAPH_OAUTH_CLIENT_SECRET: "env-ms-sec" },
+      vault,
+      "ms_graph",
+      tenant,
+      { allowBuiltIn: false, builtInClientId: "bi-ms-id" }
+    ),
+    { clientId: "env-ms-id", clientSecret: "env-ms-sec", source: "env" }
   );
 });

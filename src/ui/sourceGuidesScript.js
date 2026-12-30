@@ -39,6 +39,7 @@ export const settingsSourceGuidesScript = `
   };
 
   const AZURE_APP_REG_URL = 'https://portal.azure.com/#view/Microsoft_AAD_RegisteredApps/ApplicationsListBlade';
+  const AZURE_FREE_URL = 'https://azure.microsoft.com/free/';
   const ENTRA_PORTAL_URL = 'https://entra.microsoft.com/';
   const OUTLOOK_FORWARDING_URL = 'https://outlook.live.com/mail/0/options/mail/forwarding';
 
@@ -222,15 +223,21 @@ export const settingsSourceGuidesScript = `
     };
   };
 
-  const getOAuthGuide = (providerId, authMode, origin, redirectUri, region) => {
+  const getOAuthGuide = (providerId, authMode, origin, redirectUri, region, appSource) => {
     if (providerId === 'outlook' && authMode === 'oauth_device_code') {
+      const hasBuiltIn = appSource === 'builtin';
       return {
-        title: 'One-time setup: Free Azure App Registration (Client ID)',
-        why: 'Microsoft retired Outlook/Hotmail IMAP App Passwords in Sept 2024, so direct sign-in requires a free Azure App Registration Client ID (no Client Secret or Redirect URI needed for Device Code). Prefer zero setup? Use Email Forwarding instead.',
+        title: hasBuiltIn
+          ? 'Microsoft OAuth App (Built-in ready — optional override)'
+          : 'One-time setup: Azure App Registration (requires Entra ID directory)',
+        why: hasBuiltIn
+          ? 'Device Code sign-in is ready out of the box using the built-in Pushin Mail public Client ID (no Azure account needed). Personal accounts may see an "Unverified" consent screen until Publisher Verification is enabled. Admins and organizations can optionally save their own Azure Client ID below to override.'
+          : 'Microsoft retired Outlook/Hotmail IMAP App Passwords in Sept 2024 and deprecated creating App Registrations outside a Microsoft Entra ID directory. Personal @hotmail.com / @outlook.com accounts without an existing directory need an Azure signup ($0 for Entra ID App Registrations; credit/debit card required for verification) — or skip Azure completely by using Outlook.com Email Forwarding.',
         portalLink: { label: 'Open Azure App Registrations ↗', href: AZURE_APP_REG_URL },
         extraLinks: [
-          { label: 'Microsoft Entra (Work/School) ↗', href: ENTRA_PORTAL_URL },
-          { label: 'Outlook.com Forwarding Settings ↗', href: OUTLOOK_FORWARDING_URL }
+          { label: 'Outlook.com Forwarding Settings ↗', href: OUTLOOK_FORWARDING_URL },
+          { label: 'Sign up for Azure Free ↗', href: AZURE_FREE_URL },
+          { label: 'Microsoft Entra (Work/School) ↗', href: ENTRA_PORTAL_URL }
         ],
         envIdVar: 'MS_GRAPH_OAUTH_CLIENT_ID',
         envSecretVar: '',
@@ -245,8 +252,8 @@ export const settingsSourceGuidesScript = `
         altMode: '',
         altModeLabel: '',
         steps: [
-          ['Sign in at ', { label: 'Azure App Registrations', href: AZURE_APP_REG_URL }, ' (works for personal ', { tag: 'code', text: '@hotmail.com' }, ' / ', { tag: 'code', text: '@outlook.com' }, ' accounts; work/school admins can also use ', { label: 'Microsoft Entra', href: ENTRA_PORTAL_URL }, ').'],
-          ['Click ', { tag: 'strong', text: '+ New registration' }, '. Name it ', { tag: 'code', text: 'Pushin Mail' }, ', select ', { tag: 'strong', text: 'Accounts in any organizational directory and personal Microsoft accounts' }, ', and leave Redirect URI blank.'],
+          ['Open ', { label: 'Azure App Registrations', href: AZURE_APP_REG_URL }, ' (or ', { label: 'Microsoft Entra', href: ENTRA_PORTAL_URL }, '). If ', { tag: 'strong', text: '+ New registration' }, ' says creating apps outside a directory has been deprecated, switch to an existing org/school directory via the top-right ', { tag: 'strong', text: 'Directories + subscriptions' }, ' icon, or ', { label: 'sign up for Azure Free', href: AZURE_FREE_URL }, ' (Entra ID App Registrations are $0, card required for identity verification) — or skip Azure and use ', { label: 'Outlook.com Forwarding', href: OUTLOOK_FORWARDING_URL }, '.'],
+          ['Inside your directory, click ', { tag: 'strong', text: '+ New registration' }, '. Name it ', { tag: 'code', text: 'Pushin Mail' }, ', select ', { tag: 'strong', text: 'Accounts in any organizational directory and personal Microsoft accounts' }, ', and leave Redirect URI blank.'],
           ['On the app ', { tag: 'strong', text: 'Overview' }, ' page, copy the ', { tag: 'strong', text: 'Application (client) ID' }, ' (a GUID like ', { tag: 'code', text: 'xxxxxxxx-xxxx-...' }, ').'],
           ['Open ', { tag: 'strong', text: 'Authentication → Advanced settings → Allow public client flows' }, ', set ', { tag: 'strong', text: 'Enable the following mobile and desktop flows' }, ' to ', { tag: 'strong', text: 'Yes' }, ', and click ', { tag: 'strong', text: 'Save' }, '.'],
           ['Open ', { tag: 'strong', text: 'API permissions → Add a permission → Microsoft Graph → Delegated permissions' }, ' and add ', { tag: 'code', text: 'Mail.Read' }, ' and ', { tag: 'code', text: 'offline_access' }, '.'],
@@ -255,11 +262,16 @@ export const settingsSourceGuidesScript = `
       };
     }
     if (providerId === 'outlook' && authMode === 'oauth_pkce') {
+      const hasBuiltInDevice = appSource === 'builtin';
       return {
         title: 'One-time setup: Azure App Registration (Redirect / PKCE)',
-        why: 'Use OAuth Redirect (PKCE) when your organization blocks Device Code flow. Personal accounts should register in Azure Portal.',
+        why: hasBuiltInDevice
+          ? 'OAuth Redirect (PKCE) on your own domain requires your own Azure App Registration with the Redirect URI for this server (the built-in Microsoft OAuth app only supports Device Code). Switch to Device Code for zero-Azure sign-in, or register your own app inside a Microsoft Entra ID directory.'
+          : 'Use OAuth Redirect (PKCE) when your organization blocks Device Code flow. Registering an app requires a Microsoft Entra ID directory (an existing org/school directory or Azure signup with card verification). Personal accounts wanting zero Azure setup can use Outlook.com Email Forwarding instead.',
         portalLink: { label: 'Open Azure App Registrations ↗', href: AZURE_APP_REG_URL },
         extraLinks: [
+          { label: 'Outlook.com Forwarding Settings ↗', href: OUTLOOK_FORWARDING_URL },
+          { label: 'Sign up for Azure Free ↗', href: AZURE_FREE_URL },
           { label: 'Microsoft Entra (Work/School) ↗', href: ENTRA_PORTAL_URL }
         ],
         envIdVar: 'MS_GRAPH_OAUTH_CLIENT_ID',
@@ -273,9 +285,9 @@ export const settingsSourceGuidesScript = `
         secretLabel: 'Client Secret Value (Web apps; omit only for Mobile/Desktop public clients):',
         secretPlaceholder: 'Paste secret Value (not Secret ID)',
         altMode: 'oauth_device_code',
-        altModeLabel: 'Switch to Device Code (Simpler)',
+        altModeLabel: hasBuiltInDevice ? 'Switch to Device Code (Built-in — No Setup)' : 'Switch to Device Code (Simpler)',
         steps: [
-          ['Open ', { label: 'Azure App Registrations', href: AZURE_APP_REG_URL }, ' and click ', { tag: 'strong', text: '+ New registration' }, ' (select ', { tag: 'strong', text: 'Accounts in any organizational directory and personal Microsoft accounts' }, ').'],
+          ['Open ', { label: 'Azure App Registrations', href: AZURE_APP_REG_URL }, ' inside a Microsoft Entra ID directory (if ', { tag: 'strong', text: '+ New registration' }, ' says creating apps outside a directory is deprecated, switch via the top-right ', { tag: 'strong', text: 'Directories + subscriptions' }, ' icon, ', { label: 'sign up for Azure Free', href: AZURE_FREE_URL }, ', or skip Azure with ', { label: 'Outlook.com Forwarding', href: OUTLOOK_FORWARDING_URL }, '), then click ', { tag: 'strong', text: '+ New registration' }, ' and select ', { tag: 'strong', text: 'Accounts in any organizational directory and personal Microsoft accounts' }, '.'],
           ['Under ', { tag: 'strong', text: 'Redirect URI' }, ', choose ', { tag: 'strong', text: 'Web' }, ' (or ', { tag: 'strong', text: 'Mobile and desktop applications' }, ' for a public client) and paste the Redirect URI shown below: ', { tag: 'code', text: redirectUri || '' }, '.'],
           ['For ', { tag: 'strong', text: 'Web' }, ' apps, open ', { tag: 'strong', text: 'Certificates & secrets → Client secrets → + New client secret' }, ' and copy the secret ', { tag: 'strong', text: 'Value' }, ' (not the Secret ID). Omit only for Mobile/Desktop public clients.'],
           ['Open ', { tag: 'strong', text: 'API permissions → Add a permission → Microsoft Graph → Delegated permissions' }, ' and add ', { tag: 'code', text: 'Mail.Read' }, ' and ', { tag: 'code', text: 'offline_access' }, '.'],
