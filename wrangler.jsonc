@@ -10,12 +10,7 @@
   "previews": {
     "ai": {
       "binding": "AI"
-    },
-    "kv_namespaces": [
-      {
-        "binding": "SETTINGS_KV"
-      }
-    ]
+    }
   },
 
   "ai": {
