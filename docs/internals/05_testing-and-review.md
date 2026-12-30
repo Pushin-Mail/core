@@ -5,13 +5,13 @@ Rules for **offline** tests, CI runtime compatibility, **clean-context review**,
 ## Offline test bar
 
 - Run every automated test 100% **offline** using `node:test`, **synthetic** inputs (`example.com`, dummy tokens), `createMemoryStore()`, and mocked `fetch` / `env.AI`. Keep real credentials and network calls inside **live** **canary** runs ([01_live-e2e.md](../operations/01_live-e2e.md)).
-- **Zero `devDependencies` in `test/`.** The `node-compat` CI job runs `npm ci --omit=dev && npm test` across Ubuntu Node 24 and Windows Node 22 ([.github/workflows/ci.yml](../../.github/workflows/ci.yml)), so importing dev-only packages in tests breaks CI.
+- **Zero `devDependencies` in `test/`.** CI runs `npm ci --omit=dev && npm test` on Ubuntu Node 24 (in the consolidated Ubuntu `test` job) and Windows Node 22 (`node-compat`) ([.github/workflows/ci.yml](../../.github/workflows/ci.yml)), so importing dev-only packages in tests breaks CI.
 - **Extend before adding.** Add new cases to the matching domain suite under `test/` rather than creating a standalone test file per bug fix. Leave formatting, `_`-prefixed unused variables, `local/no-comments`, and type checks to `npm run lint` and `npm run typecheck`.
 - **Regression proof.** For bug fixes, confirm the new **offline** regression test goes **red** before the fix and **green** after.
 
 ## Three-layer verification
 
-1. **Layer 1 — Deterministic gates:** `npm run check` locally and [.github/workflows/ci.yml](../../.github/workflows/ci.yml) in CI (Node 22 lint/typecheck/tests/Wrangler dry-runs, `node-compat`, `deno`, `docker`).
+1. **Layer 1 — Deterministic gates:** `npm run check` locally and [.github/workflows/ci.yml](../../.github/workflows/ci.yml) in CI (consolidated Ubuntu job running clean-checkout Deno check, Node 24 `--omit=dev` tests, Node 22 lint/typecheck/tests/Wrangler dry-runs, and Docker build/smoke test; plus Windows Node 22 `node-compat`).
 2. **Layer 2 — Clean-context review:** Independent read-only pass against [REVIEW.md](../../REVIEW.md) (creator ≠ reviewer), confirming the **risk tier**, invariants, and doc accuracy.
 3. **Layer 3 — Human review:** Maintainer reviews the **evidence packet** ([CONTRIBUTING.md](../../CONTRIBUTING.md)), **risk tier**, and design trade-offs (Tier 2 requires `@HaHaBlah` approval and an explicit rollback plan).
 
