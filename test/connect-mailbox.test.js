@@ -1,15 +1,26 @@
 import { afterEach, beforeEach, test } from "node:test";
 import assert from "node:assert/strict";
-import { once } from "node:events";
+import { spawn } from "node:child_process";
+import { EventEmitter, once } from "node:events";
 import http from "node:http";
 import net from "node:net";
+import process from "node:process";
+import { PassThrough, Writable } from "node:stream";
 import { handleRequest } from "../src/app.js";
 import { createRbacAuthProvider } from "../src/core/auth-provider.js";
 import { getSourceCredentials, saveSourceCredentials, upsertEmailSource } from "../src/core/email-sources.js";
 import { syncEmailSource } from "../src/core/email-sync.js";
 import { createMemoryStore } from "../src/core/store.js";
 import { computeCodeChallenge, DEFAULT_MS_GRAPH_OAUTH_CLIENT_ID } from "../src/connectors/email/oauth-flow.js";
-import { normalizeServerOrigin, parseConnectArgs, runConnectMailbox } from "../scripts/connect-mailbox.js";
+import {
+  buildOpenBrowserCommands,
+  normalizeAdminToken,
+  normalizeServerOrigin,
+  openBrowser,
+  parseConnectArgs,
+  promptForToken,
+  runConnectMailbox
+} from "../scripts/connect-mailbox.js";
 
 const START = "https://app.example.com/sources/oauth/ms_graph/native/start";
 const COMPLETE = "https://app.example.com/sources/oauth/ms_graph/native/complete";
@@ -329,4 +340,189 @@ test("native Outlook sign-in honors MS_GRAPH_OAUTH_TENANT_ID and pins refresh to
   assert.equal(tokenUrls[1], `https://login.microsoftonline.com/${tenantId}/oauth2/v2.0/token`);
   assert.equal(tokenForms[1].get("client_id"), "org-native-cid");
   assert.equal(tokenForms[1].get("client_secret"), null);
+});
+
+function createPromptIo(terminal) {
+  const input = new PassThrough();
+  if (terminal) {
+    Object.assign(input, { isTTY: true, setRawMode() {} });
+  }
+  let text = "";
+  const output = new Writable({
+    write(chunk, _encoding, done) {
+      text += String(chunk);
+      done();
+    }
+  });
+  return { input, output, getText: () => text };
+}
+
+test("promptForToken explains hidden input and handles TTY, piped input, EOF, and Ctrl+C", async () => {
+  const tty = createPromptIo(true);
+  const ttyPromise = promptForToken("Microsoft", { input: tty.input, output: tty.output });
+  tty.input.write("tok-tty\r");
+  assert.equal(await ttyPromise, "tok-tty");
+  assert.match(tty.getText(), /Admin token \(input hidden\):/);
+  assert.match(tty.getText(), /open Microsoft sign-in in your browser/i);
+  assert.ok(!tty.getText().includes("tok-tty"));
+
+  const piped = createPromptIo(false);
+  const pipedPromise = promptForToken("Microsoft", { input: piped.input, output: piped.output });
+  piped.input.write("tok-pipe\n");
+  piped.input.end();
+  assert.equal(await pipedPromise, "tok-pipe");
+  assert.match(piped.getText(), /ADMIN_TOKEN/);
+  assert.ok(!piped.getText().includes("Admin token (input hidden):"));
+
+  const noNewline = createPromptIo(false);
+  const noNewlinePromise = promptForToken("Microsoft", { input: noNewline.input, output: noNewline.output });
+  noNewline.input.write("tok-eof");
+  noNewline.input.end();
+  assert.equal(await noNewlinePromise, "tok-eof");
+
+  const empty = createPromptIo(false);
+  const emptyPromise = promptForToken("Microsoft", { input: empty.input, output: empty.output });
+  empty.input.end();
+  assert.equal(await emptyPromise, "");
+
+  const cancelled = createPromptIo(true);
+  const cancelledPromise = promptForToken("Microsoft", { input: cancelled.input, output: cancelled.output });
+  cancelled.input.write("\x03");
+  await assert.rejects(cancelledPromise, /Sign-in cancelled/);
+});
+
+test("normalizeAdminToken accepts plain tokens and same-origin Admin URLs only", async () => {
+  assert.equal(normalizeAdminToken("  adm-123  ", "https://app.example.com"), "adm-123");
+  assert.equal(normalizeAdminToken("   ", "https://app.example.com"), "");
+  assert.equal(
+    normalizeAdminToken("https://app.example.com/settings?token=adm%2B123", "https://app.example.com"),
+    "adm+123"
+  );
+  assert.equal(
+    normalizeAdminToken("https://app.example.com/?token=adm", "https://app.example.com"),
+    "adm"
+  );
+  assert.throws(
+    () => normalizeAdminToken("https://evil.example/settings?token=adm", "https://app.example.com"),
+    /different server/
+  );
+  assert.throws(
+    () => normalizeAdminToken("https://app.example.com/inbound/email?token=ing", "https://app.example.com"),
+    /ingest URL/i
+  );
+  assert.throws(
+    () => normalizeAdminToken("https://app.example.com/settings", "https://app.example.com"),
+    /\?token=/
+  );
+  assert.throws(
+    () => normalizeAdminToken("http://[::1", "https://app.example.com"),
+    /valid Admin URL or token/
+  );
+
+  const env = makeEnv();
+  let promptedProvider = "";
+  const result = await runConnectMailbox("connect-outlook", ["--server", "https://app.example.com"], {
+    env: {},
+    log() {},
+    fetch: (url, init) => handleRequest(new Request(url, init), env),
+    promptForToken: async (name) => {
+      promptedProvider = name;
+      return "https://app.example.com/settings?token=adm";
+    },
+    openBrowser: (url) => {
+      const params = new URL(url).searchParams;
+      visitLoopback(params.get("redirect_uri"), { state: params.get("state"), code: "good" }).catch(() => {});
+    }
+  });
+  assert.equal(promptedProvider, "Microsoft");
+  assert.equal(result.source.email, "bob@example.com");
+});
+
+test("buildOpenBrowserCommands encodes Windows PowerShell safely and rejects non-HTTPS URLs", () => {
+  const url = "https://login.microsoftonline.com/common/oauth2/v2.0/authorize?a=1&b=2%203+4&c=it's#x'y";
+  const normalizedUrl = "https://login.microsoftonline.com/common/oauth2/v2.0/authorize?a=1&b=2%203+4&c=it%27s#x'y";
+  const win = buildOpenBrowserCommands(url, "win32");
+  assert.equal(win.length, 2);
+  assert.equal(win[0].command, "powershell.exe");
+  const encodedIdx = win[0].args.indexOf("-EncodedCommand");
+  const decoded = Buffer.from(win[0].args[encodedIdx + 1], "base64").toString("utf16le");
+  assert.equal(decoded, `Start-Process -FilePath '${normalizedUrl.replaceAll("'", "''")}'`);
+  assert.equal(win[0].options.detached, false);
+  assert.equal(win[0].options.windowsHide, true);
+  assert.equal(win[1].command, "rundll32.exe");
+  assert.deepEqual(win[1].args, ["url.dll,FileProtocolHandler", normalizedUrl]);
+  assert.equal(win[1].options.detached, true);
+  assert.equal(win[1].options.windowsHide, true);
+
+  assert.equal(buildOpenBrowserCommands(url, "darwin")[0].command, "open");
+  assert.equal(buildOpenBrowserCommands(url, "linux")[0].command, "xdg-open");
+
+  for (const bad of ["http://example.com/", "javascript:alert(1)", "not-a-url"]) {
+    assert.throws(() => buildOpenBrowserCommands(bad, "win32"), /Refusing to open/);
+  }
+});
+
+test("openBrowser falls back once on spawn error or non-zero exit and stops on success", () => {
+  const url = "https://login.microsoftonline.com/common/oauth2/v2.0/authorize?a=1&b=2";
+
+  const runCase = (behavior) => {
+    const calls = [];
+    let unrefCount = 0;
+    openBrowser(url, (command, args) => {
+      const child = Object.assign(new EventEmitter(), { unref() { unrefCount += 1; } });
+      calls.push({ command, args, child });
+      return child;
+    }, "win32");
+    behavior(calls);
+    return { calls, unrefCount };
+  };
+
+  const errThenExit = runCase((calls) => {
+    calls[0].child.emit("error", new Error("ENOENT"));
+    calls[0].child.emit("exit", 1);
+  });
+  assert.equal(errThenExit.calls.length, 2);
+  assert.equal(errThenExit.calls[1].command, "rundll32.exe");
+  assert.equal(errThenExit.unrefCount, 2);
+
+  const nonZero = runCase((calls) => {
+    calls[0].child.emit("exit", 1);
+  });
+  assert.equal(nonZero.calls.length, 2);
+  assert.equal(nonZero.calls[1].command, "rundll32.exe");
+  assert.equal(nonZero.unrefCount, 2);
+
+  const signaled = runCase((calls) => {
+    calls[0].child.emit("exit", null, "SIGTERM");
+  });
+  assert.equal(signaled.calls.length, 2);
+  assert.equal(signaled.calls[1].command, "rundll32.exe");
+  assert.equal(signaled.unrefCount, 2);
+
+  const ok = runCase((calls) => {
+    calls[0].child.emit("exit", 0);
+  });
+  assert.equal(ok.calls.length, 1);
+  assert.equal(ok.unrefCount, 1);
+
+  const calls = [];
+  let unrefCount = 0;
+  openBrowser(url, (command) => {
+    calls.push(command);
+    if (calls.length === 1) throw new Error("spawn failed");
+    return Object.assign(new EventEmitter(), { unref() { unrefCount += 1; } });
+  }, "win32");
+  assert.deepEqual(calls, ["powershell.exe", "rundll32.exe"]);
+  assert.equal(unrefCount, 1);
+});
+
+test("Windows PowerShell launch options execute -EncodedCommand and propagate exit code", { skip: process.platform !== "win32" }, async () => {
+  const [attempt] = buildOpenBrowserCommands("https://login.microsoftonline.com/", "win32");
+  const args = attempt.args.slice(0, -1).concat(Buffer.from("exit 7", "utf16le").toString("base64"));
+  const exitCode = await new Promise((resolve, reject) => {
+    const child = spawn(attempt.command, args, attempt.options);
+    child.on("error", reject);
+    child.on("exit", resolve);
+  });
+  assert.equal(exitCode, 7);
 });
