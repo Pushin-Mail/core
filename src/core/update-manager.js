@@ -18,6 +18,7 @@ import {
   saveUpdateState
 } from "./update-store.js";
 import { resolveUpdateAdapter } from "./update-adapters.js";
+import { provisionWorkerCrons } from "./update-provision.js";
 import { dispatchNotifications, getSettings } from "./settings.js";
 import { getErrorMessage } from "./errors.js";
 
@@ -178,6 +179,11 @@ export async function checkForUpdates(env, options = {}) {
     }
   }
 
+  const provisioning = await provisionWorkerCrons(env, {
+    force,
+    ephemeralCredentials: options.ephemeralCredentials,
+    fetchFn: options.fetchFn
+  });
   const latest = checkRecord.latest || null;
   const updateAvailable = Boolean(
     checkRecord.signatureValid && latest?.commitSha && (!current.tracked || !matchesCommitSha(current.commitSha, latest.commitSha))
@@ -203,6 +209,7 @@ export async function checkForUpdates(env, options = {}) {
       lastFailedAt: state.lastFailedAt
     },
     adapter: buildAdapterSummary(nativeAdapter, effectiveAdapter, adapterMode, creds, repo),
+    provisioning,
     credentials: getMaskedCredentialSummary(env, stored)
   };
 }
@@ -244,6 +251,12 @@ export async function applyUpdate(env, options = {}) {
       ? await fetchAndVerifyArtifact(manifest, effectiveAdapter.artifactTarget, { repo: fetched.repo, fetchFn: options.fetchFn })
       : null;
     const result = await effectiveAdapter.apply({ manifest, artifact, creds, env, fetchFn: options.fetchFn, repo: fetched.repo });
+    const provisioning = await provisionWorkerCrons(env, {
+      installing: true,
+      force: true,
+      ephemeralCredentials: options.ephemeralCredentials,
+      fetchFn: options.fetchFn
+    });
     await safeSaveState(env, {
       lastAppliedSha: manifest.commitSha,
       lastAppliedAt: new Date(nowMs).toISOString(),
@@ -259,7 +272,7 @@ export async function applyUpdate(env, options = {}) {
         accountType: "AUTOMATED"
       });
     }
-    return { ...result, applied: true, alreadyUpToDate: false, current, latest: manifest };
+    return { ...result, provisioning, applied: true, alreadyUpToDate: false, current, latest: manifest };
   } catch (err) {
     const message = getErrorMessage(err);
     if (source === "auto") {

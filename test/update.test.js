@@ -36,6 +36,8 @@ import {
   runScheduledUpdateCheck,
   updateAutoUpdateConfig
 } from "../src/core/update-manager.js";
+import { PROVISION_RETRY_MS, REQUIRED_WORKER_CRONS, provisionWorkerCrons } from "../src/core/update-provision.js";
+import worker from "../src/worker.js";
 import { createNodeUpdateAdapter } from "../src/runtimes/node-updater.js";
 import { createMemoryStore } from "../src/core/store.js";
 import { createEncryptedSecretVault, sanitizeSettingsForExport } from "../src/core/secret-vault.js";
@@ -977,4 +979,136 @@ test("Cloudflare update adapter auto-provisions missing SECRET_VAULT_KEY safely 
   });
   assert.equal(resPutError.applied, true);
   assert.equal(resPutError.vaultKeyProvisioned, false);
+});
+
+const PROVISION_CREDS = {
+  cloudflareApiToken: "cf-tok",
+  cloudflareAccountId: "0123456789abcdef0123456789abcdef",
+  cloudflareWorkerName: "mail-worker"
+};
+
+function createScheduleApi(initialCrons, options = {}) {
+  const api = { crons: [...initialCrons], reads: 0, writes: 0, failWith: options.failWith || "" };
+  api.fetchFn = async (url, init) => {
+    if (!String(url).endsWith("/schedules")) return new Response("{}", { status: 404 });
+    if (api.failWith) {
+      api.reads++;
+      return new Response(JSON.stringify({ success: false, errors: [{ message: api.failWith }] }), { status: 403 });
+    }
+    if (init?.method === "PUT") {
+      api.writes++;
+      api.crons = JSON.parse(init.body).map((item) => item.cron);
+    } else {
+      api.reads++;
+    }
+    return new Response(JSON.stringify({ success: true, result: { schedules: api.crons.map((cron) => ({ cron })) } }));
+  };
+  return api;
+}
+
+function provisionEnv(extra = {}) {
+  return {
+    SETTINGS_STORE: createMemoryStore(),
+    ADMIN_TOKEN: "secret-adm",
+    UPDATE_RUNTIME: "cloudflare",
+    BUILD_COMMIT_SHA: SHA_B,
+    ...extra
+  };
+}
+
+const getStatus = async (env) => {
+  const res = await handleRequest(new Request("https://ex.com/system/update/status", { headers: { "X-Admin-Token": "secret-adm" } }), env);
+  assert.equal(res.status, 200);
+  return res.json();
+};
+
+test("REQUIRED_WORKER_CRONS matches every wrangler config so in-app updates and wrangler deploys schedule the same work", () => {
+  for (const file of ["wrangler.jsonc", "wrangler.do.jsonc"]) {
+    const config = JSON.parse(readFileSync(new URL(`../${file}`, import.meta.url), "utf8"));
+    assert.deepEqual([...REQUIRED_WORKER_CRONS], config.triggers.crons, file);
+  }
+});
+
+test("a version installed by an older updater adds its missing cron on first status load and keeps existing ones", async () => {
+  const env = provisionEnv();
+  await saveUpdateCredentials(env, PROVISION_CREDS);
+  const api = createScheduleApi(["0 4 * * *"]);
+  globalThis.fetch = api.fetchFn;
+
+  assert.equal((await getStatus(env)).provisioning.status, "ready");
+  assert.deepEqual(api.crons, ["0 4 * * *", "*/2 * * * *"]);
+  assert.equal(api.writes, 1);
+
+  const { reads } = api;
+  assert.equal((await getStatus(env)).provisioning.status, "ready");
+  assert.equal(api.reads, reads);
+});
+
+test("worker.scheduled provisions missing crons without /settings being opened", async () => {
+  const env = provisionEnv();
+  await saveUpdateCredentials(env, PROVISION_CREDS);
+  const api = createScheduleApi(["0 4 * * *"]);
+  globalThis.fetch = api.fetchFn;
+  await worker.scheduled({ scheduledTime: Date.now(), cron: "0 4 * * *" }, env, {});
+  assert.deepEqual(api.crons, ["0 4 * * *", "*/2 * * * *"]);
+});
+
+test("cron provisioning reports missing credentials and failures, backs off in background, and recovers", async () => {
+  const env = provisionEnv();
+  const api = createScheduleApi([], { failWith: "Authentication error" });
+  globalThis.fetch = api.fetchFn;
+
+  const pending = (await getStatus(env)).provisioning;
+  assert.equal(pending.status, "needs_credentials");
+  assert.ok(pending.missingCredentials.includes("cloudflareApiToken"));
+  assert.equal(api.reads, 0);
+
+  await saveUpdateCredentials(env, PROVISION_CREDS);
+  const failed = await provisionWorkerCrons(env, { background: true, now: 1000 });
+  assert.equal(failed.status, "failed");
+  assert.match(failed.error, /Authentication error/);
+  assert.equal(api.reads, 1);
+  await provisionWorkerCrons(env, { background: true, now: 2000 });
+  assert.equal(api.reads, 1);
+  await provisionWorkerCrons(env, { background: true, now: 1000 + PROVISION_RETRY_MS });
+  assert.equal(api.reads, 2);
+
+  api.failWith = "";
+  assert.equal((await getStatus(env)).provisioning.status, "ready");
+  assert.deepEqual(api.crons, ["*/2 * * * *"]);
+});
+
+test("cron provisioning leaves source deploys and other runtimes alone", async () => {
+  const api = createScheduleApi([]);
+  globalThis.fetch = api.fetchFn;
+  for (const overrides of [{ BUILD_COMMIT_SHA: "" }, { UPDATE_RUNTIME: "node" }]) {
+    const env = provisionEnv(overrides);
+    await saveUpdateCredentials(env, PROVISION_CREDS);
+    assert.equal((await provisionWorkerCrons(env)).status, "not_applicable");
+  }
+  assert.equal(api.reads + api.writes, 0);
+});
+
+test("applyUpdate provisions crons with use-once credentials so the new version needs none", async () => {
+  const k1 = await generateUpdateKeypair({ keyId: "main-202601" });
+  const { manifest, bundles } = await makeSignedManifest(k1);
+  const env = provisionEnv({ BUILD_COMMIT_SHA: "", UPDATE_PUBLIC_KEYS: JSON.stringify({ [k1.keyId]: k1.publicKey }) });
+  const api = createScheduleApi(["0 4 * * *"]);
+  const fetchFn = async (url, init) => {
+    const s = String(url);
+    if (s.endsWith("/schedules")) return api.fetchFn(url, init);
+    if (s.endsWith("/manifest.json")) return new Response(JSON.stringify(manifest));
+    if (s.endsWith("/worker.mjs")) return new Response(bundles.worker);
+    return new Response(JSON.stringify({ success: true, result: { id: "dep-1", bindings: [] } }));
+  };
+  const applied = await applyUpdate(env, { fetchFn, ephemeralCredentials: PROVISION_CREDS });
+  assert.equal(applied.applied, true);
+  assert.equal(applied.provisioning.status, "ready");
+  assert.deepEqual(api.crons, ["0 4 * * *", "*/2 * * * *"]);
+  assert.equal((await provisionWorkerCrons({ ...env, BUILD_COMMIT_SHA: SHA_B })).status, "ready");
+
+  api.failWith = "Too many cron triggers";
+  const stillApplied = await applyUpdate(env, { fetchFn, ephemeralCredentials: PROVISION_CREDS });
+  assert.equal(stillApplied.applied, true);
+  assert.equal(stillApplied.provisioning.status, "failed");
 });

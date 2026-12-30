@@ -291,6 +291,9 @@ export function createCloudflareUpdateAdapter() {
         .filter((expr) => expr && expr !== previousCron);
       if (enabled && cron && !schedules.includes(cron)) schedules.push(cron);
       const payload = schedules.map((expr) => ({ cron: expr }));
+      if (schedules.length === existing.length && existing.every((item, i) => item?.cron === schedules[i])) {
+        return { synced: true, cron: enabled ? cron : null, schedules: payload };
+      }
       const putRes = await fetchFn(url, {
         method: "PUT",
         headers: { ...authHeaders, "Content-Type": "application/json" },

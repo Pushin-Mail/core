@@ -132,6 +132,11 @@ export const settingsUpdateScript = `
     if (adapter.telemetry?.lastBootError) {
       alerts.push('Last boot fell back to baked-in code: ' + adapter.telemetry.lastBootError);
     }
+    if (data.provisioning?.status === 'needs_credentials') {
+      alerts.push('This version needs a Cloudflare Cron Trigger to check mail automatically. Save your Cloudflare update credentials below and it will be added for you.');
+    } else if (data.provisioning?.status === 'failed') {
+      alerts.push('Could not add the Cloudflare Cron Trigger that checks mail automatically: ' + (data.provisioning.error || 'unknown error') + '. Click Check Now to retry.');
+    }
     if (alerts.length > 0) {
       alertBox.textContent = alerts.join(' ');
       alertBox.classList.remove('hidden');

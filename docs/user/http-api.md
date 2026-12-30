@@ -93,7 +93,7 @@ All `/system/update/*` endpoints return `Cache-Control: no-store`, require `ADMI
 
 | Method | Path | Behavior |
 |--------|------|----------|
-| `GET` | `/system/update/status` | Returns current build info, cached (15 min) or fresh (`?refresh=1`) Ed25519-verified latest release metadata, runtime adapter telemetry, auto-update config, and masked credential status |
+| `GET` | `/system/update/status` | Returns current build info, cached (15 min) or fresh (`?refresh=1`) Ed25519-verified latest release metadata, runtime adapter telemetry, auto-update config, and masked credential status. Also adds any Cloudflare Cron Trigger the running version is missing and reports the outcome in `provisioning` |
 | `POST` | `/system/update/check` | Forces a fresh manifest fetch and Ed25519 signature verification |
 | `POST` | `/system/update/config` | Saves `autoUpdate`, `cadence` (`6h` / `daily` / `weekly`), `notifyOnSuccess`, and optional `credentials` (or `clearCredentials: true` / `useOnce: true`); dynamically syncs Cloudflare Cron Triggers when supported |
 | `POST` | `/system/update/credentials` | Saves updater credentials in a dedicated non-exported store key (vault-encrypted when `SECRET_VAULT_KEY` is set) or clears them (`{ "clear": true }`) |
