@@ -17,7 +17,7 @@ Options:
   --reconnect <id>     Reconnect an existing mailbox instead of adding one
   -h, --help           Show this help message
 
-Your admin token is read from ADMIN_TOKEN, or asked for privately.`;
+Your admin token is read from ADMIN_TOKEN, or asked for privately before opening your browser.`;
 
 const SIGN_IN_TIMEOUT_MS = 10 * 60 * 1000;
 const PROVIDERS = {
@@ -63,26 +63,101 @@ export function normalizeServerOrigin(value) {
   return url.origin;
 }
 
-async function promptForToken() {
+export function normalizeAdminToken(value, expectedOrigin = "") {
+  const trimmed = String(value || "").trim();
+  if (!trimmed) return "";
+  if (!/^https?:\/\//i.test(trimmed)) return trimmed;
+  let parsed;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    throw new Error("That does not look like a valid Admin URL or token. Paste your admin token instead.");
+  }
+  if (expectedOrigin && parsed.origin !== expectedOrigin) {
+    throw new Error("That Admin URL is for a different server. Paste the admin token for this server.");
+  }
+  if (/^\/inbound(\/|$)/i.test(parsed.pathname)) {
+    throw new Error("That looks like a webhook ingest URL, not an Admin URL. Paste your admin token instead.");
+  }
+  const token = String(parsed.searchParams.get("token") || "").trim();
+  if (!token) {
+    throw new Error("That URL does not include a ?token= value. Paste your admin token instead.");
+  }
+  return token;
+}
+
+export async function promptForToken(providerName = "your provider", io = {}) {
+  const input = io.input || process.stdin;
+  const output = io.output || process.stdout;
+  const isTty = Boolean(input.isTTY);
   const muted = new Writable({ write(_chunk, _encoding, done) { done(); } });
-  const prompt = createInterface({ input: process.stdin, output: muted, terminal: true });
-  process.stdout.write("Admin token: ");
-  return new Promise((resolve) => {
-    prompt.question("", (answer) => {
+  const prompt = createInterface({ input, output: muted, terminal: isTty });
+  output.write(`Paste your Pushin Mail admin token (or Admin URL) and press Enter to open ${providerName} sign-in in your browser.\n`);
+  output.write(isTty ? "Admin token (input hidden): " : "Admin token (or set ADMIN_TOKEN to keep input hidden): ");
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    const finish = (fn, value) => {
+      if (settled) return;
+      settled = true;
       prompt.close();
-      process.stdout.write("\n");
-      resolve(answer.trim());
-    });
+      output.write("\n");
+      fn(value);
+    };
+    prompt.once("line", (answer) => finish(resolve, String(answer || "").trim()));
+    prompt.once("SIGINT", () => finish(reject, new Error("Sign-in cancelled.")));
+    prompt.once("close", () => finish(resolve, ""));
   });
 }
 
-function openBrowser(url) {
-  const [command, args] = process.platform === "win32"
-    ? ["rundll32", ["url.dll,FileProtocolHandler", url]]
-    : [process.platform === "darwin" ? "open" : "xdg-open", [url]];
-  const child = spawn(command, args, { stdio: "ignore", detached: true });
-  child.on("error", () => void 0);
-  child.unref();
+export function buildOpenBrowserCommands(url, platform = process.platform) {
+  let parsed;
+  try {
+    parsed = new URL(String(url || ""));
+  } catch {
+    throw new Error("Refusing to open an invalid sign-in address.");
+  }
+  if (parsed.protocol !== "https:") {
+    throw new Error("Refusing to open a non-HTTPS sign-in address.");
+  }
+  const target = parsed.toString();
+  if (platform === "win32") {
+    const script = `Start-Process -FilePath '${target.replaceAll("'", "''")}'`;
+    const encoded = Buffer.from(script, "utf16le").toString("base64");
+    return [
+      { command: "powershell.exe", args: ["-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-EncodedCommand", encoded], options: { stdio: "ignore", detached: false, windowsHide: true } },
+      { command: "rundll32.exe", args: ["url.dll,FileProtocolHandler", target], options: { stdio: "ignore", detached: true, windowsHide: true } }
+    ];
+  }
+  return [{ command: platform === "darwin" ? "open" : "xdg-open", args: [target], options: { stdio: "ignore", detached: true } }];
+}
+
+export function openBrowser(url, spawnImpl = spawn, platform = process.platform) {
+  const attempts = buildOpenBrowserCommands(url, platform);
+  const launch = (index) => {
+    const attempt = attempts[index];
+    if (!attempt) return;
+    let advanced = false;
+    const next = () => {
+      if (advanced) return;
+      advanced = true;
+      launch(index + 1);
+    };
+    let child;
+    try {
+      child = spawnImpl(attempt.command, attempt.args, attempt.options);
+    } catch {
+      next();
+      return;
+    }
+    child?.on?.("error", next);
+    if (index + 1 < attempts.length) {
+      child?.on?.("exit", (code) => {
+        if (code !== 0) next();
+      });
+    }
+    if (typeof child?.unref === "function") child.unref();
+  };
+  launch(0);
 }
 
 function listenForRedirect(provider, timeoutMs) {
@@ -154,7 +229,8 @@ export async function runConnectMailbox(command, argv, deps = {}) {
   }
   const origin = normalizeServerOrigin(options.server);
   const env = deps.env || process.env;
-  const token = String(env.ADMIN_TOKEN || "").trim() || await (deps.promptForToken || promptForToken)();
+  const rawToken = String(env.ADMIN_TOKEN || "").trim() || await (deps.promptForToken || promptForToken)(provider.name);
+  const token = normalizeAdminToken(rawToken, origin);
   if (!token) throw new Error("An admin token is required.");
   const fetchImpl = deps.fetch || globalThis.fetch;
   const listener = await listenForRedirect(provider, Number(deps.timeoutMs) || SIGN_IN_TIMEOUT_MS);

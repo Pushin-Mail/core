@@ -1105,6 +1105,7 @@ test("settings sources UI guides enforce honest OAuth readiness, regional links,
 
   assert.equal(el("sourceOAuthActionBtn").textContent, "Sign in with Microsoft");
   assert.equal(el("sourceCompanionBox").classList.contains("hidden"), false);
+  assert.match(el("sourceCompanionHint").textContent, /admin token.*hidden[\s\S]*opens Microsoft sign-in/i);
   assert.match(el("sourceCompanionCmd").textContent, /connect-outlook --server https:\/\/mail\.example\.com$/);
 
   harness.setState({ oauthApps: { ms_graph: { configured: true, source: "vault", hasSecret: false, clientIdPreview: "123456…" } } });
@@ -1137,6 +1138,7 @@ test("settings sources UI guides enforce honest OAuth readiness, regional links,
   harness.setState({ providerId: "fastmail", authMode: "jmap_token" });
   harness.renderSignInCard();
   assert.equal(el("sourceCompanionBox").classList.contains("hidden"), false);
+  assert.match(el("sourceCompanionHint").textContent, /admin token.*hidden[\s\S]*opens Fastmail/i);
   assert.match(el("sourceCompanionHint").textContent, /full access/);
   assert.match(el("sourceCompanionCmd").textContent, /connect-fastmail/);
   assert.equal(el("sourceAccessBadge").textContent, "Read-only");

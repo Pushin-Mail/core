@@ -66,8 +66,8 @@ export const settingsSourcesScript = `
   };
 
   const COMPANION_HINTS = {
-    outlook: 'If your workplace blocks sign-in codes, run this on your computer. It opens Microsoft sign-in in your browser and asks for your admin token. Using your own org Entra app? Save its Client ID and Directory (tenant) ID under "Your own OAuth app" and add http://localhost under Authentication → Mobile and desktop applications.',
-    fastmail: 'To sign in with Fastmail instead of a token, run this on your computer. It opens Fastmail in your browser and asks for your admin token. Fastmail has no read-only sign-in, so this grants full access to your mailbox, although Pushin Mail only reads it. For read-only access, use a token.'
+    outlook: 'If your workplace blocks sign-in codes, run this on your computer. First paste your admin token (input stays hidden) and press Enter; then it opens Microsoft sign-in in your browser. Using your own org Entra app? Save its Client ID and Directory (tenant) ID under "Your own OAuth app" and add http://localhost under Authentication → Mobile and desktop applications.',
+    fastmail: 'To sign in with Fastmail instead of a token, run this on your computer. First paste your admin token (input stays hidden) and press Enter; then it opens Fastmail in your browser. Fastmail has no read-only sign-in, so this grants full access to your mailbox, although Pushin Mail only reads it. For read-only access, use a token.'
   };
 
   const buildCompanionCommand = (providerId, reconnectId) => (
