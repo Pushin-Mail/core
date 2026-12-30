@@ -285,12 +285,18 @@ export function createCloudflareUpdateAdapter() {
       if (!getRes.ok || getJson?.success === false) {
         throw Object.assign(new Error(cfErrorMessage(getRes.status, getJson, "Failed to read Cloudflare Cron Triggers")), { statusCode: 502 });
       }
-      const existing = Array.isArray(getJson?.result?.schedules) ? getJson.result.schedules : [];
+      if (!Array.isArray(getJson?.result?.schedules)) {
+        throw Object.assign(new Error("Could not read existing Cloudflare Cron Triggers, so none were changed."), { statusCode: 502 });
+      }
+      const existing = getJson.result.schedules;
       const schedules = existing
         .map((item) => (typeof item?.cron === "string" ? item.cron.trim() : ""))
         .filter((expr) => expr && expr !== previousCron);
       if (enabled && cron && !schedules.includes(cron)) schedules.push(cron);
       const payload = schedules.map((expr) => ({ cron: expr }));
+      if (schedules.length === existing.length && existing.every((item, i) => item?.cron === schedules[i])) {
+        return { synced: true, cron: enabled ? cron : null, schedules: payload };
+      }
       const putRes = await fetchFn(url, {
         method: "PUT",
         headers: { ...authHeaders, "Content-Type": "application/json" },

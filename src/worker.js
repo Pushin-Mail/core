@@ -9,6 +9,7 @@ import { notifyFailure, resolveDedupeStore } from "./routes/inbound.js";
 import { ConversationBufferDO } from "./runtimes/cloudflare-do-buffer.js";
 import { createCloudflareImapTransport } from "./runtimes/cloudflare-imap-transport.js";
 import { runScheduledEmailSync } from "./core/email-sync.js";
+import { EMAIL_SYNC_CRON, provisionWorkerCrons } from "./core/update-provision.js";
 import { runScheduledUpdateCheck } from "./core/update-manager.js";
 
 export { parseEmail, getOrInitToken, runTriage, invokeModel, getSettings, saveSettings, dispatchNotifications, getNotificationTargets, ConversationBufferDO };
@@ -68,7 +69,8 @@ export default {
     } catch (err) {
       console.error("Scheduled email sync failed:", err);
     }
-    if (controller?.cron === "*/2 * * * *") return;
+    await provisionWorkerCrons(workerEnv, { background: true, firedCron: controller?.cron });
+    if (controller?.cron === EMAIL_SYNC_CRON) return;
     try {
       await runScheduledUpdateCheck(workerEnv, { respectCadence: true });
     } catch (err) {

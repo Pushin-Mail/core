@@ -132,6 +132,13 @@ export const settingsUpdateScript = `
     if (adapter.telemetry?.lastBootError) {
       alerts.push('Last boot fell back to baked-in code: ' + adapter.telemetry.lastBootError);
     }
+    if (data.provisioning?.status === 'needs_credentials') {
+      alerts.push('This version needs a Cloudflare Cron Trigger to check mail automatically. Save your Cloudflare update credentials below and it will be added for you.');
+    } else if (data.provisioning?.status === 'failed') {
+      alerts.push('Could not add the Cloudflare Cron Trigger that checks mail automatically: ' + (data.provisioning.error || 'unknown error') + '. Click Check Now to retry.');
+    } else if (data.provisioning?.status === 'unverified') {
+      alerts.push('Could not verify the Cloudflare Cron Trigger that checks mail automatically: ' + (data.provisioning.error || 'unknown error') + '. It was present earlier, so mail checks should still be running.');
+    }
     if (alerts.length > 0) {
       alertBox.textContent = alerts.join(' ');
       alertBox.classList.remove('hidden');
@@ -152,6 +159,10 @@ export const settingsUpdateScript = `
       summaryBadge.className = 'badge warn';
       pill.textContent = 'Update: ' + (latest?.shortSha || 'latest');
       pill.classList.remove('hidden');
+    } else if (data.provisioning?.status === 'needs_credentials' || data.provisioning?.status === 'failed') {
+      summaryBadge.textContent = 'Action needed';
+      summaryBadge.className = 'badge warn';
+      pill.classList.add('hidden');
     } else if (data.checkedAt) {
       summaryBadge.textContent = 'Up to date';
       summaryBadge.className = 'badge ok';
@@ -357,7 +368,7 @@ export const settingsUpdateScript = `
         const res = await apiCall('/system/update/rollback', { method: 'POST', body: JSON.stringify(body) });
         if (useOnce) clearPasswordInputs();
         if (res.ok && res.data.rolledBack) {
-          showResult('updateActionResult', 'Rollback completed (' + (res.data.targetSha || res.data.versionId || res.data.mode) + ').', true);
+          showResult('updateActionResult', 'Rollback completed (' + (res.data.targetSha || res.data.versionId || res.data.mode) + ').' + (res.data.autoUpdatePaused ? ' Auto-Update is now off so this version stays in place.' : ''), true);
           await loadUpdateStatus(false);
         } else {
           showResult('updateActionResult', 'Rollback failed: ' + (res.data?.error || res.status), false);

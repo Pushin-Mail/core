@@ -29,6 +29,7 @@ Walk this list before calling any change done:
 - **Runtimes.** Identical behavior across `src/worker.js`, `src/server.js`, `src/runtimes/vercel.js`, and `src/runtimes/deno.js`.
 - **Sidecar `.d.ts` contracts.** Keep sibling `.d.ts` parameter/return types and exports synced with `.js` (`test/types-contract.test.js` checks export names only).
 - **Auth & tenant boundaries.** Gate protected routes through `authorizeRequest()`, enforce `auth.tenant` under `AUTH_PROVIDER`, and keep `orgLockedPolicies` non-weakening.
+- **Software Updates.** Every new feature auto-applies through the in-app updater, which ships code only. When a feature needs a cron, secret, binding, or data migration, self-provision it per [Software Updates must deliver whole features](docs/internals/01_architecture.md#software-updates-must-deliver-whole-features).
 - **Tests.** Extend or add an **offline** test in the matching `test/*.test.js` suite (for bugs, confirm it fails **red** before the fix and passes **green** after).
 - **Docs.** Check whether the change makes existing guidance inaccurate; follow [Documentation](#documentation).
 

@@ -581,6 +581,11 @@ export interface UpdateStatus {
     cliFallback: string;
     telemetry: Record<string, any> | null;
   };
+  provisioning: {
+    status: "ready" | "needs_credentials" | "failed" | "unverified" | "not_applicable";
+    missingCredentials: string[];
+    error: string | null;
+  };
   credentials: {
     fields: Record<string, { configured: boolean; source: "env" | "store" | "none"; value?: string }>;
     vaultEncrypted: boolean;

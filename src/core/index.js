@@ -22,5 +22,6 @@ export * from "./update-verify.js";
 export * from "./update-store.js";
 export * from "./update-adapters.js";
 export * from "./update-manager.js";
+export * from "./update-provision.js";
 export * from "./email-sources.js";
 export * from "./email-sync.js";

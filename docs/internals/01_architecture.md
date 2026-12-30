@@ -19,6 +19,14 @@ The repository intentionally avoids a build step so identical source files run d
 - Email and one-shot event webhooks use `batchMode: "immediate"` and bypass `ConversationBuffer` completely, keeping KV-only email deployments unchanged ([src/core/conversation-buffer.js](../../src/core/conversation-buffer.js)).
 - Chat burst coalescing uses `createPersistentConversationBuffer` backed by SQLite/memory on Node.js/Docker/mobile, or optional Cloudflare Durable Objects with `alarm()` via [wrangler.do.jsonc](../../wrangler.do.jsonc) and [src/runtimes/cloudflare-do-buffer.js](../../src/runtimes/cloudflare-do-buffer.js).
 
+## Software Updates must deliver whole features
+
+Every new feature applies automatically through **Software Updates**: after clicking **Update to Latest**, a self-hoster gets it working with zero manual platform steps.
+
+The trap is that an in-app update replaces only the code bundle, and the *previously installed* version performs the install. `wrangler.jsonc` triggers and bindings never reach that deployment, and new install logic in `apply()` first runs one update too late. So a feature that needs platform state (cron trigger, secret, binding, stored-data migration) has the **new version self-provision it at runtime**: idempotently, from both the `/system/update/status` load and `worker.scheduled()`, preserving state the user added, and surfacing a `/settings` notice when credentials are missing.
+
+[src/core/update-provision.js](../../src/core/update-provision.js) is the reference implementation. Provisioned state outlives a rollback, so it must be safe for the older version to run against; rollback turns Auto-Update off because older versions treat every cron tick as an update check. A new Worker cron goes in `REQUIRED_WORKER_CRONS` alongside both wrangler configs.
+
 ## Pipeline invariants
 
 - **Pre-rule precedence.** `evaluatePreRules()` ([src/core/rules.js](../../src/core/rules.js)) enforces strict order: `neverUrgentSenders` > `ignoreConversations` > `ignoreKeywords` > `alwaysUrgentSenders` > `alwaysUrgentConversations` > `urgentKeywords`. For an `EnvelopeBatch`, `neverUrgentSenders` matches only when *all* new messages match, while `alwaysUrgentSenders` matches when *any* new message matches; already-triaged `contextMessages` are excluded from rule evaluation so older urgent lines cannot re-trigger alerts.
