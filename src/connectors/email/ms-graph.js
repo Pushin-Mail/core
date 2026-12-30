@@ -61,16 +61,19 @@ export function createMsGraphConnector(options = {}) {
     "Content-Type": "application/json"
   });
 
-  const walkDelta = async (initialUrl, collectMessages) => {
+  const walkDelta = async (initialUrl, since) => {
     let nextUrl = initialUrl;
     const envelopes = [];
     let deltaLink = "";
+    let changed = false;
     while (nextUrl) {
       const res = await fetchImpl(nextUrl, { headers: await authHeaders() });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) throw buildGraphError("MS Graph delta failed", res.status, data);
-      if (collectMessages) {
+      if (since) {
         for (const msg of data.value || []) {
+          changed = true;
+          if (msg?.["@removed"] || !(Date.parse(msg?.receivedDateTime) >= Date.parse(since))) continue;
           const env = normalizeGraphMessage(msg, { accountId, maxBodyLength });
           if (env) envelopes.push(env);
         }
@@ -82,7 +85,7 @@ export function createMsGraphConnector(options = {}) {
         nextUrl = data["@odata.nextLink"] ? String(data["@odata.nextLink"]) : "";
       }
     }
-    return { envelopes, deltaLink: deltaLink || null };
+    return { envelopes, changed, deltaLink: deltaLink || null };
   };
 
   return {
@@ -90,20 +93,30 @@ export function createMsGraphConnector(options = {}) {
     kind: "email",
     readOnly: true,
     async bootstrapCursor() {
-      const url = `${baseUrl}/me/mailFolders/${encodeURIComponent(folderName)}/messages/delta?$select=id`;
-      const { deltaLink } = await walkDelta(url, false);
-      if (cursorStore && deltaLink) await cursorStore.setCursor(scope, { deltaLink });
+      const since = `${new Date().toISOString().slice(0, 19)}Z`;
+      const newMailOnly = `changeType=created&$filter=receivedDateTime%20ge%20${encodeURIComponent(since)}`;
+      const url = `${baseUrl}/me/mailFolders/${encodeURIComponent(folderName)}/messages/delta?$select=${SELECT_FIELDS}&${newMailOnly}`;
+      const { deltaLink } = await walkDelta(url, "");
+      if (cursorStore && deltaLink) await cursorStore.setCursor(scope, { deltaLink, fields: SELECT_FIELDS, since });
       return { deltaLink };
     },
     async syncDelta() {
       const saved = cursorStore ? await cursorStore.getCursor(scope) : null;
-      const startUrl = saved?.deltaLink || `${baseUrl}/me/mailFolders/${encodeURIComponent(folderName)}/messages/delta?$select=${SELECT_FIELDS}`;
-      const { envelopes, deltaLink } = await walkDelta(startUrl, true);
-      const shouldSave = Boolean(
-        cursorStore && deltaLink && (!saved?.deltaLink || envelopes.length > 0)
-      );
-      if (shouldSave) await cursorStore.setCursor(scope, { deltaLink });
-      return { envelopes, deltaLink: deltaLink || saved?.deltaLink || null };
+      if (!saved?.deltaLink || saved.fields !== SELECT_FIELDS || !saved.since) {
+        const cursor = await this.bootstrapCursor();
+        return { envelopes: [], deltaLink: cursor.deltaLink };
+      }
+      let walked;
+      try {
+        walked = await walkDelta(saved.deltaLink, saved.since);
+      } catch (err) {
+        if (Object(err).statusCode !== 410) throw err;
+        const cursor = await this.bootstrapCursor();
+        return { envelopes: [], deltaLink: cursor.deltaLink, rebootstrapped: true };
+      }
+      const { envelopes, changed, deltaLink } = walked;
+      if (deltaLink && changed) await cursorStore.setCursor(scope, { deltaLink, fields: SELECT_FIELDS, since: saved.since });
+      return { envelopes, deltaLink: deltaLink || saved.deltaLink };
     },
     async fetchRecent(limit = 3) {
       const top = Math.max(1, Math.min(10, Number(limit) || 3));

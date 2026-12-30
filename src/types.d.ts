@@ -163,6 +163,7 @@ export interface RuntimeEnv extends Partial<Cloudflare.Env> {
   AUTH_PROVIDER?: AuthProvider;
   SECRET_VAULT?: SecretVault;
   SECRET_VAULT_KEY?: string;
+  SECRET_VAULT_KEY_FILE?: string;
   DEDUPE_STORE?: DedupeStore;
   CONVERSATION_BUFFER?: ConversationBuffer | null;
   CONVERSATION_BUFFER_DO?: DurableObjectNamespace;
@@ -214,7 +215,7 @@ export interface RuntimeEnv extends Partial<Cloudflare.Env> {
     resolveMx?: (domain: string) => Promise<Array<{ exchange: string; priority: number }>>;
     resolveSrv?: (name: string) => Promise<Array<{ name: string; port: number; priority: number; weight: number }>>;
   };
-  EMAIL_SYNC_SUPERVISOR?: { reload?: () => Promise<void>; stop?: () => Promise<void> };
+  EMAIL_SYNC_SUPERVISOR?: { start?: () => Promise<void>; reload?: () => Promise<void>; stop?: () => Promise<void> };
 }
 
 export type Env = RuntimeEnv;

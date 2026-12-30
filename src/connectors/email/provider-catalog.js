@@ -187,12 +187,12 @@ export const EMAIL_PROVIDER_CATALOG = [
       {
         mode: "oauth_pkce",
         connectorType: "jmap",
-        readOnly: true,
+        readOnly: false,
         origin: "https://api.fastmail.com",
-        scopes: ["urn:ietf:params:jmap:core", "urn:ietf:params:jmap:mail"],
+        scopes: ["urn:ietf:params:oauth:scope:mail", "offline_access"],
         mobileZeroRegistration: true,
         helpUrl: "https://www.fastmail.com/for-developers/",
-        note: "Native mobile PKCE needs no client registration; web redirects require Fastmail OAuth registration."
+        note: "Grants full mail access because Fastmail OAuth has no read-only scope. Native apps register themselves; web redirects need a Fastmail-issued client."
       }
     ],
     runtimes: ["cloudflare", "node", "vercel", "deno", "mobile"]

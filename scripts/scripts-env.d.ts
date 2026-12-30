@@ -81,8 +81,20 @@ declare module "node:url" {
   export function pathToFileURL(path: string): URL;
 }
 
+declare module "node:readline" {
+  export function createInterface(options: any): any;
+}
+
+declare module "node:stream" {
+  export class Writable {
+    constructor(options?: any);
+  }
+}
+
 declare module "node:process" {
   interface ProcessLike {
+    stdin: any;
+    stdout: { write(chunk: string): boolean };
     pid: number;
     env: Record<string, string | undefined>;
     argv: string[];

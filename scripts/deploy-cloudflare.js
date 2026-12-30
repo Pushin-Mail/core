@@ -5,8 +5,11 @@ import { existsSync, readFileSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { isConnectCommand, runConnectMailbox } from "./connect-mailbox.js";
 
 export const USAGE = `Usage: pushin-mail-core [options]
+       pushin-mail-core connect-outlook --server <url>
+       pushin-mail-core connect-fastmail --server <url>
 
 Deploy to Cloudflare Workers directly without GitHub.
 
@@ -310,7 +313,9 @@ function isDirectExecution() {
 }
 
 if (isDirectExecution()) {
-  runQuickDeploy().catch((err) => {
+  const argv = process.argv.slice(2);
+  const task = isConnectCommand(argv[0]) ? runConnectMailbox(argv[0], argv.slice(1)) : runQuickDeploy(argv);
+  task.catch((err) => {
     console.error(err instanceof Error ? err.message : err);
     process.exitCode = 1;
   });

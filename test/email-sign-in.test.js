@@ -4,10 +4,10 @@ import { handleRequest } from "../src/app.js";
 import { createMemoryStore } from "../src/core/store.js";
 import { createRbacAuthProvider } from "../src/core/auth-provider.js";
 import { createConnectorForSource, dryRunEmailSource, runScheduledEmailSync, sanitizeSourceErrorText, syncEmailSource } from "../src/core/email-sync.js";
-import { listEmailSources, upsertEmailSource, saveSourceCredentials } from "../src/core/email-sources.js";
+import { getSourceCredentials, listEmailSources, upsertEmailSource, saveSourceCredentials } from "../src/core/email-sources.js";
 import { saveOrgPolicy } from "../src/core/org-policy.js";
 import { createNodeConnectorSupervisor } from "../src/runtimes/node-connector-supervisor.js";
-import { computeCodeChallenge } from "../src/connectors/email/oauth-flow.js";
+import { computeCodeChallenge, DEFAULT_MS_GRAPH_OAUTH_CLIENT_ID } from "../src/connectors/email/oauth-flow.js";
 import { createEncryptedSecretVault } from "../src/core/secret-vault.js";
 import { saveUpdateCredentials } from "../src/core/update-store.js";
 import { listEmailProviderCatalog } from "../src/connectors/email/provider-catalog.js";
@@ -269,12 +269,14 @@ test("OAuth PKCE start/callback verifies single-use state, stores tokens encrypt
 test("Microsoft device code flow and webhook receiver fail closed and auto-sync", async () => {
   const store = createMemoryStore();
   let pollCount = 0;
-  mockFetchHandler = async (url) => {
+  const tokenClients = [];
+  mockFetchHandler = async (url, init) => {
     if (url.includes("/devicecode")) {
       return new Response(JSON.stringify({ device_code: "dc-1", user_code: "ABCD-EFGH", verification_uri: "https://microsoft.com/devicelogin", expires_in: 600, interval: 5 }));
     }
     if (url.includes("/oauth2/v2.0/token")) {
       pollCount++;
+      tokenClients.push(new URLSearchParams(String(init?.body)).get("client_id"));
       if (pollCount === 1) return new Response(JSON.stringify({ error: "authorization_pending" }), { status: 400 });
       return new Response(JSON.stringify({ access_token: "ms-access", refresh_token: "ms-refresh", expires_in: 3600 }));
     }
@@ -303,6 +305,7 @@ test("Microsoft device code flow and webhook receiver fail closed and auto-sync"
     body: JSON.stringify({ flowId: start.flowId })
   }), env)).json();
   assert.equal(pending.status, "pending");
+  env.MS_GRAPH_OAUTH_CLIENT_ID = "changed-mid-sign-in";
 
   const authorized = await (await handleRequest(new Request("https://app.example.com/sources/oauth/ms_graph/device/poll", {
     method: "POST",
@@ -311,6 +314,8 @@ test("Microsoft device code flow and webhook receiver fail closed and auto-sync"
   }), env)).json();
   assert.equal(authorized.status, "authorized");
   const sourceId = authorized.source.id;
+  assert.deepEqual(tokenClients, ["ms-cid", "ms-cid"]);
+  assert.equal((await getSourceCredentials(env, sourceId)).clientId, "ms-cid");
 
   const handshake = await handleRequest(new Request(`https://app.example.com/sources/webhook/ms-graph/${sourceId}?validationToken=hello-vt`, { method: "POST" }), env);
   assert.equal(handshake.status, 200);
@@ -810,7 +815,7 @@ test("settings HTML includes guided and automatic SECRET_VAULT_KEY setup control
   }
 });
 
-test("ms_graph device code omits client_secret on refresh while PKCE retains it, and missing client errors avoid BYO jargon", async () => {
+test("ms_graph device code omits client_secret on refresh while PKCE retains it, device start uses the built-in client, and missing client errors avoid BYO jargon", async () => {
   const store = createMemoryStore();
   const env = {
     ADMIN_TOKEN: "adm",
@@ -840,18 +845,21 @@ test("ms_graph device code omits client_secret on refresh while PKCE retains it,
   assert.equal(refreshBodies[1].get("client_secret"), "ms-secret");
 
   const emptyEnv = { ADMIN_TOKEN: "adm", SETTINGS_STORE: createMemoryStore(), SECRET_VAULT_KEY: "vault-secret-empty" };
-  const msMissing = await handleRequest(new Request("https://app.example.com/sources/oauth/ms_graph/device/start", {
+  const deviceForms = [];
+  mockFetchHandler = async (url, init) => {
+    assert.ok(url.includes("/oauth2/v2.0/devicecode"));
+    deviceForms.push(new URLSearchParams(String(init?.body || "")));
+    return new Response(JSON.stringify({ device_code: "dc", user_code: "ABCD", verification_uri: "https://login.microsoft.com/device", expires_in: 900, interval: 5 }));
+  };
+  const msBuiltIn = await handleRequest(new Request("https://app.example.com/sources/oauth/ms_graph/device/start", {
     method: "POST",
     headers: { "X-Admin-Token": "adm", "Content-Type": "application/json" },
     body: "{}"
   }), emptyEnv);
-  assert.equal(msMissing.status, 400);
-  const msJson = await msMissing.json();
-  assert.equal(msJson.code, "oauth_client_missing");
-  assert.ok(!msJson.error.includes("BYO"));
-  assert.match(msJson.error, /Azure App Registration/);
-  assert.match(msJson.error, /Entra ID directory/);
-  assert.match(msJson.error, /Forwarding/);
+  assert.equal(msBuiltIn.status, 200);
+  assert.equal((await msBuiltIn.json()).userCode, "ABCD");
+  assert.equal(deviceForms[0].get("client_id"), DEFAULT_MS_GRAPH_OAUTH_CLIENT_ID);
+  assert.match(DEFAULT_MS_GRAPH_OAUTH_CLIENT_ID, /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/);
 
   const msPkceMissing = await handleRequest(new Request("https://app.example.com/sources/oauth/ms_graph/start", {
     method: "POST",
@@ -863,8 +871,7 @@ test("ms_graph device code omits client_secret on refresh while PKCE retains it,
   assert.equal(msPkceJson.code, "oauth_client_missing");
   assert.ok(!msPkceJson.error.includes("BYO"));
   assert.match(msPkceJson.error, /Azure App Registration/);
-  assert.match(msPkceJson.error, /Entra ID directory/);
-  assert.match(msPkceJson.error, /Forwarding/);
+  assert.match(msPkceJson.error, /Device Code/);
 
   const gmailMissing = await handleRequest(new Request("https://app.example.com/sources/oauth/gmail/start", {
     method: "POST",
@@ -1005,6 +1012,7 @@ test("settings sources UI guides enforce honest OAuth readiness, regional links,
     `${settingsSourceGuidesScript}\n${settingsSourcesScript}\nreturn {
       bindSourceControls,
       renderSignInCard,
+      pickDefaultMode,
       setState(next) {
         if (next.catalog) sourceCatalog = next.catalog;
         if (next.capabilities) sourceCapabilities = next.capabilities;
@@ -1028,6 +1036,14 @@ test("settings sources UI guides enforce honest OAuth readiness, regional links,
   );
 
   harness.bindSourceControls();
+  harness.setState({ catalog: listEmailProviderCatalog() });
+  harness.renderSignInCard();
+  assert.equal(el("sourceSignInCard").classList.contains("hidden"), true);
+  const pickedMode = (id) => harness.pickDefaultMode(listEmailProviderCatalog().find((p) => p.id === id));
+  assert.equal(pickedMode("zoho"), "app_password");
+  assert.equal(pickedMode("outlook"), "oauth_device_code");
+  harness.setState({ oauthApps: { zoho: { configured: true } } });
+  assert.equal(pickedMode("zoho"), "oauth_pkce");
   harness.setState({
     catalog: listEmailProviderCatalog(),
     capabilities: { supportsImapIdle: false, supportsServerlessImapPoll: true, supportsProtonBridge: false, vaultReady: true },
@@ -1079,13 +1095,19 @@ test("settings sources UI guides enforce honest OAuth readiness, regional links,
   assert.equal(el("sourceOAuthCredsDetails").open, false);
   assert.equal(el("sourceOAuthActionBtn").disabled, false);
   assert.equal(el("sourceClearOAuthAppBtn").classList.contains("hidden"), true);
-  assert.equal(el("sourceOAuthStatusBadge").textContent, "Built-in OAuth App ready");
+  assert.equal(el("sourceOAuthStatusBadge").classList.contains("hidden"), true);
+  assert.equal(el("sourceOAuthCredsDetails").classList.contains("hidden"), true);
   assert.equal(el("sourceOAuthClientIdInput").disabled, false);
   assert.equal(el("sourceOutlookNotice").classList.contains("hidden"), false);
   assert.equal(el("sourceOutlookNotice").classList.contains("info"), true);
 
+  assert.equal(el("sourceOAuthActionBtn").textContent, "Sign in with Microsoft");
+  assert.equal(el("sourceCompanionBox").classList.contains("hidden"), false);
+  assert.match(el("sourceCompanionCmd").textContent, /connect-outlook --server https:\/\/mail\.example\.com$/);
+
   harness.setState({ oauthApps: { ms_graph: { configured: true, source: "vault", hasSecret: false, clientIdPreview: "123456…" } } });
   harness.renderSignInCard();
+  assert.equal(el("sourceOAuthCredsDetails").classList.contains("hidden"), false);
   assert.equal(el("sourceOAuthCredsDetails").open, false);
   assert.equal(el("sourceOAuthActionBtn").disabled, false);
   assert.equal(el("sourceClearOAuthAppBtn").classList.contains("hidden"), false);
@@ -1109,6 +1131,32 @@ test("settings sources UI guides enforce honest OAuth readiness, regional links,
   el("sourceOAuthSwitchAltModeBtn").onclick();
   assert.equal(el("sourceFormWrap").classList.contains("hidden"), false);
   assert.equal(el("sourceFormGuideLink").href, "https://myaccount.google.com/apppasswords");
+
+  harness.setState({ providerId: "fastmail", authMode: "jmap_token" });
+  harness.renderSignInCard();
+  assert.equal(el("sourceCompanionBox").classList.contains("hidden"), false);
+  assert.match(el("sourceCompanionHint").textContent, /full access/);
+  assert.match(el("sourceCompanionCmd").textContent, /connect-fastmail/);
+  assert.equal(el("sourceAccessBadge").textContent, "Read-only");
+  harness.setState({ authMode: "oauth_pkce" });
+  harness.renderSignInCard();
+  assert.equal(el("sourceAccessBadge").textContent, "Full mailbox access");
+
+  windowMock.location.origin = "http://192.168.1.5:8787";
+  harness.renderSignInCard();
+  assert.match(el("sourceCompanionHint").textContent, /needs HTTPS/);
+  assert.equal(el("sourceCompanionCmd").textContent, "");
+  for (const origin of ["http://localhost:8787", "https://mail.example.com"]) {
+    windowMock.location.origin = origin;
+    harness.renderSignInCard();
+    assert.match(el("sourceCompanionCmd").textContent, /connect-fastmail/);
+  }
+
+  assert.equal(el("sourceOtherWays").classList.contains("hidden"), false);
+  harness.setState({ providerId: "proton_bridge", authMode: "app_password" });
+  harness.renderSignInCard();
+  assert.equal(el("sourceOtherWays").classList.contains("hidden"), true);
+  assert.equal(el("sourceCompanionBox").classList.contains("hidden"), true);
 
   harness.setState({ providerId: "zoho", authMode: "app_password" });
   el("sourceRegionSelect").value = "com";

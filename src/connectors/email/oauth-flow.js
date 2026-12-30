@@ -1,6 +1,6 @@
 import { resolveZohoRegion } from "./provider-catalog.js";
 
-export const DEFAULT_MS_GRAPH_OAUTH_CLIENT_ID = "";
+export const DEFAULT_MS_GRAPH_OAUTH_CLIENT_ID = "fb14654d-954c-4ad3-a229-5b6c2315165e";
 
 function bytesToBase64Url(bytes) {
   let binary = "";
@@ -41,9 +41,9 @@ export const OAUTH_PROVIDERS = Object.freeze({
   fastmail: Object.freeze({
     id: "fastmail",
     authorizeUrl: "https://api.fastmail.com/oauth/authorize",
-    tokenUrl: "https://api.fastmail.com/oauth/token",
-    scopes: "urn:ietf:params:jmap:core urn:ietf:params:jmap:mail",
-    extraAuthParams: Object.freeze({})
+    tokenUrl: "https://api.fastmail.com/oauth/refresh",
+    scopes: "urn:ietf:params:oauth:scope:mail offline_access",
+    extraAuthParams: Object.freeze({ resource: "https://api.fastmail.com/jmap/session" })
   }),
   zoho: Object.freeze({
     id: "zoho",
@@ -160,6 +160,27 @@ export async function exchangeAuthorizationCode(options = {}) {
     scope: String(data.scope || endpoints.scopes),
     apiDomain: String(data.api_domain || "")
   };
+}
+
+export async function registerFastmailClient(options = {}) {
+  const { redirectUri, fetch: fetchImpl = globalThis.fetch } = options;
+  const res = await fetchImpl("https://api.fastmail.com/oauth/register", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      client_name: "Pushin Mail",
+      redirect_uris: [redirectUri],
+      token_endpoint_auth_method: "none",
+      grant_types: ["authorization_code", "refresh_token"],
+      response_types: ["code"],
+      scope: OAUTH_PROVIDERS.fastmail.scopes
+    })
+  });
+  const data = await res.json().catch(() => null);
+  if (!res.ok || !data?.client_id) {
+    throw new Error(`Fastmail app registration failed (${res.status}): ${data?.error_description || data?.error || "unknown"}`);
+  }
+  return String(data.client_id);
 }
 
 export async function startMicrosoftDeviceCode(options = {}) {

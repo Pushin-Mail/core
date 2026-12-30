@@ -7,6 +7,7 @@ import { createNodeSqliteStore } from "../src/runtimes/sqlite-store.js";
 import { createNodeUpdateAdapter, startNodeAutoUpdateScheduler } from "../src/runtimes/node-updater.js";
 import { createNodeImapTransport } from "../src/runtimes/node-imap-transport.js";
 import { createNodeDnsResolver } from "../src/runtimes/node-dns.js";
+import { provisionNodeVaultKey, reportVaultKey } from "../src/runtimes/node-vault-key.js";
 import { createNodeConnectorSupervisor } from "../src/runtimes/node-connector-supervisor.js";
 import { dispatchNotifications, getSettings } from "../src/core/settings.js";
 import { triageEnvelope } from "../src/core/triage.js";
@@ -18,13 +19,22 @@ const dataFile = env.DATA_FILE || "";
 const sqliteFile = env.SQLITE_FILE || "";
 
 let store = null;
+let ephemeralStore = false;
 if (sqliteFile) {
   store = await createNodeSqliteStore(sqliteFile);
 } else if (dataFile) {
   store = createFileStore(dataFile);
 } else {
-  store = resolveStore(env) || createMemoryStore();
+  store = resolveStore(env);
+  if (!store) {
+    store = createMemoryStore();
+    ephemeralStore = true;
+  }
 }
+
+const vaultKey = await provisionNodeVaultKey(env, store, { ephemeralStore });
+env.SECRET_VAULT_KEY = vaultKey.key;
+reportVaultKey(vaultKey);
 
 const enableBuffer = env.ENABLE_CONVERSATION_BUFFER === "true" || env.ENABLE_CONVERSATION_BUFFER === "1";
 const dedupeStore = createStoreBackedDedupeStore(store);

@@ -85,6 +85,7 @@ Admin `/sources*` endpoints return `Cache-Control: no-store`, require `ADMIN_TOK
 | `POST` | `/sources/oauth-apps` | Saves or clears BYO OAuth app `clientId`/`clientSecret` inside `SecretVault` |
 | `POST` / `GET` | `/sources/oauth/:provider/start`, `/callback` | OAuth 2.0 PKCE start and single-use `state` callback (`gmail`, `ms_graph`, `fastmail`, `zoho`) |
 | `POST` | `/sources/oauth/ms_graph/device/start`, `/poll` | Microsoft Entra Device Code Flow (zero redirect URI) |
+| `POST` | `/sources/oauth/(ms_graph\|fastmail)/native/start`, `/complete` | Sign-in from a browser on the user's own computer. `start` takes `{ "redirectUri" }` (`http://localhost:<port>` for Microsoft, `http://127.0.0.1:<port>/` for Fastmail) and returns `authorizeUrl` and `state`; `complete` takes `{ "state", "code" }` once, plus the returned `iss` as `issuer` for Fastmail. Tokens stay on the server |
 | `POST` | `/sources/webhook/(ms-graph\|gmail\|jmap)/:accountId` | Fail-closed provider webhook receivers validating per-account secrets from `SecretVault` |
 
 ## Software Updates (`ADMIN_TOKEN` / `org_admin`)

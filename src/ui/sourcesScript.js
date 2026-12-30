@@ -5,8 +5,8 @@ export const settingsSourcesScript = `
   let sourceOAuthApps = {};
   let sourceRuntime = 'cloudflare';
   let connectedSources = [];
-  let selectedProviderId = 'gmail';
-  let selectedAuthMode = 'app_password';
+  let selectedProviderId = '';
+  let selectedAuthMode = '';
   let discoveredHint = null;
   let devicePollTimer = null;
   let activeReconnectId = '';
@@ -48,12 +48,36 @@ export const settingsSourcesScript = `
   };
 
   const modeLabel = (mode) => {
-    if (mode === 'app_password') return 'App Password (IMAP)';
-    if (mode === 'jmap_token') return 'Read-Only API Token';
-    if (mode === 'oauth_device_code') return 'Device Code (No Redirect URI)';
-    if (mode === 'oauth_pkce') return 'OAuth Redirect (PKCE)';
+    if (mode === 'app_password') return 'App password';
+    if (mode === 'jmap_token') return 'Read-only token';
+    if (mode === 'oauth_device_code') return 'Sign in with a code';
+    if (mode === 'oauth_pkce') return 'Your own OAuth app';
     return mode;
   };
+
+  const isOAuthMode = (mode) => mode === 'oauth_pkce' || mode === 'oauth_device_code';
+
+  const pickDefaultMode = (preset) => {
+    const methods = preset?.methods || [];
+    const appMeta = sourceOAuthApps[mapProviderToOAuthKey(preset?.id)];
+    const ready = methods.find((m) => !isOAuthMode(m.mode) || Boolean(appMeta?.configured));
+    return (ready || methods[0])?.mode || '';
+  };
+
+  const COMPANION_HINTS = {
+    outlook: 'If your workplace blocks sign-in codes, run this on your computer. It opens Microsoft sign-in in your browser and asks for your admin token. If you registered your own Azure app, first add http://localhost under Authentication → Mobile and desktop applications.',
+    fastmail: 'To sign in with Fastmail instead of a token, run this on your computer. It opens Fastmail in your browser and asks for your admin token. Fastmail has no read-only sign-in, so this grants full access to your mailbox, although Pushin Mail only reads it. For read-only access, use a token.'
+  };
+
+  const buildCompanionCommand = (providerId, reconnectId) => (
+    'npx --yes github:Pushin-Mail/core connect-' + providerId + ' --server ' + window.location.origin + (reconnectId ? ' --reconnect ' + reconnectId : '')
+  );
+
+  const COMPANION_NEEDS_HTTPS = 'Signing in from your computer needs HTTPS, so your admin token stays private. Open Settings through an https:// address to get the command.';
+
+  const canRunCompanion = () => (
+    window.location.origin.startsWith('https://') || /^http:\\/\\/(localhost|127\\.0\\.0\\.1)(:|$)/.test(window.location.origin)
+  );
 
   const renderSourceNotice = (msg, ok) => {
     const box = el('sourceActionResult');
@@ -91,8 +115,7 @@ export const settingsSourcesScript = `
         activeReconnectId = '';
         selectedProviderId = id;
         discoveredHint = null;
-        const methods = preset.methods || [];
-        selectedAuthMode = methods[0]?.mode || '';
+        selectedAuthMode = pickDefaultMode(preset);
         renderProviderPicker();
         renderSignInCard();
       };
@@ -114,6 +137,8 @@ export const settingsSourcesScript = `
     const oauthBox = el('sourceOAuthWrap');
     const deviceBox = el('sourceDeviceBox');
     deviceBox.classList.add('hidden');
+    el('sourceOtherWays')?.classList.add('hidden');
+    el('sourceCompanionBox')?.classList.add('hidden');
 
     if (preset.tier === 'unsupported') {
       unsupported.textContent = preset.unsupportedReason || 'This provider is not supported directly.';
@@ -133,7 +158,7 @@ export const settingsSourcesScript = `
 
     const methods = preset.methods || [];
     if (!methods.some((m) => m.mode === selectedAuthMode)) {
-      selectedAuthMode = methods[0]?.mode || '';
+      selectedAuthMode = pickDefaultMode(preset);
     }
     methods.forEach((m) => {
       const btn = document.createElement('button');
@@ -148,11 +173,28 @@ export const settingsSourcesScript = `
       };
       modeTabs.appendChild(btn);
     });
-    modeTabs.classList.toggle('hidden', methods.length <= 1);
+    const otherWays = el('sourceOtherWays');
+    if (otherWays) otherWays.classList.toggle('hidden', methods.length <= 1);
+    const companionBox = el('sourceCompanionBox');
+    if (companionBox) {
+      const companionReady = Boolean(sourceCapabilities.vaultReady) && (preset.id === 'fastmail' || (preset.id === 'outlook' && Boolean(sourceOAuthApps.ms_graph?.configured)));
+      companionBox.classList.toggle('hidden', !companionReady);
+      const runnable = canRunCompanion();
+      el('sourceCompanionHint').textContent = runnable ? (COMPANION_HINTS[preset.id] || '') : COMPANION_NEEDS_HTTPS;
+      el('sourceCompanionCmd').textContent = companionReady && runnable ? buildCompanionCommand(preset.id, '') : '';
+      el('sourceCompanionCmd').classList.toggle('hidden', !runnable);
+      el('sourceCompanionCopyBtn').classList.toggle('hidden', !runnable);
+    }
 
     const activeMethod = methods.find((m) => m.mode === selectedAuthMode) || methods[0];
+    const accessBadge = el('sourceAccessBadge');
+    if (accessBadge) {
+      const fullAccess = activeMethod?.readOnly === false;
+      accessBadge.textContent = fullAccess ? 'Full mailbox access' : 'Read-only';
+      accessBadge.className = 'badge ' + (fullAccess ? 'warn' : 'ok');
+    }
     const region = el('sourceRegionSelect').value || 'com';
-    const isOAuth = selectedAuthMode === 'oauth_pkce' || selectedAuthMode === 'oauth_device_code';
+    const isOAuth = isOAuthMode(selectedAuthMode);
     const methodGuideEl = el('sourceMethodGuide');
     if (methodGuideEl) {
       methodGuideEl.innerHTML = '';
@@ -241,7 +283,7 @@ export const settingsSourcesScript = `
           : 'Personal @hotmail.com / @outlook.com note: Microsoft blocks "+ New registration" outside a Microsoft Entra ID directory (Azure signup requires a card for verification; M365 Developer Program is restricted). Want zero Azure setup? Click "Use Email Forwarding Instead" below.';
       } else if (preset.id === 'outlook' && effectiveSource === 'builtin') {
         outlookNotice.className = 'test-result info';
-        outlookNotice.textContent = 'Built-in Pushin Mail Microsoft OAuth is ready for Device Code sign-in (no Azure account needed). Personal accounts may see an "Unverified" consent screen — click through to grant read-only Mail.Read access.';
+        outlookNotice.textContent = 'You will get a short code to enter on the Microsoft sign-in page. Microsoft may mark Pushin Mail as "Unverified"; it only asks to read your mail.';
       } else {
         outlookNotice.className = 'test-result warn hidden';
         outlookNotice.textContent = '';
@@ -261,6 +303,7 @@ export const settingsSourcesScript = `
         lastOAuthDetailsKey = detailsKey;
       }
       details.className = configured ? 'sub-details oauth-setup-card' : 'oauth-setup-card needs-setup';
+      details.classList.toggle('hidden', effectiveSource === 'builtin');
     }
     if (guide) {
       el('sourceOAuthSetupTitle').textContent = guide.title;
@@ -322,6 +365,7 @@ export const settingsSourcesScript = `
     const statusBadge = el('sourceOAuthStatusBadge');
     statusBadge.textContent = statusText;
     statusBadge.className = 'badge ' + (configured ? 'ok' : 'warn');
+    statusBadge.classList.toggle('hidden', effectiveSource === 'builtin');
     const setupBadge = el('sourceOAuthSetupBadge');
     if (setupBadge) {
       setupBadge.textContent = configured ? ('Ready (' + effectiveSource + ')') : 'Setup required';
@@ -329,7 +373,7 @@ export const settingsSourcesScript = `
     }
 
     const actionText = selectedAuthMode === 'oauth_device_code'
-      ? 'Start Microsoft Sign-In'
+      ? 'Sign in with Microsoft'
       : ('Sign in with ' + preset.label.split(' / ')[0]);
     if (oauthBtn) {
       oauthBtn.textContent = actionText;
@@ -442,6 +486,14 @@ export const settingsSourcesScript = `
       reconBtn.className = (src.status === 'auth_expired' ? '' : 'secondary ') + 'small';
       reconBtn.textContent = 'Reconnect';
       reconBtn.onclick = async () => {
+        if (src.authMode === 'oauth_native') {
+          if (!canRunCompanion()) {
+            renderSourceNotice(COMPANION_NEEDS_HTTPS, false);
+            return;
+          }
+          renderSourceNotice('To reconnect, run this on your computer: ' + buildCompanionCommand(src.providerId, src.id), true);
+          return;
+        }
         if (src.authMode === 'oauth_pkce' || src.authMode === 'oauth_device_code') {
           selectedProviderId = src.providerId;
           selectedAuthMode = src.authMode;
@@ -508,7 +560,6 @@ export const settingsSourcesScript = `
       box.classList.remove('hidden');
       const link = el('sourceDeviceLink');
       link.href = res.data.verificationUri || 'https://microsoft.com/devicelogin';
-      link.textContent = res.data.verificationUri || 'https://microsoft.com/devicelogin';
       el('sourceDeviceCode').textContent = res.data.userCode || '';
       el('sourceDeviceStatus').textContent = 'Waiting for you to approve sign-in...';
       stopDevicePolling();
@@ -588,6 +639,8 @@ export const settingsSourcesScript = `
     const copyHomepageBtn = el('sourceCopyHomepageBtn');
     if (copyHomepageBtn) copyHomepageBtn.onclick = () => copyWithFeedback(copyHomepageBtn, el('sourceOAuthHomepageUrl').textContent);
     el('sourceDeviceCopyBtn').onclick = () => copyWithFeedback(el('sourceDeviceCopyBtn'), el('sourceDeviceCode').textContent);
+    const companionCopyBtn = el('sourceCompanionCopyBtn');
+    if (companionCopyBtn) companionCopyBtn.onclick = () => copyWithFeedback(companionCopyBtn, el('sourceCompanionCmd').textContent);
     const jumpForward = () => {
       document.querySelector('[data-guide-tab="webhook"]')?.click();
     };
@@ -611,19 +664,19 @@ export const settingsSourcesScript = `
         renderSignInCard();
       }
     };
-    el('sourceDetectBtn').onclick = () => withButtonLoading(el('sourceDetectBtn'), 'Detecting...', async () => {
+    el('sourceDetectBtn').onclick = () => withButtonLoading(el('sourceDetectBtn'), 'Checking...', async () => {
       activeReconnectId = '';
       const email = el('sourceEmailInput').value.trim();
       if (!email) return;
       const res = await apiCall('/sources/discover', { method: 'POST', body: JSON.stringify({ email }) });
-      if (!res.ok) { renderSourceNotice('Auto-detect failed.', false); return; }
+      if (!res.ok) { renderSourceNotice('Could not look up that address. Choose your provider below.', false); return; }
       discoveredHint = res.data;
       selectedProviderId = res.data.providerId || 'custom_imap';
       const preset = getSelectedPreset();
-      selectedAuthMode = res.data.suggestedMethods?.[0] || preset?.methods?.[0]?.mode || '';
+      selectedAuthMode = pickDefaultMode(preset);
       renderProviderPicker();
       renderSignInCard();
-      renderSourceNotice(res.data.matched ? ('Detected ' + (res.data.label || selectedProviderId) + ' (' + res.data.source + ').') : (res.data.unsupportedReason || 'No preset matched — enter server details manually.'), Boolean(res.data.matched));
+      renderSourceNotice(res.data.matched ? '' : (res.data.unsupportedReason || 'We could not recognise this provider. Enter its server details below.'), Boolean(res.data.matched));
     });
     el('sourceConnectBtn').onclick = () => withButtonLoading(el('sourceConnectBtn'), 'Connecting...', async () => {
       activeReconnectId = '';

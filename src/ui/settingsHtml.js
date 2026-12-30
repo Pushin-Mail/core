@@ -86,7 +86,7 @@ export const settingsHtml = `<!DOCTYPE html>
         </div>
         <div class="tab-panel" id="guideTabSignin">
           <div id="emailSourcesArea">
-            <div class="hint"><span id="sourceDeliveryBadge" class="badge">Scheduled poll (every 2 min)</span> Strictly read-only access — emails are never marked read or modified.</div>
+            <div class="hint"><span id="sourceDeliveryBadge" class="badge">Scheduled poll (every 2 min)</span> Your emails are only read — never changed or marked as read.</div>
             <div id="sourceVaultBanner" class="vault-setup-card hidden">
               <div class="vault-setup-header">
                 <strong>One-time setup: Encryption key (<code>SECRET_VAULT_KEY</code>)</strong>
@@ -144,24 +144,22 @@ export const settingsHtml = `<!DOCTYPE html>
                 <button type="button" class="secondary small" id="sourceVaultJumpRoutingBtn">Cloudflare Email Routing</button>
               </div>
             </div>
-            <label for="sourceEmailInput">Email Address (used to auto-detect provider and connect):</label>
+            <label for="sourceEmailInput">Your email address:</label>
             <div class="inline-row" style="margin-top:4px;">
-              <input type="email" id="sourceEmailInput" placeholder="you@gmail.com (auto-detect provider)">
-              <button type="button" class="secondary" id="sourceDetectBtn">Detect</button>
+              <input type="email" id="sourceEmailInput" placeholder="you@example.com" autocomplete="email">
+              <button type="button" id="sourceDetectBtn">Continue</button>
             </div>
-            <div class="channel-pills" id="sourceProviderPills"></div>
+            <details class="sub-details" id="sourceManualPicker">
+              <summary>Choose your provider instead</summary>
+              <div class="channel-pills" id="sourceProviderPills"></div>
+            </details>
             <div id="sourceSignInCard" class="notification-target hidden">
               <div class="notification-target-header">
                 <strong id="sourceCardTitle">Provider</strong>
-                <span class="badge ok">Read-only</span>
+                <span id="sourceAccessBadge" class="badge ok">Read-only</span>
               </div>
-              <div class="tab-bar hidden" id="sourceAuthModeTabs"></div>
               <div id="sourceUnsupportedBox" class="update-alert hidden"></div>
               <div class="hint" id="sourceMethodGuide"></div>
-              <div class="row">
-                <div><label>Account Label (optional):</label><input type="text" id="sourceLabelInput" placeholder="Work / Personal"></div>
-                <div><label>Folders / Labels:</label><input type="text" id="sourceFoldersInput" value="INBOX" placeholder="INBOX"></div>
-              </div>
               <div id="sourceRegionWrap" class="hidden">
                 <label>Zoho Region:</label>
                 <select id="sourceRegionSelect">
@@ -243,16 +241,32 @@ export const settingsHtml = `<!DOCTYPE html>
                 <div class="hint hidden" id="sourceOAuthBlockedHint">Complete the one-time OAuth App setup above and click Save OAuth App to enable sign-in.</div>
                 <div class="hint hidden" id="sourceVaultOAuthHint">Set <code>SECRET_VAULT_KEY</code> above to enable saving OAuth credentials.</div>
                 <div id="sourceDeviceBox" class="notification-target hidden">
-                  <div class="hint">Visit <a id="sourceDeviceLink" href="https://microsoft.com/devicelogin" target="_blank" rel="noopener noreferrer">microsoft.com/devicelogin</a> and enter this code:</div>
+                  <div class="hint">Copy this code, open Microsoft, then paste it and approve read-only access:</div>
                   <div class="token-display" id="sourceDeviceCode"></div>
-                  <div class="btn-bar"><button type="button" class="secondary small" id="sourceDeviceCopyBtn">Copy Code</button></div>
+                  <div class="btn-bar"><button type="button" id="sourceDeviceCopyBtn">Copy code</button><a id="sourceDeviceLink" class="btn-link" href="https://microsoft.com/devicelogin" target="_blank" rel="noopener noreferrer">Open Microsoft ↗</a></div>
                   <div class="hint" id="sourceDeviceStatus">Waiting...</div>
                 </div>
               </div>
+              <details class="sub-details" id="sourceNameFoldersDetails">
+                <summary>Name and folders (optional)</summary>
+                <div class="row">
+                  <div><label for="sourceLabelInput">Mailbox name:</label><input type="text" id="sourceLabelInput" placeholder="Work / Personal"></div>
+                  <div><label for="sourceFoldersInput">Folders or labels to watch:</label><input type="text" id="sourceFoldersInput" value="INBOX" placeholder="INBOX"></div>
+                </div>
+              </details>
+              <details class="sub-details hidden" id="sourceOtherWays">
+                <summary>Other ways to connect</summary>
+                <div class="tab-bar" id="sourceAuthModeTabs"></div>
+                <div id="sourceCompanionBox" class="hidden">
+                  <div class="hint" id="sourceCompanionHint"></div>
+                  <div class="token-display" id="sourceCompanionCmd"></div>
+                  <button type="button" class="secondary small" id="sourceCompanionCopyBtn">Copy Command</button>
+                </div>
+              </details>
             </div>
             <div id="sourceActionResult"></div>
             <h3>Connected Mailboxes</h3>
-            <div id="connectedSourcesEmpty" class="empty-state">No signed-in mailboxes yet. Pick a provider above, or use Forwarding Webhook / Cloudflare Email Routing.</div>
+            <div id="connectedSourcesEmpty" class="empty-state">No signed-in mailboxes yet. Enter your email address above, or use Forwarding Webhook / Cloudflare Email Routing.</div>
             <div id="connectedSourcesList"></div>
           </div>
         </div>

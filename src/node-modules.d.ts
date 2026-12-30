@@ -1,6 +1,11 @@
 declare module "node:http" {
   export function createServer(handler: (req: any, res: any) => any): {
     listen(port: number, cb?: () => void): any;
+    listen(port: number, host: string, cb?: () => void): any;
+    on(event: string, listener: (...args: any[]) => void): any;
+    address(): any;
+    close(cb?: () => void): any;
+    closeAllConnections(): void;
   };
 }
 
@@ -13,9 +18,10 @@ declare module "node:crypto" {
 
 declare module "node:fs" {
   export function readFileSync(path: string, encoding?: string): any;
-  export function writeFileSync(path: string, data: any, encoding?: string): void;
+  export function writeFileSync(path: string, data: any, options?: string | { encoding?: string; mode?: number; flag?: string }): void;
   export function existsSync(path: string): boolean;
   export function mkdirSync(path: string, options?: { recursive?: boolean }): void;
+  export function linkSync(existingPath: string, newPath: string): void;
   export function renameSync(oldPath: string, newPath: string): void;
   export function rmSync(path: string, options?: { force?: boolean }): void;
   export function readdirSync(path: string): string[];
