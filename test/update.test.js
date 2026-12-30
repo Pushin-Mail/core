@@ -19,6 +19,7 @@ import {
   clearUpdateCredentials,
   getMaskedCredentialSummary,
   getStoredUpdateCredentials,
+  getUpdateConfig,
   resolveEffectiveCredentials,
   saveUpdateConfig,
   saveUpdateCredentials
@@ -33,10 +34,11 @@ import {
 import {
   applyUpdate,
   checkForUpdates,
+  rollbackUpdate,
   runScheduledUpdateCheck,
   updateAutoUpdateConfig
 } from "../src/core/update-manager.js";
-import { PROVISION_RETRY_MS, REQUIRED_WORKER_CRONS, provisionWorkerCrons } from "../src/core/update-provision.js";
+import { PROVISION_RETRY_MS, REQUIRED_WORKER_CRONS, UPDATE_PROVISION_KEY, provisionWorkerCrons } from "../src/core/update-provision.js";
 import worker from "../src/worker.js";
 import { createNodeUpdateAdapter } from "../src/runtimes/node-updater.js";
 import { createMemoryStore } from "../src/core/store.js";
@@ -1110,5 +1112,88 @@ test("applyUpdate provisions crons with use-once credentials so the new version 
   api.failWith = "Too many cron triggers";
   const stillApplied = await applyUpdate(env, { fetchFn, ephemeralCredentials: PROVISION_CREDS });
   assert.equal(stillApplied.applied, true);
-  assert.equal(stillApplied.provisioning.status, "failed");
+  assert.equal(stillApplied.provisioning.status, "unverified");
+});
+
+test("a firing required cron counts as provisioned without any stored credentials", async () => {
+  const env = provisionEnv();
+  const api = createScheduleApi([]);
+  globalThis.fetch = api.fetchFn;
+  assert.equal((await getStatus(env)).provisioning.status, "needs_credentials");
+  await worker.scheduled({ scheduledTime: Date.now(), cron: "0 4 * * *" }, env, {});
+  assert.equal((await getStatus(env)).provisioning.status, "needs_credentials");
+  await worker.scheduled({ scheduledTime: Date.now(), cron: "*/2 * * * *" }, env, {});
+  assert.equal((await getStatus(env)).provisioning.status, "ready");
+  assert.equal(api.reads + api.writes, 0);
+});
+
+test("a failed state read never overwrites the provisioning record or escapes worker.scheduled", async () => {
+  const env = provisionEnv();
+  await saveUpdateCredentials(env, PROVISION_CREDS);
+  const api = createScheduleApi(["*/2 * * * *"]);
+  globalThis.fetch = api.fetchFn;
+  assert.equal((await provisionWorkerCrons(env)).status, "ready");
+  const saved = await env.SETTINGS_STORE.getJson(UPDATE_PROVISION_KEY);
+
+  const flaky = { ...env.SETTINGS_STORE, getJson: async () => { throw new Error("KV read failed"); } };
+  const failed = await provisionWorkerCrons({ ...env, SETTINGS_STORE: flaky }, { background: true });
+  assert.equal(failed.status, "failed");
+  assert.deepEqual(await env.SETTINGS_STORE.getJson(UPDATE_PROVISION_KEY), saved);
+
+  const broken = { UPDATE_RUNTIME: "cloudflare", BUILD_COMMIT_SHA: SHA_B, get SETTINGS_STORE() { throw new Error("bad store"); } };
+  assert.equal((await provisionWorkerCrons(broken, { background: true })).status, "failed");
+});
+
+test("a forced check reports a previously provisioned cron as unverified when Cloudflare rejects the token", async () => {
+  const env = provisionEnv();
+  await saveUpdateCredentials(env, PROVISION_CREDS);
+  const api = createScheduleApi(["*/2 * * * *"]);
+  assert.equal((await provisionWorkerCrons(env, { fetchFn: api.fetchFn })).status, "ready");
+  api.failWith = "Authentication error";
+  const forced = await provisionWorkerCrons(env, { fetchFn: api.fetchFn, force: true });
+  assert.equal(forced.status, "unverified");
+  assert.match(forced.error, /Authentication error/);
+  assert.equal((await provisionWorkerCrons(env, { fetchFn: api.fetchFn })).status, "ready");
+});
+
+test("syncSchedule refuses to replace cron triggers when the existing list is unreadable", async () => {
+  const cf = createCloudflareUpdateAdapter();
+  for (const body of ["<html>oops</html>", JSON.stringify({ success: true, result: null })]) {
+    const methods = [];
+    await assert.rejects(() => cf.syncSchedule({
+      enabled: true,
+      cron: "*/2 * * * *",
+      previousCron: null,
+      creds: PROVISION_CREDS,
+      fetchFn: async (_url, init) => { methods.push(init?.method || "GET"); return new Response(body, { status: 200 }); }
+    }), /Could not read existing Cloudflare Cron Triggers/);
+    assert.deepEqual(methods, ["GET"]);
+  }
+});
+
+test("rollback pauses auto-update so the restored version does not reinstall the release it left", async () => {
+  const makeEnv = (rolledBack) => ({
+    SETTINGS_STORE: createMemoryStore(),
+    UPDATE_ADAPTER: {
+      runtime: "node",
+      artifactTarget: null,
+      supportsRollback: true,
+      isConfigured: () => true,
+      apply: async () => ({}),
+      rollback: async () => ({ rolledBack })
+    }
+  });
+  const env = makeEnv(true);
+  await saveUpdateConfig(env, { autoUpdate: true, cadence: "daily", managedCron: "0 4 * * *" });
+  assert.equal((await rollbackUpdate(env)).autoUpdatePaused, true);
+  const config = await getUpdateConfig(env);
+  assert.equal(config.autoUpdate, false);
+  assert.equal(config.managedCron, "0 4 * * *");
+  assert.equal((await runScheduledUpdateCheck(env)).reason, "disabled");
+  assert.equal((await rollbackUpdate(env)).autoUpdatePaused, false);
+
+  const refused = makeEnv(false);
+  await saveUpdateConfig(refused, { autoUpdate: true });
+  assert.equal((await rollbackUpdate(refused)).autoUpdatePaused, false);
+  assert.equal((await getUpdateConfig(refused)).autoUpdate, true);
 });

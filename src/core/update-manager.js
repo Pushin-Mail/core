@@ -294,6 +294,17 @@ export async function applyUpdate(env, options = {}) {
   }
 }
 
+async function pauseAutoUpdate(env) {
+  try {
+    if (!(await getUpdateConfig(env)).autoUpdate) return false;
+    await saveUpdateConfig(env, { autoUpdate: false });
+    return true;
+  } catch (err) {
+    console.error("Failed to pause auto-update after rollback:", getErrorMessage(err));
+    return false;
+  }
+}
+
 export async function rollbackUpdate(env, options = {}) {
   const stored = await getStoredUpdateCredentials(env);
   const creds = resolveEffectiveCredentials(env, stored, options.ephemeralCredentials);
@@ -314,7 +325,7 @@ export async function rollbackUpdate(env, options = {}) {
   }
   const result = await effectiveAdapter.rollback({ creds, env, fetchFn: options.fetchFn });
   await safeSaveState(env, { lastError: null, lastFailedAt: null });
-  return result;
+  return { ...result, autoUpdatePaused: result.rolledBack ? await pauseAutoUpdate(env) : false };
 }
 
 export async function updateAutoUpdateConfig(env, patch, options = {}) {

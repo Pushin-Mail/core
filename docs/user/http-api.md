@@ -93,12 +93,12 @@ All `/system/update/*` endpoints return `Cache-Control: no-store`, require `ADMI
 
 | Method | Path | Behavior |
 |--------|------|----------|
-| `GET` | `/system/update/status` | Returns current build info, cached (15 min) or fresh (`?refresh=1`) Ed25519-verified latest release metadata, runtime adapter telemetry, auto-update config, and masked credential status. Also adds any Cloudflare Cron Trigger the running version is missing and reports the outcome in `provisioning` |
+| `GET` | `/system/update/status` | Returns current build info, cached (15 min) or fresh (`?refresh=1`) Ed25519-verified latest release metadata, runtime adapter telemetry, auto-update config, and masked credential status. On Cloudflare Workers running a released build, also adds required Cron Triggers not yet recorded as present (`?refresh=1` re-checks them) and reports the outcome in `provisioning` |
 | `POST` | `/system/update/check` | Forces a fresh manifest fetch and Ed25519 signature verification |
 | `POST` | `/system/update/config` | Saves `autoUpdate`, `cadence` (`6h` / `daily` / `weekly`), `notifyOnSuccess`, and optional `credentials` (or `clearCredentials: true` / `useOnce: true`); dynamically syncs Cloudflare Cron Triggers when supported |
 | `POST` | `/system/update/credentials` | Saves updater credentials in a dedicated non-exported store key (vault-encrypted when `SECRET_VAULT_KEY` is set) or clears them (`{ "clear": true }`) |
 | `POST` | `/system/update/apply` | Verifies the signed manifest and SHA-256 artifact checksum, then applies the update via the active runtime adapter. Optional `{ "credentials": { ... } }` is used ephemerally and never persisted |
-| `POST` | `/system/update/rollback` | Rolls back to the previous working version on Cloudflare Workers or Node.js/Docker (returns `supported: false` with `dashboardUrl` on Vercel/Deno) |
+| `POST` | `/system/update/rollback` | Rolls back to the previous working version on Cloudflare Workers or Node.js/Docker and turns Auto-Update off, reported as `autoUpdatePaused` (returns `supported: false` with `dashboardUrl` on Vercel/Deno) |
 | `GET` / `POST` | `/system/update/cron` | Runs the scheduled auto-update check (respecting `autoUpdate` and the `lastFailedSha` circuit breaker) |
 
 ## Pipeline Diagnostics (`ADMIN_TOKEN`)

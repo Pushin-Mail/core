@@ -69,7 +69,7 @@ export default {
     } catch (err) {
       console.error("Scheduled email sync failed:", err);
     }
-    await provisionWorkerCrons(workerEnv, { background: true });
+    await provisionWorkerCrons(workerEnv, { background: true, firedCron: controller?.cron });
     if (controller?.cron === EMAIL_SYNC_CRON) return;
     try {
       await runScheduledUpdateCheck(workerEnv, { respectCadence: true });

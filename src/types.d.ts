@@ -582,7 +582,7 @@ export interface UpdateStatus {
     telemetry: Record<string, any> | null;
   };
   provisioning: {
-    status: "ready" | "needs_credentials" | "failed" | "not_applicable";
+    status: "ready" | "needs_credentials" | "failed" | "unverified" | "not_applicable";
     missingCredentials: string[];
     error: string | null;
   };

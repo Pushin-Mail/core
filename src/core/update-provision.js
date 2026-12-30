@@ -13,8 +13,12 @@ function buildProvisionResult(status, details = {}) {
   return { status, missingCredentials: [], error: null, ...details };
 }
 
+function recordedCrons(record) {
+  return Array.isArray(record?.crons) ? record.crons : [];
+}
+
 function hasProvisionedAll(record) {
-  return Array.isArray(record?.crons) && REQUIRED_WORKER_CRONS.every((cron) => record.crons.includes(cron));
+  return REQUIRED_WORKER_CRONS.every((cron) => recordedCrons(record).includes(cron));
 }
 
 function isBackingOff(record, nowMs) {
@@ -32,17 +36,23 @@ async function saveProvisionRecord(store, record) {
 
 export async function provisionWorkerCrons(env, options = {}) {
   const nowMs = typeof options.now === "number" ? options.now : Date.now();
-  if (!options.installing && !getCurrentBuildInfo(env).tracked) return buildProvisionResult("not_applicable");
-  const store = resolveStore(env);
-  if (!store) return buildProvisionResult("not_applicable");
-
+  let store = null;
   let record = null;
+  let recordLoaded = false;
   try {
+    if (!options.installing && !getCurrentBuildInfo(env).tracked) return buildProvisionResult("not_applicable");
+    store = resolveStore(env);
     const { nativeAdapter } = resolveUpdateAdapter(env, {});
-    if (!nativeAdapter.supportsDynamicSchedule || typeof nativeAdapter.syncSchedule !== "function") {
+    if (!store || !nativeAdapter.supportsDynamicSchedule || typeof nativeAdapter.syncSchedule !== "function") {
       return buildProvisionResult("not_applicable");
     }
     record = await store.getJson(UPDATE_PROVISION_KEY);
+    recordLoaded = true;
+    const firedCron = String(options.firedCron || "");
+    if (REQUIRED_WORKER_CRONS.includes(firedCron) && !recordedCrons(record).includes(firedCron)) {
+      record = { ...record, crons: [...recordedCrons(record), firedCron] };
+      await saveProvisionRecord(store, record);
+    }
     if (!options.force && hasProvisionedAll(record)) return buildProvisionResult("ready");
     if (options.background && isBackingOff(record, nowMs)) {
       return buildProvisionResult("failed", { error: record.error || null });
@@ -65,8 +75,8 @@ export async function provisionWorkerCrons(env, options = {}) {
     const error = getErrorMessage(err);
     if (options.background) {
       console.error("Cron provisioning failed:", error);
-      await saveProvisionRecord(store, { crons: Array.isArray(record?.crons) ? record.crons : [], failedAt: nowMs, error });
+      if (store && recordLoaded) await saveProvisionRecord(store, { crons: recordedCrons(record), failedAt: nowMs, error });
     }
-    return buildProvisionResult("failed", { error });
+    return buildProvisionResult(hasProvisionedAll(record) ? "unverified" : "failed", { error });
   }
 }
