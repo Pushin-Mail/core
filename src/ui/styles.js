@@ -194,6 +194,47 @@ export const settingsStyles = `
     font-weight: 600;
   }
   a.btn-link:hover { background: var(--primary-hover); }
+  a.btn-link.secondary { background: var(--secondary); }
+  a.btn-link.secondary:hover { background: var(--secondary-hover); }
+  .source-guide-box {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 10px 12px;
+    margin-top: 10px;
+  }
+  .source-guide-header {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin-bottom: 4px;
+  }
+  .oauth-setup-card {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 10px 12px;
+    margin-top: 10px;
+  }
+  .oauth-setup-card.needs-setup {
+    border-color: var(--warn-text);
+  }
+  .oauth-setup-card > summary {
+    cursor: pointer;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 8px;
+    font-size: 0.9rem;
+    font-weight: 600;
+    color: var(--text);
+    list-style: none;
+  }
+  .oauth-setup-card > summary::-webkit-details-marker { display: none; }
+  .oauth-setup-card[open] > summary { margin-bottom: 6px; }
   .section {
     background: var(--surface);
     border: 1px solid var(--border);

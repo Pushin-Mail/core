@@ -13,6 +13,7 @@ import { createZohoConnector } from "../src/connectors/email/zoho.js";
 import { discoverEmailProvider, parseAutoconfigXml } from "../src/connectors/email/discovery.js";
 import { createCloudflareImapTransport } from "../src/runtimes/cloudflare-imap-transport.js";
 import { createDenoImapTransport } from "../src/runtimes/deno-imap-transport.js";
+import { exchangeAuthorizationCode, pollMicrosoftDeviceCode, startMicrosoftDeviceCode } from "../src/connectors/email/oauth-flow.js";
 
 const mockTokenManager = { getAccessToken: async () => "access-tok" };
 
@@ -480,4 +481,65 @@ test("Cloudflare and Deno IMAP transports frame tagged responses over streams", 
   assert.equal(woke, false);
   assert.equal(destroyed, true);
   assert.ok(Date.now() - startedAt < 300);
+});
+
+test("Microsoft OAuth helpers append actionable hints for common AADSTS misconfiguration errors", async () => {
+  await assert.rejects(
+    () => startMicrosoftDeviceCode({
+      clientId: "ms-cid",
+      fetch: async () => new Response(JSON.stringify({
+        error: "invalid_client",
+        error_description: "AADSTS7000218: The request body must contain client_secret."
+      }), { status: 400 })
+    }),
+    /Allow public client flows/
+  );
+
+  await assert.rejects(
+    () => startMicrosoftDeviceCode({
+      clientId: "ms-cid",
+      fetch: async () => new Response(JSON.stringify({
+        error: "unauthorized_client",
+        error_description: "AADSTS50194: Application is not configured as a multi-tenant application."
+      }), { status: 400 })
+    }),
+    /personal Microsoft accounts/
+  );
+
+  const badId = await pollMicrosoftDeviceCode({
+    clientId: "wrong-id",
+    deviceCode: "dc-1",
+    fetch: async () => new Response(JSON.stringify({
+      error: "unauthorized_client",
+      error_description: "AADSTS700016: Application with identifier was not found."
+    }), { status: 400 })
+  });
+  assert.equal(badId.status, "error");
+  assert.match(badId.error, /Application \(client\) ID/);
+
+  const publicSecret = await pollMicrosoftDeviceCode({
+    clientId: "ms-cid",
+    deviceCode: "dc-1",
+    fetch: async () => new Response(JSON.stringify({
+      error: "invalid_client",
+      error_description: "AADSTS700025: Client is public so neither client_assertion nor client_secret should be presented."
+    }), { status: 400 })
+  });
+  assert.equal(publicSecret.status, "error");
+  assert.match(publicSecret.error, /must not send a Client Secret/);
+
+  await assert.rejects(
+    () => exchangeAuthorizationCode({
+      provider: "ms_graph",
+      clientId: "ms-cid",
+      code: "c1",
+      redirectUri: "https://ex.com/cb",
+      codeVerifier: "v1",
+      fetch: async () => new Response(JSON.stringify({
+        error: "invalid_client",
+        error_description: "AADSTS7000218: missing client_secret"
+      }), { status: 400 })
+    }),
+    /Allow public client flows/
+  );
 });

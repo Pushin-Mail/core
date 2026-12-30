@@ -100,6 +100,23 @@ export function buildAuthorizationUrl(options = {}) {
   return url.toString();
 }
 
+function appendMicrosoftErrorHint(detail) {
+  const text = String(detail || "");
+  if (/AADSTS7000218/i.test(text)) {
+    return `In Azure App registrations -> Authentication -> Advanced settings, enable "Allow public client flows" = Yes for Device Code, or add a Client Secret for Web PKCE. Details: ${text}`;
+  }
+  if (/AADSTS50194|AADSTS9002331/i.test(text)) {
+    return `Set Supported account types to "Accounts in any organizational directory and personal Microsoft accounts". Details: ${text}`;
+  }
+  if (/AADSTS700016/i.test(text)) {
+    return `Double-check that you pasted the Application (client) ID from the Azure Overview page. Details: ${text}`;
+  }
+  if (/AADSTS700025/i.test(text)) {
+    return `Public client flows such as Device Code must not send a Client Secret. Details: ${text}`;
+  }
+  return text;
+}
+
 export async function exchangeAuthorizationCode(options = {}) {
   const {
     provider,
@@ -128,7 +145,9 @@ export async function exchangeAuthorizationCode(options = {}) {
   });
   const data = await res.json().catch(() => null);
   if (!res.ok || !data?.access_token) {
-    throw new Error(`OAuth token exchange failed (${res.status}): ${data?.error_description || data?.error || "unknown"}`);
+    const rawDetail = data?.error_description || data?.error || "unknown";
+    const detail = provider === "ms_graph" ? appendMicrosoftErrorHint(rawDetail) : rawDetail;
+    throw new Error(`OAuth token exchange failed (${res.status}): ${detail}`);
   }
   const expiresIn = Number(data.expires_in) || 3600;
   return {
@@ -155,7 +174,8 @@ export async function startMicrosoftDeviceCode(options = {}) {
   });
   const data = await res.json().catch(() => null);
   if (!res.ok || !data?.device_code || !data?.user_code) {
-    throw new Error(`Microsoft device code failed (${res.status}): ${data?.error_description || data?.error || "unknown"}`);
+    const detail = appendMicrosoftErrorHint(data?.error_description || data?.error || "unknown");
+    throw new Error(`Microsoft device code failed (${res.status}): ${detail}`);
   }
   return {
     deviceCode: String(data.device_code),
@@ -200,7 +220,7 @@ export async function pollMicrosoftDeviceCode(options = {}) {
   if (code === "authorization_declined" || code === "access_denied") {
     return { status: "declined", error: "Microsoft sign-in was declined." };
   }
-  return { status: "error", error: data?.error_description || code || `HTTP ${res.status}` };
+  return { status: "error", error: appendMicrosoftErrorHint(data?.error_description || code || `HTTP ${res.status}`) };
 }
 
 const ENV_OAUTH_MAP = Object.freeze({

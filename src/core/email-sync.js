@@ -126,12 +126,13 @@ export async function createConnectorForSource(source, env, deps = {}) {
   const makeOAuthManager = async (provider) => {
     const appCfg = await resolveOAuthAppConfig(env, vault, provider, tenant);
     const endpoints = getOAuthEndpoints(provider, source.region || "com");
+    const isMsDeviceCode = provider === "ms_graph" && source.authMode === "oauth_device_code";
     return createOAuthTokenManager({
       vault,
       scope: credScope,
       tokenUrl: endpoints.tokenUrl,
       clientId: appCfg.clientId,
-      clientSecret: appCfg.clientSecret,
+      clientSecret: isMsDeviceCode ? "" : appCfg.clientSecret,
       fetch: fetchImpl
     });
   };

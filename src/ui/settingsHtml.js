@@ -5,6 +5,7 @@ import { settingsProfileScript } from "./profileScript.js";
 import { settingsTestPipelineScript } from "./testPipelineScript.js";
 import { settingsUpdateScript } from "./updateScript.js";
 import { settingsVaultSetupScript } from "./vaultSetupScript.js";
+import { settingsSourceGuidesScript } from "./sourceGuidesScript.js";
 import { settingsSourcesScript } from "./sourcesScript.js";
 import { settingsClientScript } from "./clientScript.js";
 
@@ -143,7 +144,8 @@ export const settingsHtml = `<!DOCTYPE html>
                 <button type="button" class="secondary small" id="sourceVaultJumpRoutingBtn">Cloudflare Email Routing</button>
               </div>
             </div>
-            <div class="inline-row" style="margin-top:8px;">
+            <label for="sourceEmailInput">Email Address (used to auto-detect provider and connect):</label>
+            <div class="inline-row" style="margin-top:4px;">
               <input type="email" id="sourceEmailInput" placeholder="you@gmail.com (auto-detect provider)">
               <button type="button" class="secondary" id="sourceDetectBtn">Detect</button>
             </div>
@@ -172,6 +174,14 @@ export const settingsHtml = `<!DOCTYPE html>
                 </select>
               </div>
               <div id="sourceFormWrap">
+                <div id="sourceFormGuideBox" class="source-guide-box">
+                  <div class="source-guide-header">
+                    <strong id="sourceFormGuideTitle">Where to get these values</strong>
+                    <a id="sourceFormGuideLink" class="btn-link hidden" target="_blank" rel="noopener noreferrer">Open setup page ↗</a>
+                  </div>
+                  <div class="hint" id="sourceFormGuideSummary"></div>
+                  <ol class="vault-steps" id="sourceFormGuideSteps"></ol>
+                </div>
                 <label id="sourcePasswordLabel">App Password:</label>
                 <input type="password" id="sourcePasswordInput" placeholder="16-char app password">
                 <details class="sub-details" id="sourceAdvancedDetails">
@@ -195,24 +205,42 @@ export const settingsHtml = `<!DOCTYPE html>
               </div>
               <div id="sourceOAuthWrap" class="hidden">
                 <div id="sourceGmailTestingWarn" class="test-result fail hidden">Google Cloud Testing mode expires refresh tokens every 7 days. For non-expiring personal Gmail setup, use App Password (IMAP).</div>
+                <details id="sourceOAuthCredsDetails" class="oauth-setup-card needs-setup" open>
+                  <summary><strong id="sourceOAuthSetupTitle">OAuth App Setup</strong><span id="sourceOAuthSetupBadge" class="badge warn">Setup required</span></summary>
+                  <div class="hint" id="sourceOAuthWhy"></div>
+                  <div class="btn-bar" id="sourceOAuthLinksBar"></div>
+                  <ol class="vault-steps" id="sourceOAuthSteps"></ol>
+                  <div id="sourceRedirectUriWrap">
+                    <label>OAuth Redirect URI:</label>
+                    <div class="token-display" id="sourceOAuthRedirectUri"></div>
+                    <button type="button" class="secondary small" id="sourceCopyRedirectBtn">Copy Redirect URI</button>
+                  </div>
+                  <div id="sourceHomepageUrlWrap" class="hidden">
+                    <label>Homepage URL:</label>
+                    <div class="token-display" id="sourceOAuthHomepageUrl"></div>
+                    <button type="button" class="secondary small" id="sourceCopyHomepageBtn">Copy Homepage URL</button>
+                  </div>
+                  <div class="row">
+                    <div><label id="sourceOAuthClientIdLabel" for="sourceOAuthClientIdInput">Client ID:</label><input type="text" id="sourceOAuthClientIdInput" placeholder="OAuth Client ID"></div>
+                    <div id="sourceOAuthSecretWrap"><label id="sourceOAuthSecretLabel" for="sourceOAuthSecretInput">Client Secret (optional):</label><input type="password" id="sourceOAuthSecretInput" placeholder="OAuth Client Secret"></div>
+                  </div>
+                  <div class="hint" id="sourceOAuthEnvHint"></div>
+                  <div class="btn-bar">
+                    <button type="button" class="secondary small" id="sourceSaveOAuthAppBtn">Save OAuth App</button>
+                    <button type="button" class="danger small hidden" id="sourceClearOAuthAppBtn">Remove Saved Credentials</button>
+                  </div>
+                  <div class="vault-alt-links" id="sourceOAuthAltRow">
+                    <span>Prefer not to register an OAuth app?</span>
+                    <button type="button" class="secondary small hidden" id="sourceOAuthSwitchAltModeBtn"></button>
+                    <button type="button" class="secondary small" id="sourceOAuthJumpForwardBtn">Use Email Forwarding Instead</button>
+                  </div>
+                </details>
                 <div class="btn-bar">
-                  <span id="sourceOAuthStatusBadge" class="badge warn">Client ID required</span>
+                  <span id="sourceOAuthStatusBadge" class="badge warn">Setup required — Client ID missing</span>
                   <button type="button" id="sourceOAuthActionBtn">Sign In</button>
                 </div>
+                <div class="hint hidden" id="sourceOAuthBlockedHint">Complete the one-time OAuth App setup above and click Save OAuth App to enable sign-in.</div>
                 <div class="hint hidden" id="sourceVaultOAuthHint">Set <code>SECRET_VAULT_KEY</code> above to enable saving OAuth credentials.</div>
-                <div id="sourceRedirectUriWrap">
-                  <label>OAuth Redirect URI:</label>
-                  <div class="token-display" id="sourceOAuthRedirectUri"></div>
-                  <button type="button" class="secondary small" id="sourceCopyRedirectBtn">Copy Redirect URI</button>
-                </div>
-                <details class="sub-details">
-                  <summary>BYO OAuth App Credentials</summary>
-                  <div class="row">
-                    <div><label>Client ID:</label><input type="text" id="sourceOAuthClientIdInput" placeholder="OAuth Client ID"></div>
-                    <div><label>Client Secret (optional):</label><input type="password" id="sourceOAuthSecretInput" placeholder="OAuth Client Secret"></div>
-                  </div>
-                  <button type="button" class="secondary small" id="sourceSaveOAuthAppBtn">Save OAuth App</button>
-                </details>
                 <div id="sourceDeviceBox" class="notification-target hidden">
                   <div class="hint">Visit <a id="sourceDeviceLink" href="https://microsoft.com/devicelogin" target="_blank" rel="noopener noreferrer">microsoft.com/devicelogin</a> and enter this code:</div>
                   <div class="token-display" id="sourceDeviceCode"></div>
@@ -230,10 +258,12 @@ export const settingsHtml = `<!DOCTYPE html>
         <div class="tab-panel hidden" id="guideTabWebhook">
           <ol>
             <li>Create a free inbound address on <a href="https://www.cloudmailin.com" target="_blank" rel="noopener noreferrer"><strong>CloudMailin</strong></a> or <a href="https://resend.com/docs/dashboard/receiving/introduction" target="_blank" rel="noopener noreferrer"><strong>Resend Inbound</strong></a>.</li>
-            <li>Set the forwarding webhook target URL to:</li>
+            <li>Set the forwarding webhook target URL to:
+              <div class="token-display" id="quickIngestUrl"></div>
+              <button type="button" class="small" id="quickCopyIngest">Copy Webhook URL</button>
+            </li>
+            <li>Forward emails from <a href="https://outlook.live.com/mail/0/options/mail/forwarding" target="_blank" rel="noopener noreferrer"><strong>Outlook.com Forwarding</strong></a> or <a href="https://mail.google.com/mail/u/0/#settings/fwdandpop" target="_blank" rel="noopener noreferrer"><strong>Gmail Forwarding</strong></a> to that inbound address.</li>
           </ol>
-          <div class="token-display" id="quickIngestUrl"></div>
-          <button type="button" class="small" id="quickCopyIngest">Copy Webhook URL</button>
         </div>
         <div class="tab-panel hidden" id="guideTabRouting">
           <ol>
@@ -518,6 +548,7 @@ ${settingsProfileScript}
 ${settingsTestPipelineScript}
 ${settingsUpdateScript}
 ${settingsVaultSetupScript}
+${settingsSourceGuidesScript}
 ${settingsSourcesScript}
 ${settingsClientScript}</script>
 </body>
