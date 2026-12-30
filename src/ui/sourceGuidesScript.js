@@ -241,23 +241,27 @@ export const settingsSourceGuidesScript = `
         ],
         envIdVar: 'MS_GRAPH_OAUTH_CLIENT_ID',
         envSecretVar: '',
+        envTenantVar: 'MS_GRAPH_OAUTH_TENANT_ID',
         showRedirectUri: false,
         showHomepageUrl: false,
         showSecretField: false,
+        showTenantField: true,
         secretRequired: false,
         clientIdLabel: 'Application (client) ID:',
         clientIdPlaceholder: 'xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx',
         secretLabel: '',
         secretPlaceholder: '',
+        tenantLabel: 'Directory (tenant) ID (optional — single-tenant work/school apps):',
+        tenantPlaceholder: 'Leave blank for common, or paste org tenant GUID / domain',
         altMode: '',
         altModeLabel: '',
         steps: [
           ['Open ', { label: 'Azure App Registrations', href: AZURE_APP_REG_URL }, ' (or ', { label: 'Microsoft Entra', href: ENTRA_PORTAL_URL }, '). If ', { tag: 'strong', text: '+ New registration' }, ' says creating apps outside a directory has been deprecated, switch to an existing org/school directory via the top-right ', { tag: 'strong', text: 'Directories + subscriptions' }, ' icon, or ', { label: 'sign up for Azure Free', href: AZURE_FREE_URL }, ' (Entra ID App Registrations are $0, card required for identity verification) — or skip Azure and use ', { label: 'Outlook.com Forwarding', href: OUTLOOK_FORWARDING_URL }, '.'],
-          ['Inside your directory, click ', { tag: 'strong', text: '+ New registration' }, '. Name it ', { tag: 'code', text: 'Pushin Mail' }, ', select ', { tag: 'strong', text: 'Accounts in any organizational directory and personal Microsoft accounts' }, ', and leave Redirect URI blank.'],
-          ['On the app ', { tag: 'strong', text: 'Overview' }, ' page, copy the ', { tag: 'strong', text: 'Application (client) ID' }, ' (a GUID like ', { tag: 'code', text: 'xxxxxxxx-xxxx-...' }, ').'],
+          ['Inside your directory, click ', { tag: 'strong', text: '+ New registration' }, '. Name it ', { tag: 'code', text: 'Pushin Mail' }, ', select ', { tag: 'strong', text: 'Accounts in any organizational directory and personal Microsoft accounts' }, ' (or ', { tag: 'strong', text: 'Accounts in this organizational directory only' }, ' for a single-tenant work/school app), and leave Redirect URI blank.'],
+          ['On the app ', { tag: 'strong', text: 'Overview' }, ' page, copy the ', { tag: 'strong', text: 'Application (client) ID' }, ' (a GUID like ', { tag: 'code', text: 'xxxxxxxx-xxxx-...' }, '). For a single-tenant work/school app, also copy the ', { tag: 'strong', text: 'Directory (tenant) ID' }, ' and paste it below (leave blank for personal or multi-tenant apps).'],
           ['Open ', { tag: 'strong', text: 'Authentication → Advanced settings → Allow public client flows' }, ', set ', { tag: 'strong', text: 'Enable the following mobile and desktop flows' }, ' to ', { tag: 'strong', text: 'Yes' }, ', and click ', { tag: 'strong', text: 'Save' }, '.'],
           ['Open ', { tag: 'strong', text: 'API permissions → Add a permission → Microsoft Graph → Delegated permissions' }, ' and add ', { tag: 'code', text: 'Mail.Read' }, ' and ', { tag: 'code', text: 'offline_access' }, '.'],
-          ['Paste the ', { tag: 'strong', text: 'Application (client) ID' }, ' below, click ', { tag: 'strong', text: 'Save OAuth App' }, ', then click ', { tag: 'strong', text: 'Sign in with Microsoft' }, '.']
+          ['Paste the ', { tag: 'strong', text: 'Application (client) ID' }, ' (and optional ', { tag: 'strong', text: 'Directory (tenant) ID' }, ') below, click ', { tag: 'strong', text: 'Save OAuth App' }, ', then click ', { tag: 'strong', text: 'Sign in with Microsoft' }, '.']
         ]
       };
     }
@@ -266,7 +270,7 @@ export const settingsSourceGuidesScript = `
       return {
         title: 'One-time setup: Azure App Registration (Redirect / PKCE)',
         why: hasBuiltInDevice
-          ? 'OAuth Redirect (PKCE) on your own domain requires your own Azure App Registration with the Redirect URI for this server (the built-in Microsoft OAuth app only supports Device Code). Switch to Device Code for zero-Azure sign-in, or register your own app inside a Microsoft Entra ID directory.'
+          ? 'OAuth Redirect (PKCE) on your own domain requires your own Azure App Registration with the Redirect URI for this server (the built-in Microsoft OAuth app only supports Device Code and Companion sign-in). Switch to Device Code for zero-Azure sign-in, or register your own app inside a Microsoft Entra ID directory.'
           : 'Use OAuth Redirect (PKCE) when your organization blocks Device Code flow. Registering an app requires a Microsoft Entra ID directory (an existing org/school directory or Azure signup with card verification). Personal accounts wanting zero Azure setup can use Outlook.com Email Forwarding instead.',
         portalLink: { label: 'Open Azure App Registrations ↗', href: AZURE_APP_REG_URL },
         extraLinks: [
@@ -276,22 +280,26 @@ export const settingsSourceGuidesScript = `
         ],
         envIdVar: 'MS_GRAPH_OAUTH_CLIENT_ID',
         envSecretVar: 'MS_GRAPH_OAUTH_CLIENT_SECRET',
+        envTenantVar: 'MS_GRAPH_OAUTH_TENANT_ID',
         showRedirectUri: true,
         showHomepageUrl: false,
         showSecretField: true,
+        showTenantField: true,
         secretRequired: false,
         clientIdLabel: 'Application (client) ID:',
         clientIdPlaceholder: 'xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx',
         secretLabel: 'Client Secret Value (Web apps; omit only for Mobile/Desktop public clients):',
         secretPlaceholder: 'Paste secret Value (not Secret ID)',
+        tenantLabel: 'Directory (tenant) ID (optional — single-tenant work/school apps):',
+        tenantPlaceholder: 'Leave blank for common, or paste org tenant GUID / domain',
         altMode: 'oauth_device_code',
         altModeLabel: hasBuiltInDevice ? 'Switch to Device Code (Built-in — No Setup)' : 'Switch to Device Code (Simpler)',
         steps: [
-          ['Open ', { label: 'Azure App Registrations', href: AZURE_APP_REG_URL }, ' inside a Microsoft Entra ID directory (if ', { tag: 'strong', text: '+ New registration' }, ' says creating apps outside a directory is deprecated, switch via the top-right ', { tag: 'strong', text: 'Directories + subscriptions' }, ' icon, ', { label: 'sign up for Azure Free', href: AZURE_FREE_URL }, ', or skip Azure with ', { label: 'Outlook.com Forwarding', href: OUTLOOK_FORWARDING_URL }, '), then click ', { tag: 'strong', text: '+ New registration' }, ' and select ', { tag: 'strong', text: 'Accounts in any organizational directory and personal Microsoft accounts' }, '.'],
+          ['Open ', { label: 'Azure App Registrations', href: AZURE_APP_REG_URL }, ' inside a Microsoft Entra ID directory (if ', { tag: 'strong', text: '+ New registration' }, ' says creating apps outside a directory is deprecated, switch via the top-right ', { tag: 'strong', text: 'Directories + subscriptions' }, ' icon, ', { label: 'sign up for Azure Free', href: AZURE_FREE_URL }, ', or skip Azure with ', { label: 'Outlook.com Forwarding', href: OUTLOOK_FORWARDING_URL }, '), then click ', { tag: 'strong', text: '+ New registration' }, ' and select ', { tag: 'strong', text: 'Accounts in any organizational directory and personal Microsoft accounts' }, ' (or ', { tag: 'strong', text: 'Accounts in this organizational directory only' }, ' for a single-tenant work/school app).'],
           ['Under ', { tag: 'strong', text: 'Redirect URI' }, ', choose ', { tag: 'strong', text: 'Web' }, ' (or ', { tag: 'strong', text: 'Mobile and desktop applications' }, ' for a public client) and paste the Redirect URI shown below: ', { tag: 'code', text: redirectUri || '' }, '.'],
           ['For ', { tag: 'strong', text: 'Web' }, ' apps, open ', { tag: 'strong', text: 'Certificates & secrets → Client secrets → + New client secret' }, ' and copy the secret ', { tag: 'strong', text: 'Value' }, ' (not the Secret ID). Omit only for Mobile/Desktop public clients.'],
           ['Open ', { tag: 'strong', text: 'API permissions → Add a permission → Microsoft Graph → Delegated permissions' }, ' and add ', { tag: 'code', text: 'Mail.Read' }, ' and ', { tag: 'code', text: 'offline_access' }, '.'],
-          ['Copy the ', { tag: 'strong', text: 'Application (client) ID' }, ' from ', { tag: 'strong', text: 'Overview' }, ', paste it (and the secret Value if Web) below, and click ', { tag: 'strong', text: 'Save OAuth App' }, '.']
+          ['Copy the ', { tag: 'strong', text: 'Application (client) ID' }, ' from ', { tag: 'strong', text: 'Overview' }, ' (plus ', { tag: 'strong', text: 'Directory (tenant) ID' }, ' if single-tenant), paste them (and the secret Value if Web) below, and click ', { tag: 'strong', text: 'Save OAuth App' }, '. Saving a Client ID and Directory (tenant) ID with a blank secret also applies to Device Code and Companion sign-in (', { tag: 'code', text: 'connect-outlook' }, ').']
         ]
       };
     }
@@ -306,9 +314,11 @@ export const settingsSourceGuidesScript = `
         ],
         envIdVar: 'GMAIL_OAUTH_CLIENT_ID',
         envSecretVar: 'GMAIL_OAUTH_CLIENT_SECRET',
+        envTenantVar: '',
         showRedirectUri: true,
         showHomepageUrl: false,
         showSecretField: true,
+        showTenantField: false,
         secretRequired: true,
         clientIdLabel: 'Client ID:',
         clientIdPlaceholder: '1234567890-xxx.apps.googleusercontent.com',
@@ -318,10 +328,10 @@ export const settingsSourceGuidesScript = `
         altModeLabel: 'Switch to App Password (Recommended)',
         steps: [
           ['Open ', { label: 'Enable Gmail API', href: 'https://console.cloud.google.com/apis/library/gmail.googleapis.com' }, ' in Google Cloud and click ', { tag: 'strong', text: 'Enable' }, '.'],
-          ['Open the ', { label: 'OAuth Consent Screen', href: 'https://console.cloud.google.com/apis/credentials/consent' }, ', add scope ', { tag: 'code', text: 'https://www.googleapis.com/auth/gmail.readonly' }, ', and add your email under ', { tag: 'strong', text: 'Test users' }, '.'],
+          ['Open the ', { label: 'OAuth Consent Screen', href: 'https://console.cloud.google.com/apis/credentials/consent' }, ', add scope ', { tag: 'code', text: 'https://www.googleapis.com/auth/gmail.readonly' }, ', and add your email under ', { tag: 'strong', text: 'Test users' }, ' (Google Workspace orgs can pick ', { tag: 'strong', text: 'Internal' }, ' to avoid the 7-day Testing-mode expiry).'],
           ['Open ', { label: 'Credentials', href: 'https://console.cloud.google.com/apis/credentials' }, ' → ', { tag: 'strong', text: 'Create Credentials → OAuth client ID → Web application' }, '.'],
           ['Under ', { tag: 'strong', text: 'Authorized redirect URIs' }, ', add the Redirect URI copied below.'],
-          ['Copy both the ', { tag: 'strong', text: 'Client ID' }, ' and ', { tag: 'strong', text: 'Client Secret' }, ' (', { tag: 'code', text: 'GOCSPX-...' }, '), paste them below, and click ', { tag: 'strong', text: 'Save OAuth App' }, '.']
+          ['Copy both the ', { tag: 'strong', text: 'Client ID' }, ' and ', { tag: 'strong', text: 'Client Secret' }, ' (', { tag: 'code', text: 'GOCSPX-...' }, '), paste them below, and click ', { tag: 'strong', text: 'Save OAuth App' }, '. If your Workspace blocks OAuth and App Passwords, open the ', { tag: 'strong', text: 'Forwarding Webhook' }, ' tab → ', { tag: 'strong', text: 'Google Apps Script' }, '.']
         ]
       };
     }
@@ -334,9 +344,11 @@ export const settingsSourceGuidesScript = `
         extraLinks: [],
         envIdVar: 'ZOHO_OAUTH_CLIENT_ID',
         envSecretVar: 'ZOHO_OAUTH_CLIENT_SECRET',
+        envTenantVar: '',
         showRedirectUri: true,
         showHomepageUrl: true,
         showSecretField: true,
+        showTenantField: false,
         secretRequired: true,
         clientIdLabel: 'Zoho Client ID:',
         clientIdPlaceholder: '1000.XXXXXXXXXXXX',
@@ -362,9 +374,11 @@ export const settingsSourceGuidesScript = `
         ],
         envIdVar: 'FASTMAIL_OAUTH_CLIENT_ID',
         envSecretVar: 'FASTMAIL_OAUTH_CLIENT_SECRET',
+        envTenantVar: '',
         showRedirectUri: true,
         showHomepageUrl: false,
         showSecretField: true,
+        showTenantField: false,
         secretRequired: false,
         clientIdLabel: 'Fastmail OAuth Client ID:',
         clientIdPlaceholder: 'Registered Fastmail Client ID',
@@ -385,9 +399,11 @@ export const settingsSourceGuidesScript = `
       extraLinks: [],
       envIdVar: '',
       envSecretVar: '',
+      envTenantVar: '',
       showRedirectUri: true,
       showHomepageUrl: false,
       showSecretField: true,
+      showTenantField: false,
       secretRequired: false,
       clientIdLabel: 'Client ID:',
       clientIdPlaceholder: 'OAuth Client ID',

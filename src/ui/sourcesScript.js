@@ -12,6 +12,7 @@ export const settingsSourcesScript = `
   let activeReconnectId = '';
   let lastOAuthProviderKey = '';
   let lastOAuthDetailsKey = '';
+  let lastPrefilledTenantKey = '';
   let activeOAuthGuide = null;
 
   const QUICK_PROVIDER_IDS = ['gmail', 'outlook', 'icloud', 'yahoo', 'aol', 'fastmail', 'zoho', 'proton_bridge', 'custom_imap', 'custom_jmap'];
@@ -65,7 +66,7 @@ export const settingsSourcesScript = `
   };
 
   const COMPANION_HINTS = {
-    outlook: 'If your workplace blocks sign-in codes, run this on your computer. It opens Microsoft sign-in in your browser and asks for your admin token. If you registered your own Azure app, first add http://localhost under Authentication → Mobile and desktop applications.',
+    outlook: 'If your workplace blocks sign-in codes, run this on your computer. It opens Microsoft sign-in in your browser and asks for your admin token. Using your own org Entra app? Save its Client ID and Directory (tenant) ID under "Your own OAuth app" and add http://localhost under Authentication → Mobile and desktop applications.',
     fastmail: 'To sign in with Fastmail instead of a token, run this on your computer. It opens Fastmail in your browser and asks for your admin token. Fastmail has no read-only sign-in, so this grants full access to your mailbox, although Pushin Mail only reads it. For read-only access, use a token.'
   };
 
@@ -266,9 +267,13 @@ export const settingsSourcesScript = `
     if (lastOAuthProviderKey && lastOAuthProviderKey !== oauthKey) {
       el('sourceOAuthClientIdInput').value = '';
       el('sourceOAuthSecretInput').value = '';
+      const tenantInputEl = el('sourceOAuthTenantInput');
+      if (tenantInputEl) tenantInputEl.value = '';
+      lastPrefilledTenantKey = '';
     }
     lastOAuthProviderKey = oauthKey;
     const appMeta = sourceOAuthApps[oauthKey] || { configured: false, source: 'none' };
+    const hasTenantError = Boolean(appMeta.tenantIdError);
     const modeAllowsBuiltIn = !(oauthKey === 'ms_graph' && selectedAuthMode === 'oauth_pkce');
     const builtInAvailableForAltMode = Boolean(oauthKey === 'ms_graph' && selectedAuthMode === 'oauth_pkce' && appMeta.source === 'builtin');
     const configured = Boolean(appMeta.configured && (appMeta.source !== 'builtin' || modeAllowsBuiltIn));
@@ -283,7 +288,7 @@ export const settingsSourcesScript = `
           : 'Personal @hotmail.com / @outlook.com note: Microsoft blocks "+ New registration" outside a Microsoft Entra ID directory (Azure signup requires a card for verification; M365 Developer Program is restricted). Want zero Azure setup? Click "Use Email Forwarding Instead" below.';
       } else if (preset.id === 'outlook' && effectiveSource === 'builtin') {
         outlookNotice.className = 'test-result info';
-        outlookNotice.textContent = 'You will get a short code to enter on the Microsoft sign-in page. Microsoft may mark Pushin Mail as "Unverified"; it only asks to read your mail.';
+        outlookNotice.textContent = 'You will get a short code to enter on the Microsoft sign-in page. Microsoft may mark Pushin Mail as "Unverified"; it only asks to read your mail. Work or school blocking codes or unverified apps? Open "Other ways to connect" below for Companion sign-in or your own org Entra app.';
       } else {
         outlookNotice.className = 'test-result warn hidden';
         outlookNotice.textContent = '';
@@ -296,14 +301,14 @@ export const settingsSourcesScript = `
     activeOAuthGuide = guide;
 
     const details = el('sourceOAuthCredsDetails');
-    const detailsKey = oauthKey + ':' + selectedAuthMode + ':' + (configured ? '1' : '0');
+    const detailsKey = oauthKey + ':' + selectedAuthMode + ':' + (configured ? '1' : '0') + ':' + (hasTenantError ? 'err' : 'ok');
     if (details) {
       if (detailsKey !== lastOAuthDetailsKey) {
-        details.open = !configured;
+        details.open = !configured || hasTenantError;
         lastOAuthDetailsKey = detailsKey;
       }
-      details.className = configured ? 'sub-details oauth-setup-card' : 'oauth-setup-card needs-setup';
-      details.classList.toggle('hidden', effectiveSource === 'builtin');
+      details.className = configured && !hasTenantError ? 'sub-details oauth-setup-card' : 'oauth-setup-card needs-setup';
+      details.classList.toggle('hidden', effectiveSource === 'builtin' && !hasTenantError);
     }
     if (guide) {
       el('sourceOAuthSetupTitle').textContent = guide.title;
@@ -323,11 +328,25 @@ export const settingsSourcesScript = `
       el('sourceRedirectUriWrap').classList.toggle('hidden', !guide.showRedirectUri);
       el('sourceHomepageUrlWrap').classList.toggle('hidden', !guide.showHomepageUrl);
       el('sourceOAuthSecretWrap').classList.toggle('hidden', !guide.showSecretField);
+      el('sourceOAuthTenantWrap')?.classList.toggle('hidden', !guide.showTenantField);
       el('sourceOAuthClientIdLabel').textContent = guide.clientIdLabel;
       el('sourceOAuthClientIdInput').placeholder = guide.clientIdPlaceholder;
       if (guide.showSecretField) {
         el('sourceOAuthSecretLabel').textContent = guide.secretLabel;
         el('sourceOAuthSecretInput').placeholder = guide.secretPlaceholder;
+      }
+      if (guide.showTenantField) {
+        const tenantLabelEl = el('sourceOAuthTenantLabel');
+        const tenantInputEl = el('sourceOAuthTenantInput');
+        if (tenantLabelEl && guide.tenantLabel) tenantLabelEl.textContent = guide.tenantLabel;
+        if (tenantInputEl && guide.tenantPlaceholder) tenantInputEl.placeholder = guide.tenantPlaceholder;
+        const tenantPrefillKey = oauthKey + ':' + effectiveSource + ':' + (appMeta.tenantId || '');
+        if (tenantInputEl && tenantPrefillKey !== lastPrefilledTenantKey) {
+          lastPrefilledTenantKey = tenantPrefillKey;
+          if (effectiveSource === 'vault' && appMeta.tenantId && !tenantInputEl.value) {
+            tenantInputEl.value = appMeta.tenantId;
+          }
+        }
       }
       const envHint = el('sourceOAuthEnvHint');
       if (envHint) {
@@ -336,7 +355,7 @@ export const settingsSourcesScript = `
         } else if (effectiveSource === 'builtin') {
           envHint.textContent = 'Using built-in Pushin Mail Client ID. Save your own Client ID above (or set ' + (guide.envIdVar || 'MS_GRAPH_OAUTH_CLIENT_ID') + ') to override.';
         } else if (guide.envIdVar) {
-          envHint.textContent = 'Server admins can also set ' + guide.envIdVar + (guide.envSecretVar ? ' and ' + guide.envSecretVar : '') + ' as environment secrets.';
+          envHint.textContent = 'Server admins can also set ' + guide.envIdVar + (guide.envSecretVar ? ' and ' + guide.envSecretVar : '') + (guide.envTenantVar ? ' (optional ' + guide.envTenantVar + ')' : '') + ' as environment secrets.';
         } else {
           envHint.textContent = '';
         }
@@ -351,25 +370,28 @@ export const settingsSourcesScript = `
       el('sourceRedirectUriWrap').classList.toggle('hidden', selectedAuthMode === 'oauth_device_code');
       el('sourceHomepageUrlWrap').classList.add('hidden');
       el('sourceOAuthSecretWrap').classList.toggle('hidden', selectedAuthMode === 'oauth_device_code');
+      el('sourceOAuthTenantWrap')?.classList.toggle('hidden', oauthKey !== 'ms_graph');
     }
 
     el('sourceOAuthRedirectUri').textContent = redirectUri;
     el('sourceOAuthHomepageUrl').textContent = window.location.origin;
 
+    const tenantSuffix = appMeta.tenantId ? (', tenant ' + appMeta.tenantId) : '';
     let statusText = 'Setup required — Client ID missing';
-    if (effectiveSource === 'builtin') statusText = 'Built-in OAuth App ready';
-    else if (effectiveSource === 'env') statusText = 'Configured via env (' + (appMeta.clientIdPreview || 'set') + ')';
-    else if (effectiveSource === 'vault') statusText = 'Saved (' + (appMeta.clientIdPreview || 'set') + (appMeta.hasSecret ? ', secret set' : '') + ')';
+    if (hasTenantError) statusText = 'Invalid Directory (tenant) ID — fix or clear credentials';
+    else if (effectiveSource === 'builtin') statusText = 'Built-in OAuth App ready';
+    else if (effectiveSource === 'env') statusText = 'Configured via env (' + (appMeta.clientIdPreview || 'set') + tenantSuffix + ')';
+    else if (effectiveSource === 'vault') statusText = 'Saved (' + (appMeta.clientIdPreview || 'set') + (appMeta.hasSecret ? ', secret set' : '') + tenantSuffix + ')';
     else if (builtInAvailableForAltMode) statusText = 'Setup required for PKCE — or switch to built-in Device Code';
 
     const statusBadge = el('sourceOAuthStatusBadge');
     statusBadge.textContent = statusText;
-    statusBadge.className = 'badge ' + (configured ? 'ok' : 'warn');
-    statusBadge.classList.toggle('hidden', effectiveSource === 'builtin');
+    statusBadge.className = 'badge ' + (hasTenantError ? 'err' : (configured ? 'ok' : 'warn'));
+    statusBadge.classList.toggle('hidden', effectiveSource === 'builtin' && !hasTenantError);
     const setupBadge = el('sourceOAuthSetupBadge');
     if (setupBadge) {
-      setupBadge.textContent = configured ? ('Ready (' + effectiveSource + ')') : 'Setup required';
-      setupBadge.className = 'badge ' + (configured ? 'ok' : 'warn');
+      setupBadge.textContent = hasTenantError ? 'Invalid tenant' : (configured ? ('Ready (' + effectiveSource + ')') : 'Setup required');
+      setupBadge.className = 'badge ' + (hasTenantError ? 'err' : (configured ? 'ok' : 'warn'));
     }
 
     const actionText = selectedAuthMode === 'oauth_device_code'
@@ -377,14 +399,16 @@ export const settingsSourcesScript = `
       : ('Sign in with ' + preset.label.split(' / ')[0]);
     if (oauthBtn) {
       oauthBtn.textContent = actionText;
-      oauthBtn.disabled = !vaultReady || !configured;
-      oauthBtn.title = !vaultReady ? vaultDisabledTitle : (!configured ? 'Save an OAuth Client ID in the setup section above first' : '');
+      oauthBtn.disabled = !vaultReady || !configured || hasTenantError;
+      oauthBtn.title = !vaultReady ? vaultDisabledTitle : (hasTenantError ? appMeta.tenantIdError : (!configured ? 'Save an OAuth Client ID in the setup section above first' : ''));
     }
     if (blockedHint) blockedHint.classList.toggle('hidden', !vaultReady || configured);
 
     const fieldsLocked = !vaultReady || effectiveSource === 'env';
     el('sourceOAuthClientIdInput').disabled = fieldsLocked;
     el('sourceOAuthSecretInput').disabled = fieldsLocked;
+    const tenantInputEl = el('sourceOAuthTenantInput');
+    if (tenantInputEl) tenantInputEl.disabled = fieldsLocked;
     if (saveOAuthBtn) {
       saveOAuthBtn.disabled = fieldsLocked;
       saveOAuthBtn.title = !vaultReady ? vaultDisabledTitle : (effectiveSource === 'env' ? 'Pinned via environment secret' : '');
@@ -706,7 +730,10 @@ export const settingsSourcesScript = `
       const clientId = el('sourceOAuthClientIdInput').value.trim();
       const rawSecret = el('sourceOAuthSecretInput').value.trim();
       const showSecret = activeOAuthGuide ? Boolean(activeOAuthGuide.showSecretField) : (selectedAuthMode !== 'oauth_device_code');
+      const showTenant = activeOAuthGuide ? Boolean(activeOAuthGuide.showTenantField) : (oauthKey === 'ms_graph');
       const clientSecret = showSecret ? rawSecret : '';
+      const rawTenant = el('sourceOAuthTenantInput')?.value?.trim() || '';
+      const tenantId = showTenant ? rawTenant : '';
       if (!clientId) {
         renderSourceNotice('Enter a Client ID first before saving.', false);
         return;
@@ -720,12 +747,16 @@ export const settingsSourcesScript = `
         body: JSON.stringify({
           provider: oauthKey,
           clientId,
-          clientSecret
+          clientSecret,
+          ...(tenantId ? { tenantId } : {})
         })
       });
       if (!res.ok) { renderSourceNotice('Could not save OAuth app: ' + (res.data?.error || res.status), false); return; }
       el('sourceOAuthClientIdInput').value = '';
       el('sourceOAuthSecretInput').value = '';
+      const tenantInputEl = el('sourceOAuthTenantInput');
+      if (tenantInputEl) tenantInputEl.value = '';
+      lastPrefilledTenantKey = '';
       sourceOAuthApps = res.data.oauthApps || sourceOAuthApps;
       renderSignInCard();
       renderSourceNotice('OAuth app saved encrypted! Click "' + el('sourceOAuthActionBtn').textContent + '" below to sign in.', true);
@@ -741,6 +772,9 @@ export const settingsSourcesScript = `
         if (!res.ok) { renderSourceNotice('Could not remove OAuth app: ' + (res.data?.error || res.status), false); return; }
         el('sourceOAuthClientIdInput').value = '';
         el('sourceOAuthSecretInput').value = '';
+        const tenantInputEl = el('sourceOAuthTenantInput');
+        if (tenantInputEl) tenantInputEl.value = '';
+        lastPrefilledTenantKey = '';
         sourceOAuthApps = res.data.oauthApps || sourceOAuthApps;
         renderSignInCard();
         renderSourceNotice('Saved OAuth app credentials removed.', true);

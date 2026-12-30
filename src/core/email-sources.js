@@ -1,7 +1,7 @@
 import { resolveTenantContext, tenantScopeKey } from "./context.js";
 import { resolveSecretVault } from "./secret-vault.js";
 import { resolveStore } from "./store.js";
-import { resolveOAuthAppConfig } from "../connectors/email/oauth-flow.js";
+import { normalizeMicrosoftTenantId, resolveOAuthAppConfig } from "../connectors/email/oauth-flow.js";
 import { buildCursorKey } from "./sync-stores.js";
 
 export const EMAIL_SOURCE_TENANTS_KEY = "email-sources:tenants";
@@ -226,9 +226,10 @@ export async function saveOAuthAppCredentials(env, provider, creds, tenant) {
   const clientId = String(creds?.clientId || "").trim();
   const clientSecret = String(creds?.clientSecret || "").trim();
   if (!clientId) throw Object.assign(new Error("clientId is required"), { statusCode: 400 });
+  const tenantId = key === "ms_graph" ? normalizeMicrosoftTenantId(creds?.tenantId) : "";
   await vault.setSecret(
     { tenant: resolveTenantContext(tenant), provider: "oauth-app", accountId: key, name: "app" },
-    { clientId, clientSecret }
+    { clientId, clientSecret, ...(tenantId ? { tenantId } : {}) }
   );
 }
 
@@ -249,7 +250,9 @@ export async function getMaskedOAuthAppSummary(env, tenant) {
       configured: Boolean(cfg.clientId),
       source: cfg.source,
       hasSecret: Boolean(cfg.clientSecret),
-      clientIdPreview: cfg.clientId ? `${cfg.clientId.slice(0, 6)}…` : ""
+      clientIdPreview: cfg.clientId ? `${cfg.clientId.slice(0, 6)}…` : "",
+      ...(cfg.tenantId ? { tenantId: cfg.tenantId } : {}),
+      ...(cfg.tenantIdError ? { tenantIdError: cfg.tenantIdError } : {})
     };
   }
   return out;

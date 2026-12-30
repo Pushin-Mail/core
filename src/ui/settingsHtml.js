@@ -224,6 +224,10 @@ export const settingsHtml = `<!DOCTYPE html>
                     <div><label id="sourceOAuthClientIdLabel" for="sourceOAuthClientIdInput">Client ID:</label><input type="text" id="sourceOAuthClientIdInput" placeholder="OAuth Client ID"></div>
                     <div id="sourceOAuthSecretWrap"><label id="sourceOAuthSecretLabel" for="sourceOAuthSecretInput">Client Secret (optional):</label><input type="password" id="sourceOAuthSecretInput" placeholder="OAuth Client Secret"></div>
                   </div>
+                  <div id="sourceOAuthTenantWrap" class="hidden">
+                    <label id="sourceOAuthTenantLabel" for="sourceOAuthTenantInput">Directory (tenant) ID (optional — for single-tenant org apps):</label>
+                    <input type="text" id="sourceOAuthTenantInput" placeholder="Leave blank for common, or paste org tenant GUID / domain">
+                  </div>
                   <div class="hint" id="sourceOAuthEnvHint"></div>
                   <div class="btn-bar">
                     <button type="button" class="secondary small" id="sourceSaveOAuthAppBtn">Save OAuth App</button>
@@ -280,6 +284,31 @@ export const settingsHtml = `<!DOCTYPE html>
             </li>
             <li>Forward emails from <a href="https://outlook.live.com/mail/0/options/mail/forwarding" target="_blank" rel="noopener noreferrer"><strong>Outlook.com Forwarding</strong></a> or <a href="https://mail.google.com/mail/u/0/#settings/fwdandpop" target="_blank" rel="noopener noreferrer"><strong>Gmail Forwarding</strong></a> to that inbound address.</li>
           </ol>
+          <details class="sub-details" id="orgWebhookRecipesDetails">
+            <summary>Work or school blocks external forwarding? Use Google Apps Script or Power Automate</summary>
+            <div class="hint">These run inside your Google Workspace or Microsoft 365 account using official first-party connectors and POST new emails to your protected Message Webhook URL (confirm your organization allows outbound webhooks to your server).</div>
+            <label>Message Webhook URL (<code>POST /inbound/message</code>):</label>
+            <div class="token-display" id="quickMessageIngestUrl"></div>
+            <button type="button" class="secondary small" id="quickCopyMessageIngest">Copy Message Webhook URL</button>
+            <details class="sub-details" id="appsScriptRecipeDetails">
+              <summary>Google Workspace / Gmail: Google Apps Script</summary>
+              <ol class="vault-steps">
+                <li>Open <a href="https://script.google.com" target="_blank" rel="noopener noreferrer">Google Apps Script ↗</a> and create a new project.</li>
+                <li>Paste the script below, run <code>pollInboxToPushinMail</code> once to authorize Gmail access, then open <strong>Triggers → Add Trigger</strong> and schedule it every 5 minutes.</li>
+              </ol>
+              <pre class="token-display" id="appsScriptTemplate" style="white-space:pre-wrap;"></pre>
+              <button type="button" class="secondary small" id="copyAppsScriptBtn">Copy Apps Script</button>
+            </details>
+            <details class="sub-details" id="powerAutomateRecipeDetails">
+              <summary>Microsoft 365 / Outlook: Power Automate</summary>
+              <ol class="vault-steps">
+                <li>Open <a href="https://make.powerautomate.com" target="_blank" rel="noopener noreferrer">Power Automate ↗</a> → <strong>Create → Automated cloud flow</strong> with trigger <strong>When a new email arrives (V3)</strong>.</li>
+                <li>Add an <strong>HTTP</strong> action (requires a Power Automate <strong>Premium</strong> connector license; check whether your work/school plan includes it): Method <code>POST</code>, URI = your Message Webhook URL above, Header <code>Content-Type: application/json</code>. Click <strong>Body → fx (Expression)</strong> and paste the JSON-safe expression below (swap <code>bodyPreview</code> for an <strong>Html to text</strong> output if you want longer bodies).</li>
+              </ol>
+              <pre class="token-display" id="powerAutomateBodyTemplate" style="white-space:pre-wrap;"></pre>
+              <button type="button" class="secondary small" id="copyPowerAutomateBtn">Copy Power Automate Body</button>
+            </details>
+          </details>
         </div>
         <div class="tab-panel hidden" id="guideTabRouting">
           <ol>

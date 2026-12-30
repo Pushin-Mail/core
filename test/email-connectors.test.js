@@ -13,7 +13,15 @@ import { createZohoConnector } from "../src/connectors/email/zoho.js";
 import { discoverEmailProvider, parseAutoconfigXml } from "../src/connectors/email/discovery.js";
 import { createCloudflareImapTransport } from "../src/runtimes/cloudflare-imap-transport.js";
 import { createDenoImapTransport } from "../src/runtimes/deno-imap-transport.js";
-import { exchangeAuthorizationCode, pollMicrosoftDeviceCode, resolveOAuthAppConfig, startMicrosoftDeviceCode } from "../src/connectors/email/oauth-flow.js";
+import {
+  appendMicrosoftErrorHint,
+  exchangeAuthorizationCode,
+  getOAuthEndpoints,
+  normalizeMicrosoftTenantId,
+  pollMicrosoftDeviceCode,
+  resolveOAuthAppConfig,
+  startMicrosoftDeviceCode
+} from "../src/connectors/email/oauth-flow.js";
 
 const mockTokenManager = { getAccessToken: async () => "access-tok" };
 
@@ -727,4 +735,93 @@ test("IMAP connector resolves string folders and avoids UID SEARCH ALL stack ove
   assert.ok(recentCmds.includes("UID SEARCH 98:100"));
   assert.ok(!recentCmds.includes("UID SEARCH ALL"));
   await recentImap.disconnect();
+});
+
+test("Microsoft tenantId validation, endpoints, resolveOAuthAppConfig, and org AADSTS hints", async () => {
+  assert.equal(normalizeMicrosoftTenantId(""), "");
+  assert.equal(normalizeMicrosoftTenantId("  COMMON "), "");
+  assert.equal(normalizeMicrosoftTenantId("3F639A9B-27C8-4403-82B1-EBFB88052D15"), "3f639a9b-27c8-4403-82b1-ebfb88052d15");
+  assert.equal(normalizeMicrosoftTenantId("swinburne.edu.my"), "swinburne.edu.my");
+  assert.equal(normalizeMicrosoftTenantId("organizations"), "organizations");
+  assert.equal(normalizeMicrosoftTenantId("consumers"), "consumers");
+  for (const bad of ["evil.com/path", "tenant?x=1", "tenant#frag", "user@org.com", "a..b", "bad tenant", ".lead", "trail."]) {
+    assert.throws(() => normalizeMicrosoftTenantId(bad), (err) => Object(err).statusCode === 400, bad);
+  }
+
+  const defaultEndpoints = getOAuthEndpoints("ms_graph");
+  assert.equal(defaultEndpoints.authorizeUrl, "https://login.microsoftonline.com/common/oauth2/v2.0/authorize");
+  assert.equal(defaultEndpoints.tokenUrl, "https://login.microsoftonline.com/common/oauth2/v2.0/token");
+  assert.equal(defaultEndpoints.deviceCodeUrl, "https://login.microsoftonline.com/common/oauth2/v2.0/devicecode");
+
+  const orgEndpoints = getOAuthEndpoints("ms_graph", "com", { tenantId: "swinburne.edu.my" });
+  assert.equal(orgEndpoints.authorizeUrl, "https://login.microsoftonline.com/swinburne.edu.my/oauth2/v2.0/authorize");
+  assert.equal(orgEndpoints.tokenUrl, "https://login.microsoftonline.com/swinburne.edu.my/oauth2/v2.0/token");
+  assert.equal(orgEndpoints.deviceCodeUrl, "https://login.microsoftonline.com/swinburne.edu.my/oauth2/v2.0/devicecode");
+
+  const vault = createMemorySecretVault();
+  const tenant = { orgId: "o1", userId: "u1", accountId: "a1" };
+  assert.deepEqual(
+    await resolveOAuthAppConfig(
+      { MS_GRAPH_OAUTH_CLIENT_ID: "env-cid", MS_GRAPH_OAUTH_TENANT_ID: "contoso.onmicrosoft.com" },
+      vault,
+      "ms_graph",
+      tenant
+    ),
+    { clientId: "env-cid", clientSecret: "", source: "env", tenantId: "contoso.onmicrosoft.com" }
+  );
+  await vault.setSecret(
+    { tenant, provider: "oauth-app", accountId: "ms_graph", name: "app" },
+    { clientId: "vault-cid", clientSecret: "vault-sec", tenantId: "3f639a9b-27c8-4403-82b1-ebfb88052d15" }
+  );
+  assert.deepEqual(
+    await resolveOAuthAppConfig({}, vault, "ms_graph", tenant, { allowBuiltIn: false }),
+    { clientId: "vault-cid", clientSecret: "vault-sec", source: "vault", tenantId: "3f639a9b-27c8-4403-82b1-ebfb88052d15" }
+  );
+
+  assert.match(appendMicrosoftErrorHint("AADSTS50194: single-tenant"), /Directory \(tenant\) ID[\s\S]*personal Microsoft accounts/);
+  assert.match(appendMicrosoftErrorHint("AADSTS65001: user consent disabled"), /user consent[\s\S]*Directory \(tenant\) ID[\s\S]*Power Automate/);
+  assert.match(appendMicrosoftErrorHint("AADSTS90094: admin approval needed"), /user consent[\s\S]*Power Automate/);
+  assert.match(appendMicrosoftErrorHint("AADSTS53003: conditional access"), /Conditional Access[\s\S]*connect-outlook/);
+  assert.match(appendMicrosoftErrorHint("AADSTS50076: MFA required"), /MFA[\s\S]*interactive/);
+
+  const declinedWithCode = await pollMicrosoftDeviceCode({
+    clientId: "ms-cid",
+    deviceCode: "dc-1",
+    tenantId: "swinburne.edu.my",
+    fetch: async (url) => {
+      assert.equal(String(url), "https://login.microsoftonline.com/swinburne.edu.my/oauth2/v2.0/token");
+      return new Response(JSON.stringify({
+        error: "access_denied",
+        error_description: "AADSTS65001: The user or administrator has not consented."
+      }), { status: 400 });
+    }
+  });
+  assert.equal(declinedWithCode.status, "declined");
+  assert.match(declinedWithCode.error, /user consent/);
+
+  const plainDeclined = await pollMicrosoftDeviceCode({
+    clientId: "ms-cid",
+    deviceCode: "dc-1",
+    fetch: async () => new Response(JSON.stringify({ error: "access_denied" }), { status: 400 })
+  });
+  assert.deepEqual(plainDeclined, { status: "declined", error: "Microsoft sign-in was declined." });
+
+  const badEnvCfg = await resolveOAuthAppConfig(
+    { MS_GRAPH_OAUTH_CLIENT_ID: "env-cid", MS_GRAPH_OAUTH_TENANT_ID: "bad/tenant" },
+    vault,
+    "ms_graph",
+    tenant
+  );
+  assert.equal(badEnvCfg.source, "env");
+  assert.equal(badEnvCfg.clientId, "env-cid");
+  assert.match(badEnvCfg.tenantIdError, /Invalid Microsoft Directory \(tenant\) ID/);
+
+  await vault.setSecret(
+    { tenant, provider: "oauth-app", accountId: "ms_graph", name: "app" },
+    { clientId: "vault-cid", clientSecret: "vault-sec", tenantId: "https://evil.example/x" }
+  );
+  const badVaultCfg = await resolveOAuthAppConfig({}, vault, "ms_graph", tenant, { allowBuiltIn: false });
+  assert.equal(badVaultCfg.source, "vault");
+  assert.equal(badVaultCfg.clientId, "vault-cid");
+  assert.match(badVaultCfg.tenantIdError, /Invalid Microsoft Directory \(tenant\) ID/);
 });

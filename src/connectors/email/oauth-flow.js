@@ -52,7 +52,27 @@ export const OAUTH_PROVIDERS = Object.freeze({
   })
 });
 
-export function getOAuthEndpoints(provider, region = "com") {
+export function normalizeMicrosoftTenantId(raw) {
+  const trimmed = String(raw || "").trim().toLowerCase();
+  if (!trimmed || trimmed === "common") return "";
+  if (!/^[a-z0-9](?:[a-z0-9.-]{0,253}[a-z0-9])?$/.test(trimmed) || trimmed.includes("..")) {
+    throw Object.assign(
+      new Error("Invalid Microsoft Directory (tenant) ID. Use a tenant GUID, org domain, organizations, consumers, or leave blank for common."),
+      { statusCode: 400 }
+    );
+  }
+  return trimmed;
+}
+
+function parseOptionalMicrosoftTenantId(raw) {
+  try {
+    return { tenantId: normalizeMicrosoftTenantId(raw), error: "" };
+  } catch (err) {
+    return { tenantId: "", error: err instanceof Error ? err.message : "Invalid Microsoft Directory (tenant) ID." };
+  }
+}
+
+export function getOAuthEndpoints(provider, region = "com", options = {}) {
   const key = String(provider || "").trim().toLowerCase();
   if (key === "zoho") {
     const zoho = resolveZohoRegion(region);
@@ -68,6 +88,17 @@ export function getOAuthEndpoints(provider, region = "com") {
     throw new Error(`Unsupported OAuth provider: ${provider}`);
   }
   const entry = OAUTH_PROVIDERS[key];
+  if (key === "ms_graph") {
+    const msTenant = normalizeMicrosoftTenantId(options?.tenantId) || "common";
+    const base = `https://login.microsoftonline.com/${encodeURIComponent(msTenant)}/oauth2/v2.0`;
+    return {
+      authorizeUrl: `${base}/authorize`,
+      tokenUrl: `${base}/token`,
+      deviceCodeUrl: `${base}/devicecode`,
+      scopes: entry.scopes,
+      extraAuthParams: entry.extraAuthParams
+    };
+  }
   return {
     authorizeUrl: entry.authorizeUrl,
     tokenUrl: entry.tokenUrl,
@@ -78,13 +109,13 @@ export function getOAuthEndpoints(provider, region = "com") {
 }
 
 export function buildAuthorizationUrl(options = {}) {
-  const { provider, clientId, redirectUri, state, codeChallenge, region = "com", loginHint = "" } = options;
+  const { provider, clientId, redirectUri, state, codeChallenge, region = "com", loginHint = "", tenantId = "" } = options;
   if (!clientId) throw new Error(`OAuth clientId is required for ${provider}`);
   if (!redirectUri) throw new Error("OAuth redirectUri is required");
   if (!state) throw new Error("OAuth state is required");
   if (!codeChallenge) throw new Error("OAuth codeChallenge is required");
 
-  const endpoints = getOAuthEndpoints(provider, region);
+  const endpoints = getOAuthEndpoints(provider, region, { tenantId });
   const url = new URL(endpoints.authorizeUrl);
   url.searchParams.set("response_type", "code");
   url.searchParams.set("client_id", clientId);
@@ -100,13 +131,22 @@ export function buildAuthorizationUrl(options = {}) {
   return url.toString();
 }
 
-function appendMicrosoftErrorHint(detail) {
+export function appendMicrosoftErrorHint(detail) {
   const text = String(detail || "");
   if (/AADSTS7000218/i.test(text)) {
     return `In Azure App registrations -> Authentication -> Advanced settings, enable "Allow public client flows" = Yes for Device Code, or add a Client Secret for Web PKCE. Details: ${text}`;
   }
   if (/AADSTS50194|AADSTS9002331/i.test(text)) {
-    return `Set Supported account types to "Accounts in any organizational directory and personal Microsoft accounts". Details: ${text}`;
+    return `For a single-tenant work/school app, enter your Directory (tenant) ID in Settings (or MS_GRAPH_OAUTH_CLIENT_ID + MS_GRAPH_OAUTH_TENANT_ID); for multi-tenant/personal accounts, set Supported account types to "Accounts in any organizational directory and personal Microsoft accounts". Details: ${text}`;
+  }
+  if (/AADSTS65001|AADSTS90094|AADSTS900941|admin_consent_required|consent_required/i.test(text)) {
+    return `Your organization blocked user consent for this app. Ask IT to approve Mail.Read (read-only), register a single-tenant app in Microsoft Entra ID with your Directory (tenant) ID if your org allows App Registrations, or use Power Automate to POST emails to /inbound/message. Details: ${text}`;
+  }
+  if (/AADSTS53003|AADSTS530032|AADSTS530033|AADSTS530034/i.test(text)) {
+    return `Blocked by your organization's Conditional Access policy (often Device Code flow or cloud server IPs). Try Companion sign-in (connect-outlook from your computer), or use Power Automate to POST emails to /inbound/message. Details: ${text}`;
+  }
+  if (/AADSTS50076|AADSTS50079|interaction_required/i.test(text)) {
+    return `Your organization requires multi-factor authentication (MFA) or interactive sign-in. Reconnect using Companion sign-in (connect-outlook) or OAuth Redirect. Details: ${text}`;
   }
   if (/AADSTS700016/i.test(text)) {
     return `Double-check that you pasted the Application (client) ID from the Azure Overview page. Details: ${text}`;
@@ -129,10 +169,11 @@ export async function exchangeAuthorizationCode(options = {}) {
     redirectUri,
     codeVerifier,
     region = "com",
+    tenantId = "",
     fetch: fetchImpl = globalThis.fetch,
     now = () => Date.now()
   } = options;
-  const endpoints = getOAuthEndpoints(provider, region);
+  const endpoints = getOAuthEndpoints(provider, region, { tenantId });
   const form = new URLSearchParams({
     grant_type: "authorization_code",
     code: String(code || ""),
@@ -184,9 +225,9 @@ export async function registerFastmailClient(options = {}) {
 }
 
 export async function startMicrosoftDeviceCode(options = {}) {
-  const { clientId, fetch: fetchImpl = globalThis.fetch } = options;
+  const { clientId, tenantId = "", fetch: fetchImpl = globalThis.fetch } = options;
   if (!clientId) throw new Error("Microsoft OAuth Client ID is required for device code flow");
-  const endpoints = getOAuthEndpoints("ms_graph");
+  const endpoints = getOAuthEndpoints("ms_graph", "com", { tenantId });
   const form = new URLSearchParams({
     client_id: String(clientId),
     scope: endpoints.scopes
@@ -212,8 +253,8 @@ export async function startMicrosoftDeviceCode(options = {}) {
 }
 
 export async function pollMicrosoftDeviceCode(options = {}) {
-  const { clientId, deviceCode, fetch: fetchImpl = globalThis.fetch, now = () => Date.now() } = options;
-  const endpoints = getOAuthEndpoints("ms_graph");
+  const { clientId, deviceCode, tenantId = "", fetch: fetchImpl = globalThis.fetch, now = () => Date.now() } = options;
+  const endpoints = getOAuthEndpoints("ms_graph", "com", { tenantId });
   const form = new URLSearchParams({
     grant_type: "urn:ietf:params:oauth:grant-type:device_code",
     client_id: String(clientId || ""),
@@ -242,16 +283,20 @@ export async function pollMicrosoftDeviceCode(options = {}) {
   if (code === "slow_down") return { status: "slow_down" };
   if (code === "expired_token") return { status: "expired", error: "Device code expired. Start sign-in again." };
   if (code === "authorization_declined" || code === "access_denied") {
+    const desc = String(data?.error_description || "");
+    if (/AADSTS\d+|admin_consent_required|consent_required|interaction_required/i.test(desc)) {
+      return { status: "declined", error: appendMicrosoftErrorHint(desc) };
+    }
     return { status: "declined", error: "Microsoft sign-in was declined." };
   }
   return { status: "error", error: appendMicrosoftErrorHint(data?.error_description || code || `HTTP ${res.status}`) };
 }
 
 const ENV_OAUTH_MAP = Object.freeze({
-  gmail: { idKey: "GMAIL_OAUTH_CLIENT_ID", secretKey: "GMAIL_OAUTH_CLIENT_SECRET", builtInId: "" },
-  ms_graph: { idKey: "MS_GRAPH_OAUTH_CLIENT_ID", secretKey: "MS_GRAPH_OAUTH_CLIENT_SECRET", builtInId: DEFAULT_MS_GRAPH_OAUTH_CLIENT_ID },
-  fastmail: { idKey: "FASTMAIL_OAUTH_CLIENT_ID", secretKey: "FASTMAIL_OAUTH_CLIENT_SECRET", builtInId: "" },
-  zoho: { idKey: "ZOHO_OAUTH_CLIENT_ID", secretKey: "ZOHO_OAUTH_CLIENT_SECRET", builtInId: "" }
+  gmail: { idKey: "GMAIL_OAUTH_CLIENT_ID", secretKey: "GMAIL_OAUTH_CLIENT_SECRET", tenantKey: "", builtInId: "" },
+  ms_graph: { idKey: "MS_GRAPH_OAUTH_CLIENT_ID", secretKey: "MS_GRAPH_OAUTH_CLIENT_SECRET", tenantKey: "MS_GRAPH_OAUTH_TENANT_ID", builtInId: DEFAULT_MS_GRAPH_OAUTH_CLIENT_ID },
+  fastmail: { idKey: "FASTMAIL_OAUTH_CLIENT_ID", secretKey: "FASTMAIL_OAUTH_CLIENT_SECRET", tenantKey: "", builtInId: "" },
+  zoho: { idKey: "ZOHO_OAUTH_CLIENT_ID", secretKey: "ZOHO_OAUTH_CLIENT_SECRET", tenantKey: "", builtInId: "" }
 });
 
 export async function resolveOAuthAppConfig(env, vault, provider, tenant, options = {}) {
@@ -264,6 +309,11 @@ export async function resolveOAuthAppConfig(env, vault, provider, tenant, option
   const envId = String(env?.[mapping.idKey] || "").trim();
   const envSecret = String(env?.[mapping.secretKey] || "").trim();
   if (envId) {
+    if (mapping.tenantKey) {
+      const parsed = parseOptionalMicrosoftTenantId(env?.[mapping.tenantKey]);
+      if (parsed.error) return { clientId: envId, clientSecret: envSecret, source: "env", tenantId: "", tenantIdError: parsed.error };
+      return { clientId: envId, clientSecret: envSecret, source: "env", ...(parsed.tenantId ? { tenantId: parsed.tenantId } : {}) };
+    }
     return { clientId: envId, clientSecret: envSecret, source: "env" };
   }
   if (vault && typeof vault.getSecret === "function") {
@@ -271,6 +321,11 @@ export async function resolveOAuthAppConfig(env, vault, provider, tenant, option
     const storedId = String(stored?.clientId || "").trim();
     const storedSecret = String(stored?.clientSecret || "").trim();
     if (storedId) {
+      if (key === "ms_graph") {
+        const parsed = parseOptionalMicrosoftTenantId(stored?.tenantId);
+        if (parsed.error) return { clientId: storedId, clientSecret: storedSecret, source: "vault", tenantId: "", tenantIdError: parsed.error };
+        return { clientId: storedId, clientSecret: storedSecret, source: "vault", ...(parsed.tenantId ? { tenantId: parsed.tenantId } : {}) };
+      }
       return { clientId: storedId, clientSecret: storedSecret, source: "vault" };
     }
   }

@@ -295,3 +295,38 @@ test("Fastmail sign-in registers itself, checks the issuer, and refreshes with i
   assert.equal((await post(COMPLETE, env, { state: started.state, code: "c" })).status, 410);
   assert.equal((await post(`${base}/complete`, env, { state: started.state, code: "c", issuer: "https://evil.example" })).status, 400);
 });
+
+test("native Outlook sign-in honors MS_GRAPH_OAUTH_TENANT_ID and pins refresh to that tenant", async () => {
+  const tenantId = "swinburne.edu.my";
+  const tokenUrls = [];
+  globalThis.fetch = async (url, init) => {
+    const target = String(url);
+    if (target.includes("/oauth2/v2.0/token")) {
+      tokenUrls.push(target);
+      tokenForms.push(new URLSearchParams(String(init?.body || "")));
+      return new Response(JSON.stringify({ access_token: "at-org", refresh_token: "rt-org", expires_in: 3600 }));
+    }
+    if (target.includes("/v1.0/me?")) return new Response(JSON.stringify({ mail: "student@swinburne.edu.my" }));
+    return new Response(JSON.stringify({ value: [], "@odata.deltaLink": "https://graph.microsoft.com/v1.0/delta?t=1" }));
+  };
+  const env = makeEnv({
+    MS_GRAPH_OAUTH_CLIENT_ID: "org-native-cid",
+    MS_GRAPH_OAUTH_TENANT_ID: tenantId
+  });
+  const started = await (await post(START, env, { redirectUri: "http://localhost:43123" })).json();
+  assert.equal(new URL(started.authorizeUrl).origin + new URL(started.authorizeUrl).pathname, `https://login.microsoftonline.com/${tenantId}/oauth2/v2.0/authorize`);
+
+  const { source } = await (await post(COMPLETE, env, { state: started.state, code: "c-org" })).json();
+  assert.equal(tokenUrls[0], `https://login.microsoftonline.com/${tenantId}/oauth2/v2.0/token`);
+  const creds = await getSourceCredentials(env, source.id);
+  assert.equal(creds.clientId, "org-native-cid");
+  assert.equal(creds.tenantId, tenantId);
+
+  env.MS_GRAPH_OAUTH_CLIENT_ID = "different-cid";
+  env.MS_GRAPH_OAUTH_TENANT_ID = "other-tenant.example";
+  await saveSourceCredentials(env, source.id, { ...creds, expiresAt: 0 });
+  await syncEmailSource(source, env);
+  assert.equal(tokenUrls[1], `https://login.microsoftonline.com/${tenantId}/oauth2/v2.0/token`);
+  assert.equal(tokenForms[1].get("client_id"), "org-native-cid");
+  assert.equal(tokenForms[1].get("client_secret"), null);
+});

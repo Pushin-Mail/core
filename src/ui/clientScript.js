@@ -151,6 +151,73 @@ export const settingsClientScript = `
     updateProviderFields(false);
   };
 
+  const POWER_AUTOMATE_BODY_TEMPLATE = [
+    "setProperty(",
+    "setProperty(",
+    "setProperty(",
+    "setProperty(",
+    "setProperty(",
+    "setProperty(",
+    "setProperty(",
+    'json(\\'{"kind":"email","provider":"power_automate"}\\'),',
+    "'from',coalesce(triggerOutputs()?['body/from'],'')),",
+    "'to',coalesce(triggerOutputs()?['body/toRecipients'],'')),",
+    "'subject',coalesce(triggerOutputs()?['body/subject'],'')),",
+    "'body',coalesce(triggerOutputs()?['body/bodyPreview'],'')),",
+    "'messageId',coalesce(triggerOutputs()?['body/internetMessageId'],'')),",
+    "'threadId',coalesce(triggerOutputs()?['body/conversationId'],'')),",
+    "'date',coalesce(triggerOutputs()?['body/receivedDateTime'],''))"
+  ].join('');
+
+  const buildAppsScriptTemplate = (webhookUrl) => {
+    const safeUrl = JSON.stringify(String(webhookUrl || 'YOUR_MESSAGE_WEBHOOK_URL'));
+    return [
+      'function pollInboxToPushinMail() {',
+      '  const WEBHOOK_URL = ' + safeUrl + ';',
+      '  const props = PropertiesService.getScriptProperties();',
+      '  const seen = JSON.parse(props.getProperty("pushin_seen_ids") || "[]");',
+      '  const seenSet = new Set(seen);',
+      '  const cutoffMs = Date.now() - 3600000;',
+      '  const threads = GmailApp.search("in:inbox is:unread newer_than:1h", 0, 20);',
+      '  try {',
+      '    threads.forEach(function (thread) {',
+      '      thread.getMessages().forEach(function (msg) {',
+      '        const id = msg.getId();',
+      '        if (seenSet.has(id) || !msg.isUnread() || msg.getDate().getTime() < cutoffMs) return;',
+      '        const payload = {',
+      '          kind: "email",',
+      '          provider: "apps_script",',
+      '          from: msg.getFrom(),',
+      '          to: msg.getTo(),',
+      '          subject: msg.getSubject(),',
+      '          body: msg.getPlainBody().slice(0, 4000),',
+      '          messageId: id,',
+      '          threadId: thread.getId(),',
+      '          date: msg.getDate().toISOString()',
+      '        };',
+      '        try {',
+      '          const res = UrlFetchApp.fetch(WEBHOOK_URL, {',
+      '            method: "post",',
+      '            contentType: "application/json",',
+      '            muteHttpExceptions: true,',
+      '            payload: JSON.stringify(payload)',
+      '          });',
+      '          if (res.getResponseCode() >= 200 && res.getResponseCode() < 300) {',
+      '            seen.push(id);',
+      '            seenSet.add(id);',
+      '          }',
+      '        } catch (err) {',
+      '          console.error("Pushin Mail webhook failed for " + id + ": " + err);',
+      '        }',
+      '      });',
+      '    });',
+      '  } finally {',
+      '    props.setProperty("pushin_seen_ids", JSON.stringify(seen.slice(-200)));',
+      '  }',
+      '}'
+    ].join('\\n');
+  };
+
   const updateUrlDisplays = () => {
     const token = getToken();
     const adminText = token
@@ -165,6 +232,12 @@ export const settingsClientScript = `
     el('ingestUrl').textContent = ingestText;
     el('quickIngestUrl').textContent = ingestText;
     el('ingestMessageUrl').textContent = msgText;
+    const quickMsgEl = el('quickMessageIngestUrl');
+    if (quickMsgEl) quickMsgEl.textContent = msgText;
+    const appsScriptEl = el('appsScriptTemplate');
+    if (appsScriptEl) appsScriptEl.textContent = buildAppsScriptTemplate(ingestToken ? msgText : 'YOUR_MESSAGE_WEBHOOK_URL');
+    const powerAutomateEl = el('powerAutomateBodyTemplate');
+    if (powerAutomateEl) powerAutomateEl.textContent = POWER_AUTOMATE_BODY_TEMPLATE;
     const pinnedHint = el('envPinnedHint');
     if (metaState.envPinnedIngest) {
       pinnedHint.textContent = 'INGEST_TOKEN is pinned via environment/secret; Rotate Ingest Token only updates the store.';
@@ -349,6 +422,12 @@ export const settingsClientScript = `
   el('copyIngestUrl').onclick = () => copyWithFeedback(el('copyIngestUrl'), el('ingestUrl').textContent);
   el('quickCopyIngest').onclick = () => copyWithFeedback(el('quickCopyIngest'), el('quickIngestUrl').textContent);
   el('copyIngestMessageUrl').onclick = () => copyWithFeedback(el('copyIngestMessageUrl'), el('ingestMessageUrl').textContent);
+  const quickCopyMsgBtn = el('quickCopyMessageIngest');
+  if (quickCopyMsgBtn) quickCopyMsgBtn.onclick = () => copyWithFeedback(quickCopyMsgBtn, el('quickMessageIngestUrl').textContent);
+  const copyAppsScriptBtn = el('copyAppsScriptBtn');
+  if (copyAppsScriptBtn) copyAppsScriptBtn.onclick = () => copyWithFeedback(copyAppsScriptBtn, el('appsScriptTemplate').textContent);
+  const copyPowerAutomateBtn = el('copyPowerAutomateBtn');
+  if (copyPowerAutomateBtn) copyPowerAutomateBtn.onclick = () => copyWithFeedback(copyPowerAutomateBtn, el('powerAutomateBodyTemplate').textContent);
 
   document.querySelectorAll('[data-quick-channel]').forEach((btn) => { btn.onclick = () => addQuickTarget(btn.dataset.quickChannel); });
   el('quickMoreChannels').onclick = () => addQuickTarget(notifierSchemas[0]?.type || 'ntfy');

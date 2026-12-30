@@ -82,7 +82,7 @@ Admin `/sources*` endpoints return `Cache-Control: no-store`, require `ADMIN_TOK
 | `POST` | `/sources/:id/dry-run` | Triages up to 3 latest `INBOX` emails with `dryRun: true` (zero pushes, zero cursor writes) |
 | `POST` | `/sources/sync` / `/sources/:id/sync` | Runs manual sync (tenant-scoped for RBAC principals) |
 | `GET` / `POST` | `/sources/cron` | Scheduled sync trigger gated by `SOURCES_CRON_SECRET` / `CRON_SECRET` (or `org_admin` on `POST`) |
-| `POST` | `/sources/oauth-apps` | Saves or clears BYO OAuth app `clientId`/`clientSecret` inside `SecretVault` |
+| `POST` | `/sources/oauth-apps` | Saves or clears BYO OAuth app `clientId`/`clientSecret` (plus optional `tenantId` for `ms_graph`, validated with `400` on invalid values) inside `SecretVault` |
 | `POST` / `GET` | `/sources/oauth/:provider/start`, `/callback` | OAuth 2.0 PKCE start and single-use `state` callback (`gmail`, `ms_graph`, `fastmail`, `zoho`) |
 | `POST` | `/sources/oauth/ms_graph/device/start`, `/poll` | Microsoft Entra Device Code Flow (zero redirect URI) |
 | `POST` | `/sources/oauth/(ms_graph\|fastmail)/native/start`, `/complete` | Sign-in from a browser on the user's own computer. `start` takes `{ "redirectUri" }` (`http://localhost:<port>` for Microsoft, `http://127.0.0.1:<port>/` for Fastmail) and returns `authorizeUrl` and `state`; `complete` takes `{ "state", "code" }` once, plus the returned `iss` as `issuer` for Fastmail. Tokens stay on the server |
