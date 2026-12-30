@@ -7,6 +7,17 @@
   "workers_dev": true,
   "preview_urls": true,
 
+  "previews": {
+    "ai": {
+      "binding": "AI"
+    },
+    "kv_namespaces": [
+      {
+        "binding": "SETTINGS_KV"
+      }
+    ]
+  },
+
   "ai": {
     "binding": "AI"
   },
