@@ -132,7 +132,7 @@ export async function handleOAuthStart(request, env, auth, provider, body) {
   const appCfg = await resolveOAuthAppConfig(env, vault, key, auth.tenant);
   if (!appCfg.clientId) {
     return jsonResponse({
-      error: `No OAuth Client ID configured for ${key}. Add a BYO Client ID in Settings or environment secrets.`,
+      error: `No OAuth Client ID configured for ${key}. Follow the OAuth App setup guide in Settings to save one (or set the provider's OAuth Client ID environment secret).`,
       code: "oauth_client_missing"
     }, 400, NO_STORE);
   }
@@ -272,7 +272,7 @@ export async function handleOAuthCallback(request, env, provider) {
     await reloadSupervisor(env);
     return redirectSettings(url.origin, { sourceConnected: saved.id }, clearCookieHeaders);
   } catch (err) {
-    return redirectSettings(url.origin, { sourceError: getErrorMessage(err).slice(0, 140) }, clearCookieHeaders);
+    return redirectSettings(url.origin, { sourceError: getErrorMessage(err).slice(0, 400) }, clearCookieHeaders);
   }
 }
 
@@ -281,7 +281,7 @@ export async function handleMsDeviceStart(env, auth, body) {
   const appCfg = await resolveOAuthAppConfig(env, vault, "ms_graph", auth.tenant);
   if (!appCfg.clientId) {
     return jsonResponse({
-      error: "No Microsoft OAuth Client ID configured. Set MS_GRAPH_OAUTH_CLIENT_ID or add a BYO Client ID in Settings.",
+      error: "No Microsoft OAuth Client ID configured yet. Follow the Azure App Registration steps in Settings to save an Application (client) ID (or set MS_GRAPH_OAUTH_CLIENT_ID), or use Email Forwarding instead.",
       code: "oauth_client_missing"
     }, 400, NO_STORE);
   }

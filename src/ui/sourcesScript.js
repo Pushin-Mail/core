@@ -10,6 +10,9 @@ export const settingsSourcesScript = `
   let discoveredHint = null;
   let devicePollTimer = null;
   let activeReconnectId = '';
+  let lastOAuthProviderKey = '';
+  let lastOAuthDetailsKey = '';
+  let activeOAuthGuide = null;
 
   const QUICK_PROVIDER_IDS = ['gmail', 'outlook', 'icloud', 'yahoo', 'aol', 'fastmail', 'zoho', 'proton_bridge', 'custom_imap', 'custom_jmap'];
   const ZOHO_HOST_BY_REGION = {
@@ -19,6 +22,13 @@ export const settingsSourcesScript = `
     au: 'imappro.zoho.com.au',
     jp: 'imappro.zoho.jp',
     ca: 'imappro.zohocloud.ca'
+  };
+
+  const getZohoImapHost = (region) => {
+    if (typeof getZohoPortal === 'function') return getZohoPortal(region).imapHost;
+    return Object.prototype.hasOwnProperty.call(ZOHO_HOST_BY_REGION, region)
+      ? ZOHO_HOST_BY_REGION[region]
+      : 'imappro.zoho.com';
   };
 
   const stopDevicePolling = () => {
@@ -35,8 +45,8 @@ export const settingsSourcesScript = `
   const modeLabel = (mode) => {
     if (mode === 'app_password') return 'App Password (IMAP)';
     if (mode === 'jmap_token') return 'Read-Only API Token';
-    if (mode === 'oauth_device_code') return 'Sign in (Device Code)';
-    if (mode === 'oauth_pkce') return 'OAuth Sign-In (BYO)';
+    if (mode === 'oauth_device_code') return 'Device Code (No Redirect URI)';
+    if (mode === 'oauth_pkce') return 'OAuth Redirect (PKCE)';
     return mode;
   };
 
@@ -136,13 +146,15 @@ export const settingsSourcesScript = `
     modeTabs.classList.toggle('hidden', methods.length <= 1);
 
     const activeMethod = methods.find((m) => m.mode === selectedAuthMode) || methods[0];
-    const helpParts = [];
-    if (activeMethod?.note) helpParts.push(activeMethod.note + ' ');
-    if (activeMethod?.helpUrl) helpParts.push({ label: 'Open provider setup page', href: activeMethod.helpUrl });
-    appendRichParts(el('sourceMethodGuide'), helpParts);
+    const region = el('sourceRegionSelect').value || 'com';
+    const isOAuth = selectedAuthMode === 'oauth_pkce' || selectedAuthMode === 'oauth_device_code';
+    const methodGuideEl = el('sourceMethodGuide');
+    if (methodGuideEl) {
+      methodGuideEl.innerHTML = '';
+      methodGuideEl.classList.add('hidden');
+    }
 
     el('sourceRegionWrap').classList.toggle('hidden', preset.id !== 'zoho');
-    const isOAuth = selectedAuthMode === 'oauth_pkce' || selectedAuthMode === 'oauth_device_code';
     formWrap.classList.toggle('hidden', isOAuth);
     oauthBox.classList.toggle('hidden', !isOAuth);
 
@@ -150,26 +162,52 @@ export const settingsSourcesScript = `
     const connectBtn = el('sourceConnectBtn');
     const oauthBtn = el('sourceOAuthActionBtn');
     const saveOAuthBtn = el('sourceSaveOAuthAppBtn');
+    const clearOAuthBtn = el('sourceClearOAuthAppBtn');
     const formHint = el('sourceVaultFormHint');
     const oauthHint = el('sourceVaultOAuthHint');
-    const disabledTitle = vaultReady ? '' : 'Set SECRET_VAULT_KEY above first';
-    if (connectBtn) { connectBtn.disabled = !vaultReady; connectBtn.title = disabledTitle; }
-    if (oauthBtn) { oauthBtn.disabled = !vaultReady; oauthBtn.title = disabledTitle; }
-    if (saveOAuthBtn) { saveOAuthBtn.disabled = !vaultReady; saveOAuthBtn.title = disabledTitle; }
+    const blockedHint = el('sourceOAuthBlockedHint');
+    const vaultDisabledTitle = vaultReady ? '' : 'Set SECRET_VAULT_KEY above first';
+    if (connectBtn) { connectBtn.disabled = !vaultReady; connectBtn.title = vaultDisabledTitle; }
     if (formHint) formHint.classList.toggle('hidden', vaultReady);
     if (oauthHint) oauthHint.classList.toggle('hidden', vaultReady);
 
     if (!isOAuth) {
+      activeOAuthGuide = null;
       const isJmap = activeMethod?.connectorType === 'jmap';
-      el('sourcePasswordLabel').textContent = isJmap ? 'Read-Only JMAP API Token:' : 'App Password (or IMAP Password):';
-      el('sourcePasswordInput').placeholder = isJmap ? 'Paste Fastmail / JMAP read-only token' : '16-char app password';
+      const nonOAuthGuide = typeof getNonOAuthGuide === 'function' ? getNonOAuthGuide(preset, activeMethod, region) : null;
+      const guideBox = el('sourceFormGuideBox');
+      if (guideBox) guideBox.classList.toggle('hidden', !nonOAuthGuide);
+      if (nonOAuthGuide) {
+        el('sourceFormGuideTitle').textContent = nonOAuthGuide.title || 'Where to get these values';
+        el('sourceFormGuideSummary').textContent = nonOAuthGuide.summary || '';
+        const guideLink = el('sourceFormGuideLink');
+        if (guideLink) {
+          if (nonOAuthGuide.primaryLink && nonOAuthGuide.primaryLink.href && typeof isSafeHttpUrl === 'function' && isSafeHttpUrl(nonOAuthGuide.primaryLink.href)) {
+            guideLink.href = nonOAuthGuide.primaryLink.href;
+            guideLink.textContent = nonOAuthGuide.primaryLink.label;
+            guideLink.classList.remove('hidden');
+          } else {
+            if (typeof guideLink.removeAttribute === 'function') guideLink.removeAttribute('href');
+            guideLink.classList.add('hidden');
+          }
+        }
+        const stepsList = el('sourceFormGuideSteps');
+        if (stepsList) {
+          stepsList.innerHTML = '';
+          (nonOAuthGuide.steps || []).forEach((parts) => appendGuideStep(stepsList, parts));
+        }
+        el('sourcePasswordLabel').textContent = nonOAuthGuide.passwordLabel || (isJmap ? 'Read-Only JMAP API Token:' : 'App Password (or IMAP Password):');
+        el('sourcePasswordInput').placeholder = nonOAuthGuide.passwordPlaceholder || (isJmap ? 'Paste Fastmail / JMAP read-only token' : '16-char app password');
+      } else {
+        el('sourcePasswordLabel').textContent = isJmap ? 'Read-Only JMAP API Token:' : 'App Password (or IMAP Password):';
+        el('sourcePasswordInput').placeholder = isJmap ? 'Paste Fastmail / JMAP read-only token' : '16-char app password';
+      }
       const showAdvanced = preset.id === 'custom_imap' || preset.id === 'custom_jmap' || preset.id === 'proton_bridge';
       el('sourceAdvancedDetails').open = showAdvanced;
       el('sourceImapFields').classList.toggle('hidden', isJmap);
       el('sourceJmapFields').classList.toggle('hidden', !isJmap);
-      const region = el('sourceRegionSelect').value || 'com';
       const discoveredHost = discoveredHint?.host || '';
-      const defaultHost = preset.id === 'zoho' ? (ZOHO_HOST_BY_REGION[region] || 'imappro.zoho.com') : (discoveredHost || activeMethod?.host || '');
+      const defaultHost = preset.id === 'zoho' ? getZohoImapHost(region) : (discoveredHost || activeMethod?.host || '');
       el('sourceHostInput').value = defaultHost;
       el('sourcePortInput').value = String(discoveredHint?.port || activeMethod?.port || (preset.id === 'proton_bridge' ? 1143 : 993));
       el('sourceTlsInput').checked = discoveredHint?.tls !== undefined ? Boolean(discoveredHint.tls) : (activeMethod?.tls !== false);
@@ -178,18 +216,113 @@ export const settingsSourcesScript = `
     }
 
     const oauthKey = mapProviderToOAuthKey(preset.id);
+    if (lastOAuthProviderKey && lastOAuthProviderKey !== oauthKey) {
+      el('sourceOAuthClientIdInput').value = '';
+      el('sourceOAuthSecretInput').value = '';
+    }
+    lastOAuthProviderKey = oauthKey;
     const appMeta = sourceOAuthApps[oauthKey] || { configured: false, source: 'none' };
+    const configured = Boolean(appMeta.configured);
     el('sourceGmailTestingWarn').classList.toggle('hidden', preset.id !== 'gmail');
     const redirectUri = window.location.origin + '/sources/oauth/' + encodeURIComponent(oauthKey) + '/callback';
+    const guide = typeof getOAuthGuide === 'function'
+      ? getOAuthGuide(preset.id, selectedAuthMode, window.location.origin, redirectUri, region)
+      : null;
+    activeOAuthGuide = guide;
+
+    const details = el('sourceOAuthCredsDetails');
+    const detailsKey = oauthKey + ':' + selectedAuthMode + ':' + (configured ? '1' : '0');
+    if (details) {
+      if (detailsKey !== lastOAuthDetailsKey) {
+        details.open = !configured;
+        lastOAuthDetailsKey = detailsKey;
+      }
+      details.className = configured ? 'sub-details oauth-setup-card' : 'oauth-setup-card needs-setup';
+    }
+    if (guide) {
+      el('sourceOAuthSetupTitle').textContent = guide.title;
+      el('sourceOAuthWhy').textContent = guide.why;
+      const linksBar = el('sourceOAuthLinksBar');
+      if (linksBar) {
+        linksBar.innerHTML = '';
+        if (guide.portalLink) linksBar.appendChild(createExternalLink(guide.portalLink.label, guide.portalLink.href, 'btn-link'));
+        (guide.extraLinks || []).forEach((item) => linksBar.appendChild(createExternalLink(item.label, item.href, 'btn-link secondary')));
+        linksBar.classList.toggle('hidden', !guide.portalLink && !(guide.extraLinks || []).length);
+      }
+      const stepsEl = el('sourceOAuthSteps');
+      if (stepsEl) {
+        stepsEl.innerHTML = '';
+        (guide.steps || []).forEach((parts) => appendGuideStep(stepsEl, parts));
+      }
+      el('sourceRedirectUriWrap').classList.toggle('hidden', !guide.showRedirectUri);
+      el('sourceHomepageUrlWrap').classList.toggle('hidden', !guide.showHomepageUrl);
+      el('sourceOAuthSecretWrap').classList.toggle('hidden', !guide.showSecretField);
+      el('sourceOAuthClientIdLabel').textContent = guide.clientIdLabel;
+      el('sourceOAuthClientIdInput').placeholder = guide.clientIdPlaceholder;
+      if (guide.showSecretField) {
+        el('sourceOAuthSecretLabel').textContent = guide.secretLabel;
+        el('sourceOAuthSecretInput').placeholder = guide.secretPlaceholder;
+      }
+      const envHint = el('sourceOAuthEnvHint');
+      if (envHint) {
+        if (appMeta.source === 'env') {
+          envHint.textContent = 'Pinned via environment secret ' + (guide.envIdVar || '') + '. Manage or rotate it in your host environment.';
+        } else if (guide.envIdVar) {
+          envHint.textContent = 'Server admins can also set ' + guide.envIdVar + (guide.envSecretVar ? ' and ' + guide.envSecretVar : '') + ' as environment secrets.';
+        } else {
+          envHint.textContent = '';
+        }
+        envHint.classList.toggle('hidden', !envHint.textContent);
+      }
+      const altBtn = el('sourceOAuthSwitchAltModeBtn');
+      if (altBtn) {
+        altBtn.classList.toggle('hidden', !guide.altMode);
+        altBtn.textContent = guide.altModeLabel || '';
+      }
+    } else {
+      el('sourceRedirectUriWrap').classList.toggle('hidden', selectedAuthMode === 'oauth_device_code');
+      el('sourceHomepageUrlWrap').classList.add('hidden');
+      el('sourceOAuthSecretWrap').classList.toggle('hidden', selectedAuthMode === 'oauth_device_code');
+    }
+
     el('sourceOAuthRedirectUri').textContent = redirectUri;
-    el('sourceRedirectUriWrap').classList.toggle('hidden', selectedAuthMode === 'oauth_device_code');
-    el('sourceOAuthStatusBadge').textContent = appMeta.configured ? ('Client ID: ' + appMeta.source) : 'Client ID required';
-    el('sourceOAuthStatusBadge').className = 'badge ' + (appMeta.configured ? 'ok' : 'warn');
-    el('sourceOAuthActionBtn').textContent = selectedAuthMode === 'oauth_device_code'
+    el('sourceOAuthHomepageUrl').textContent = window.location.origin;
+
+    let statusText = 'Setup required — Client ID missing';
+    if (appMeta.source === 'builtin') statusText = 'Built-in OAuth App ready';
+    else if (appMeta.source === 'env') statusText = 'Configured via env (' + (appMeta.clientIdPreview || 'set') + ')';
+    else if (appMeta.source === 'vault') statusText = 'Saved (' + (appMeta.clientIdPreview || 'set') + (appMeta.hasSecret ? ', secret set' : '') + ')';
+
+    const statusBadge = el('sourceOAuthStatusBadge');
+    statusBadge.textContent = statusText;
+    statusBadge.className = 'badge ' + (configured ? 'ok' : 'warn');
+    const setupBadge = el('sourceOAuthSetupBadge');
+    if (setupBadge) {
+      setupBadge.textContent = configured ? ('Ready (' + appMeta.source + ')') : 'Setup required';
+      setupBadge.className = 'badge ' + (configured ? 'ok' : 'warn');
+    }
+
+    const actionText = selectedAuthMode === 'oauth_device_code'
       ? 'Start Microsoft Sign-In'
       : ('Sign in with ' + preset.label.split(' / ')[0]);
-    el('sourceOAuthSecretInput').disabled = appMeta.source === 'env';
-    el('sourceOAuthClientIdInput').disabled = appMeta.source === 'env';
+    if (oauthBtn) {
+      oauthBtn.textContent = actionText;
+      oauthBtn.disabled = !vaultReady || !configured;
+      oauthBtn.title = !vaultReady ? vaultDisabledTitle : (!configured ? 'Save an OAuth Client ID in the setup section above first' : '');
+    }
+    if (blockedHint) blockedHint.classList.toggle('hidden', !vaultReady || configured);
+
+    const fieldsLocked = !vaultReady || appMeta.source === 'env';
+    el('sourceOAuthClientIdInput').disabled = fieldsLocked;
+    el('sourceOAuthSecretInput').disabled = fieldsLocked;
+    if (saveOAuthBtn) {
+      saveOAuthBtn.disabled = fieldsLocked;
+      saveOAuthBtn.title = !vaultReady ? vaultDisabledTitle : (appMeta.source === 'env' ? 'Pinned via environment secret' : '');
+    }
+    if (clearOAuthBtn) {
+      clearOAuthBtn.classList.toggle('hidden', !vaultReady || appMeta.source !== 'vault');
+      clearOAuthBtn.disabled = !vaultReady;
+    }
   };
 
   const renderConnectedSources = () => {
@@ -426,13 +559,31 @@ export const settingsSourcesScript = `
       });
     }
     el('sourceCopyRedirectBtn').onclick = () => copyWithFeedback(el('sourceCopyRedirectBtn'), el('sourceOAuthRedirectUri').textContent);
+    const copyHomepageBtn = el('sourceCopyHomepageBtn');
+    if (copyHomepageBtn) copyHomepageBtn.onclick = () => copyWithFeedback(copyHomepageBtn, el('sourceOAuthHomepageUrl').textContent);
     el('sourceDeviceCopyBtn').onclick = () => copyWithFeedback(el('sourceDeviceCopyBtn'), el('sourceDeviceCode').textContent);
-    el('sourceJumpForwardBtn').onclick = () => {
+    const jumpForward = () => {
       document.querySelector('[data-guide-tab="webhook"]')?.click();
     };
+    el('sourceJumpForwardBtn').onclick = jumpForward;
+    const oauthJumpForwardBtn = el('sourceOAuthJumpForwardBtn');
+    if (oauthJumpForwardBtn) oauthJumpForwardBtn.onclick = jumpForward;
+    const altModeBtn = el('sourceOAuthSwitchAltModeBtn');
+    if (altModeBtn) {
+      altModeBtn.onclick = () => {
+        if (!activeOAuthGuide?.altMode) return;
+        stopDevicePolling();
+        activeReconnectId = '';
+        selectedAuthMode = activeOAuthGuide.altMode;
+        renderSignInCard();
+      };
+    }
     el('sourceRegionSelect').onchange = () => {
       const region = el('sourceRegionSelect').value || 'com';
-      if (selectedProviderId === 'zoho') el('sourceHostInput').value = ZOHO_HOST_BY_REGION[region] || 'imappro.zoho.com';
+      if (selectedProviderId === 'zoho') {
+        el('sourceHostInput').value = getZohoImapHost(region);
+        renderSignInCard();
+      }
     };
     el('sourceDetectBtn').onclick = () => withButtonLoading(el('sourceDetectBtn'), 'Detecting...', async () => {
       activeReconnectId = '';
@@ -473,20 +624,49 @@ export const settingsSourcesScript = `
     });
     el('sourceSaveOAuthAppBtn').onclick = () => withButtonLoading(el('sourceSaveOAuthAppBtn'), 'Saving...', async () => {
       const oauthKey = mapProviderToOAuthKey(selectedProviderId);
+      const clientId = el('sourceOAuthClientIdInput').value.trim();
+      const rawSecret = el('sourceOAuthSecretInput').value.trim();
+      const showSecret = activeOAuthGuide ? Boolean(activeOAuthGuide.showSecretField) : (selectedAuthMode !== 'oauth_device_code');
+      const clientSecret = showSecret ? rawSecret : '';
+      if (!clientId) {
+        renderSourceNotice('Enter a Client ID first before saving.', false);
+        return;
+      }
+      if (activeOAuthGuide?.secretRequired && !clientSecret) {
+        renderSourceNotice('Client Secret is required for this OAuth flow. Copy both Client ID and Client Secret from the provider console.', false);
+        return;
+      }
       const res = await apiCall('/sources/oauth-apps', {
         method: 'POST',
         body: JSON.stringify({
           provider: oauthKey,
-          clientId: el('sourceOAuthClientIdInput').value.trim(),
-          clientSecret: el('sourceOAuthSecretInput').value.trim()
+          clientId,
+          clientSecret
         })
       });
       if (!res.ok) { renderSourceNotice('Could not save OAuth app: ' + (res.data?.error || res.status), false); return; }
+      el('sourceOAuthClientIdInput').value = '';
       el('sourceOAuthSecretInput').value = '';
       sourceOAuthApps = res.data.oauthApps || sourceOAuthApps;
       renderSignInCard();
-      renderSourceNotice('OAuth app credentials saved encrypted.', true);
+      renderSourceNotice('OAuth app saved encrypted! Click "' + el('sourceOAuthActionBtn').textContent + '" below to sign in.', true);
     });
+    const clearOAuthBtn = el('sourceClearOAuthAppBtn');
+    if (clearOAuthBtn) {
+      clearOAuthBtn.onclick = () => withButtonLoading(clearOAuthBtn, 'Removing...', async () => {
+        const oauthKey = mapProviderToOAuthKey(selectedProviderId);
+        const res = await apiCall('/sources/oauth-apps', {
+          method: 'POST',
+          body: JSON.stringify({ provider: oauthKey, clear: true })
+        });
+        if (!res.ok) { renderSourceNotice('Could not remove OAuth app: ' + (res.data?.error || res.status), false); return; }
+        el('sourceOAuthClientIdInput').value = '';
+        el('sourceOAuthSecretInput').value = '';
+        sourceOAuthApps = res.data.oauthApps || sourceOAuthApps;
+        renderSignInCard();
+        renderSourceNotice('Saved OAuth app credentials removed.', true);
+      });
+    }
     el('sourceOAuthActionBtn').onclick = () => withButtonLoading(el('sourceOAuthActionBtn'), 'Starting...', async () => {
       await triggerOAuthAction(activeReconnectId);
     });

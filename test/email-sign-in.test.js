@@ -10,6 +10,9 @@ import { createNodeConnectorSupervisor } from "../src/runtimes/node-connector-su
 import { computeCodeChallenge } from "../src/connectors/email/oauth-flow.js";
 import { createEncryptedSecretVault } from "../src/core/secret-vault.js";
 import { saveUpdateCredentials } from "../src/core/update-store.js";
+import { listEmailProviderCatalog } from "../src/connectors/email/provider-catalog.js";
+import { settingsSourceGuidesScript } from "../src/ui/sourceGuidesScript.js";
+import { settingsSourcesScript } from "../src/ui/sourcesScript.js";
 
 const realFetch = globalThis.fetch;
 let fetchCalls = [];
@@ -778,4 +781,347 @@ test("settings HTML includes guided and automatic SECRET_VAULT_KEY setup control
   ]) {
     assert.ok(html.includes(needle), `settings HTML missing ${needle}`);
   }
+  const scriptMatch = html.match(/<script>([\s\S]*?)<\/script>/);
+  assert.ok(scriptMatch && scriptMatch[1], "settings HTML missing inline script");
+  assert.doesNotThrow(() => new Function(scriptMatch[1]));
+  for (const needle of [
+    'id="sourceFormGuideBox"',
+    'id="sourceOAuthCredsDetails"',
+    'id="sourceOAuthSetupTitle"',
+    'id="sourceOAuthLinksBar"',
+    'id="sourceOAuthSteps"',
+    'id="sourceHomepageUrlWrap"',
+    'id="sourceOAuthSecretWrap"',
+    'id="sourceClearOAuthAppBtn"',
+    'id="sourceOAuthSwitchAltModeBtn"',
+    'id="sourceOAuthJumpForwardBtn"',
+    'id="sourceOAuthBlockedHint"',
+    "https://portal.azure.com/#view/Microsoft_AAD_RegisteredApps/ApplicationsListBlade",
+    "https://outlook.live.com/mail/0/options/mail/forwarding",
+    "https://myaccount.google.com/apppasswords",
+    "https://console.cloud.google.com/apis/library/gmail.googleapis.com",
+    "https://account.apple.com/account/manage",
+    "https://app.fastmail.com/settings/security/tokens",
+    "https://api-console.zoho.eu/"
+  ]) {
+    assert.ok(html.includes(needle), `settings HTML missing ${needle}`);
+  }
+});
+
+test("ms_graph device code omits client_secret on refresh while PKCE retains it, and missing client errors avoid BYO jargon", async () => {
+  const store = createMemoryStore();
+  const env = {
+    ADMIN_TOKEN: "adm",
+    SETTINGS_STORE: store,
+    SECRET_VAULT_KEY: "vault-secret-ms-refresh",
+    MS_GRAPH_OAUTH_CLIENT_ID: "ms-cid",
+    MS_GRAPH_OAUTH_CLIENT_SECRET: "ms-secret"
+  };
+  await saveSourceCredentials(env, "ms-dev", { accessToken: "old-a", refreshToken: "rt-dev", expiresAt: 0 });
+  await saveSourceCredentials(env, "ms-pkce", { accessToken: "old-b", refreshToken: "rt-pkce", expiresAt: 0 });
+
+  const refreshBodies = [];
+  mockFetchHandler = async (url, init) => {
+    if (url.includes("/oauth2/v2.0/token")) {
+      refreshBodies.push(new URLSearchParams(String(init?.body || "")));
+      return new Response(JSON.stringify({ access_token: "new-tok", refresh_token: "new-rt", expires_in: 3600 }));
+    }
+    return new Response(JSON.stringify({ value: [], "@odata.deltaLink": "https://graph.microsoft.com/v1.0/delta?t=1" }));
+  };
+
+  await syncEmailSource({ id: "ms-dev", providerId: "outlook", connectorType: "ms_graph", authMode: "oauth_device_code", folders: ["INBOX"] }, env);
+  await syncEmailSource({ id: "ms-pkce", providerId: "outlook", connectorType: "ms_graph", authMode: "oauth_pkce", folders: ["INBOX"] }, env);
+
+  assert.equal(refreshBodies.length, 2);
+  assert.equal(refreshBodies[0].get("client_secret"), null);
+  assert.equal(refreshBodies[0].get("client_id"), "ms-cid");
+  assert.equal(refreshBodies[1].get("client_secret"), "ms-secret");
+
+  const emptyEnv = { ADMIN_TOKEN: "adm", SETTINGS_STORE: createMemoryStore(), SECRET_VAULT_KEY: "vault-secret-empty" };
+  const msMissing = await handleRequest(new Request("https://app.example.com/sources/oauth/ms_graph/device/start", {
+    method: "POST",
+    headers: { "X-Admin-Token": "adm", "Content-Type": "application/json" },
+    body: "{}"
+  }), emptyEnv);
+  assert.equal(msMissing.status, 400);
+  const msJson = await msMissing.json();
+  assert.equal(msJson.code, "oauth_client_missing");
+  assert.ok(!msJson.error.includes("BYO"));
+  assert.match(msJson.error, /Azure App Registration/);
+
+  const gmailMissing = await handleRequest(new Request("https://app.example.com/sources/oauth/gmail/start", {
+    method: "POST",
+    headers: { "X-Admin-Token": "adm", "Content-Type": "application/json" },
+    body: "{}"
+  }), emptyEnv);
+  assert.equal(gmailMissing.status, 400);
+  const gmailJson = await gmailMissing.json();
+  assert.equal(gmailJson.code, "oauth_client_missing");
+  assert.ok(!gmailJson.error.includes("BYO"));
+  assert.match(gmailJson.error, /setup guide/);
+});
+
+test("settings sources UI guides enforce honest OAuth readiness, regional links, secret rules, and provider switching cleanup", async () => {
+  const createNode = (tag) => {
+    const classSet = new Set();
+    const listeners = new Map();
+    const node = {
+      tagName: String(tag || "div").toUpperCase(),
+      id: "",
+      value: "",
+      type: "",
+      textContent: "",
+      href: "",
+      target: "",
+      rel: "",
+      title: "",
+      placeholder: "",
+      open: false,
+      disabled: false,
+      checked: false,
+      children: [],
+      get className() {
+        return Array.from(classSet).join(" ");
+      },
+      set className(val) {
+        classSet.clear();
+        String(val || "").split(/\s+/).filter(Boolean).forEach((c) => classSet.add(c));
+      },
+      classList: {
+        add(...names) { names.forEach((n) => classSet.add(n)); },
+        remove(...names) { names.forEach((n) => classSet.delete(n)); },
+        toggle(name, force) {
+          if (force === undefined) {
+            if (classSet.has(name)) { classSet.delete(name); return false; }
+            classSet.add(name);
+            return true;
+          }
+          if (force) classSet.add(name);
+          else classSet.delete(name);
+          return Boolean(force);
+        },
+        contains(name) { return classSet.has(name); }
+      },
+      set innerHTML(val) {
+        if (val === "") this.children = [];
+      },
+      get innerHTML() {
+        return "";
+      },
+      appendChild(child) {
+        this.children.push(child);
+        return child;
+      },
+      addEventListener(evt, fn) {
+        const list = listeners.get(evt) || [];
+        list.push(fn);
+        listeners.set(evt, list);
+      },
+      removeAttribute(name) {
+        if (name === "href") this.href = "";
+      },
+      onclick: null,
+      onchange: null
+    };
+    return node;
+  };
+
+  const flattenText = (node) => {
+    if (!node) return "";
+    return [node.textContent || "", ...(node.children || []).map(flattenText)].join("");
+  };
+  const collectHrefs = (node) => {
+    if (!node) return [];
+    const own = node.href ? [node.href] : [];
+    return [...own, ...(node.children || []).flatMap(collectHrefs)];
+  };
+
+  const nodes = new Map();
+  const el = (id) => {
+    if (!nodes.has(id)) {
+      const node = createNode("div");
+      node.id = id;
+      nodes.set(id, node);
+    }
+    return nodes.get(id);
+  };
+  el("sourceRegionSelect").value = "com";
+
+  const apiCalls = [];
+  const apiCall = async (path, options = {}) => {
+    apiCalls.push({ path, options });
+    return { ok: true, status: 200, data: { oauthApps: {} } };
+  };
+  const documentMock = {
+    createElement: (tag) => createNode(tag),
+    createTextNode: (text) => ({ tagName: "#text", textContent: String(text), children: [] }),
+    querySelector: () => null
+  };
+  const windowMock = {
+    location: { origin: "https://mail.example.com", search: "", href: "https://mail.example.com/settings" },
+    history: { replaceState() {} },
+    confirm: () => true,
+    prompt: () => null
+  };
+
+  const harness = new Function(
+    "document",
+    "window",
+    "el",
+    "apiCall",
+    "withButtonLoading",
+    "copyWithFeedback",
+    "appendRichParts",
+    "URL",
+    "URLSearchParams",
+    "setInterval",
+    "clearInterval",
+    `${settingsSourceGuidesScript}\n${settingsSourcesScript}\nreturn {
+      bindSourceControls,
+      renderSignInCard,
+      setState(next) {
+        if (next.catalog) sourceCatalog = next.catalog;
+        if (next.capabilities) sourceCapabilities = next.capabilities;
+        if (next.oauthApps) sourceOAuthApps = next.oauthApps;
+        if (next.providerId) selectedProviderId = next.providerId;
+        if (next.authMode) selectedAuthMode = next.authMode;
+      }
+    };`
+  )(
+    documentMock,
+    windowMock,
+    el,
+    apiCall,
+    async (_btn, _label, fn) => fn(),
+    () => {},
+    () => {},
+    URL,
+    URLSearchParams,
+    setInterval,
+    clearInterval
+  );
+
+  harness.bindSourceControls();
+  harness.setState({
+    catalog: listEmailProviderCatalog(),
+    capabilities: { supportsImapIdle: false, supportsServerlessImapPoll: true, supportsProtonBridge: false, vaultReady: true },
+    oauthApps: {},
+    providerId: "outlook",
+    authMode: "oauth_device_code"
+  });
+
+  harness.renderSignInCard();
+  assert.equal(el("sourceOAuthCredsDetails").open, true);
+  assert.equal(el("sourceOAuthActionBtn").disabled, true);
+  assert.equal(el("sourceOAuthSecretWrap").classList.contains("hidden"), true);
+  assert.equal(el("sourceRedirectUriWrap").classList.contains("hidden"), true);
+  assert.equal(el("sourceOAuthBlockedHint").classList.contains("hidden"), false);
+  const msStepsText = flattenText(el("sourceOAuthSteps"));
+  assert.ok(msStepsText.includes("Allow public client flows"));
+  assert.ok(msStepsText.includes("Mail.Read"));
+  assert.ok(collectHrefs(el("sourceOAuthLinksBar")).includes("https://portal.azure.com/#view/Microsoft_AAD_RegisteredApps/ApplicationsListBlade"));
+
+  el("sourceOAuthClientIdInput").value = "typed-ms-id";
+  el("sourceOAuthSecretInput").value = "typed-ms-secret";
+
+  harness.setState({ authMode: "oauth_pkce" });
+  harness.renderSignInCard();
+  assert.equal(el("sourceRedirectUriWrap").classList.contains("hidden"), false);
+  assert.equal(el("sourceOAuthRedirectUri").textContent, "https://mail.example.com/sources/oauth/ms_graph/callback");
+  assert.equal(el("sourceOAuthSecretWrap").classList.contains("hidden"), false);
+
+  harness.setState({ oauthApps: { ms_graph: { configured: true, source: "vault", hasSecret: false, clientIdPreview: "123456…" } } });
+  harness.renderSignInCard();
+  assert.equal(el("sourceOAuthCredsDetails").open, false);
+  assert.equal(el("sourceOAuthActionBtn").disabled, false);
+  assert.equal(el("sourceClearOAuthAppBtn").classList.contains("hidden"), false);
+
+  harness.setState({ oauthApps: { ms_graph: { configured: true, source: "env", hasSecret: false, clientIdPreview: "env123…" } } });
+  harness.renderSignInCard();
+  assert.equal(el("sourceOAuthCredsDetails").open, false);
+  assert.equal(el("sourceOAuthActionBtn").disabled, false);
+  assert.equal(el("sourceClearOAuthAppBtn").classList.contains("hidden"), true);
+
+  harness.setState({ oauthApps: { ms_graph: { configured: true, source: "builtin", hasSecret: false, clientIdPreview: "bi1234…" } } });
+  harness.renderSignInCard();
+  assert.equal(el("sourceOAuthCredsDetails").open, false);
+  assert.equal(el("sourceOAuthActionBtn").disabled, false);
+  assert.equal(el("sourceClearOAuthAppBtn").classList.contains("hidden"), true);
+
+  harness.setState({ providerId: "gmail", authMode: "oauth_pkce", oauthApps: {} });
+  harness.renderSignInCard();
+  assert.equal(el("sourceOAuthClientIdInput").value, "");
+  assert.equal(el("sourceOAuthSecretInput").value, "");
+  el("sourceOAuthClientIdInput").value = "gmail-cid.apps.googleusercontent.com";
+  await el("sourceSaveOAuthAppBtn").onclick();
+  assert.equal(apiCalls.length, 0);
+  assert.match(flattenText(el("sourceActionResult")), /Client Secret is required/);
+  el("sourceOAuthSwitchAltModeBtn").onclick();
+  assert.equal(el("sourceFormWrap").classList.contains("hidden"), false);
+  assert.equal(el("sourceFormGuideLink").href, "https://myaccount.google.com/apppasswords");
+
+  harness.setState({ providerId: "zoho", authMode: "app_password" });
+  el("sourceRegionSelect").value = "com";
+  harness.renderSignInCard();
+  assert.equal(el("sourceHostInput").value, "imappro.zoho.com");
+  el("sourceRegionSelect").value = "eu";
+  el("sourceRegionSelect").onchange();
+  assert.equal(el("sourceHostInput").value, "imappro.zoho.eu");
+  assert.equal(el("sourceFormGuideLink").href, "https://accounts.zoho.eu/home#security/security_pwd");
+
+  harness.setState({ authMode: "oauth_pkce" });
+  harness.renderSignInCard();
+  assert.ok(collectHrefs(el("sourceOAuthLinksBar")).includes("https://api-console.zoho.eu/"));
+  assert.equal(el("sourceHomepageUrlWrap").classList.contains("hidden"), false);
+  assert.equal(el("sourceOAuthHomepageUrl").textContent, "https://mail.example.com");
+
+  harness.setState({ oauthApps: { zoho: { configured: true, source: "vault", hasSecret: true, clientIdPreview: "z12345…" } } });
+  harness.renderSignInCard();
+  assert.equal(el("sourceOAuthCredsDetails").open, false);
+  el("sourceOAuthCredsDetails").open = true;
+  el("sourceRegionSelect").value = "in";
+  el("sourceRegionSelect").onchange();
+  assert.equal(el("sourceOAuthCredsDetails").open, true);
+  assert.ok(collectHrefs(el("sourceOAuthLinksBar")).includes("https://api-console.zoho.in/"));
+});
+
+test("handleOAuthCallback preserves Microsoft AADSTS recovery hints in redirect sourceError", async () => {
+  const store = createMemoryStore();
+  mockFetchHandler = async (url) => {
+    if (url.includes("/oauth2/v2.0/token")) {
+      return new Response(JSON.stringify({
+        error: "invalid_client",
+        error_description: "AADSTS7000218: The request body must contain the following parameter: 'client_assertion' or 'client_secret'. Trace ID: 11111111-2222-3333-4444-555555555555 Correlation ID: aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee Timestamp: 2026-12-30 00:00:00Z"
+      }), { status: 400 });
+    }
+    return new Response(JSON.stringify({}));
+  };
+  const env = {
+    ADMIN_TOKEN: "adm",
+    SETTINGS_STORE: store,
+    SECRET_VAULT_KEY: "vault-secret-ms-cb",
+    MS_GRAPH_OAUTH_CLIENT_ID: "ms-cid"
+  };
+
+  const startRes = await handleRequest(new Request("https://app.example.com/sources/oauth/ms_graph/start", {
+    method: "POST",
+    headers: { "X-Admin-Token": "adm", "Content-Type": "application/json" },
+    body: "{}"
+  }), env);
+  assert.equal(startRes.status, 200);
+  const bindCookie = (startRes.headers.get("Set-Cookie") || "").split(";")[0];
+  const startData = await startRes.json();
+
+  const cbRes = await handleRequest(
+    new Request(`https://app.example.com/sources/oauth/ms_graph/callback?code=c1&state=${encodeURIComponent(startData.state)}`, {
+      headers: { Cookie: bindCookie }
+    }),
+    env
+  );
+  assert.equal(cbRes.status, 302);
+  const loc = new URL(cbRes.headers.get("Location"));
+  const sourceError = loc.searchParams.get("sourceError") || "";
+  assert.match(sourceError, /Allow public client flows/);
+  assert.match(sourceError, /Client Secret for Web PKCE/);
+  assert.match(sourceError, /AADSTS7000218/);
 });
