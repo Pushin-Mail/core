@@ -13,6 +13,8 @@ import { saveUpdateCredentials } from "../src/core/update-store.js";
 import { listEmailProviderCatalog } from "../src/connectors/email/provider-catalog.js";
 import { settingsSourceGuidesScript } from "../src/ui/sourceGuidesScript.js";
 import { settingsSourcesScript } from "../src/ui/sourcesScript.js";
+import { settingsClientScript } from "../src/ui/clientScript.js";
+import { normalizeInboundMessagePayload } from "../src/core/inbound-message.js";
 
 const realFetch = globalThis.fetch;
 let fetchCalls = [];
@@ -1445,4 +1447,536 @@ test("connect and OAuth routes normalize string folders before bootstrapping IMA
   await rawConnector.connect();
   assert.deepEqual(examined, ["Work"]);
   await rawConnector.disconnect();
+});
+
+test("single-tenant Microsoft OAuth saves tenantId, isolates refresh endpoints, and surfaces callback org error hints", async () => {
+  const store = createMemoryStore();
+  const orgTenant = "3f639a9b-27c8-4403-82b1-ebfb88052d15";
+  const env = {
+    ADMIN_TOKEN: "adm",
+    SETTINGS_STORE: store,
+    SECRET_VAULT_KEY: "vault-secret-single-tenant"
+  };
+
+  const badSave = await handleRequest(new Request("https://app.example.com/sources/oauth-apps", {
+    method: "POST",
+    headers: { "X-Admin-Token": "adm", "Content-Type": "application/json" },
+    body: JSON.stringify({ provider: "ms_graph", clientId: "org-cid", tenantId: "evil.com/path" })
+  }), env);
+  assert.equal(badSave.status, 400);
+
+  const okSave = await handleRequest(new Request("https://app.example.com/sources/oauth-apps", {
+    method: "POST",
+    headers: { "X-Admin-Token": "adm", "Content-Type": "application/json" },
+    body: JSON.stringify({ provider: "ms_graph", clientId: "org-cid", tenantId: orgTenant })
+  }), env);
+  assert.equal(okSave.status, 200);
+  const saveJson = await okSave.json();
+  assert.equal(saveJson.oauthApps.ms_graph.tenantId, orgTenant);
+
+  const seenUrls = [];
+  mockFetchHandler = async (url) => {
+    seenUrls.push(url);
+    if (url.includes("/devicecode")) {
+      return new Response(JSON.stringify({ device_code: "dc-org", user_code: "ORG-1234", verification_uri: "https://microsoft.com/devicelogin", expires_in: 600, interval: 5 }));
+    }
+    if (url.includes("/oauth2/v2.0/token")) {
+      return new Response(JSON.stringify({ access_token: "org-at", refresh_token: "org-rt", expires_in: 3600 }));
+    }
+    if (url.includes("/v1.0/me?")) return new Response(JSON.stringify({ mail: "student@swinburne.edu.my" }));
+    return new Response(JSON.stringify({ value: [], "@odata.deltaLink": "https://graph.microsoft.com/v1.0/delta?t=1" }));
+  };
+
+  const devStart = await (await handleRequest(new Request("https://app.example.com/sources/oauth/ms_graph/device/start", {
+    method: "POST",
+    headers: { "X-Admin-Token": "adm", "Content-Type": "application/json" },
+    body: "{}"
+  }), env)).json();
+  assert.equal(devStart.userCode, "ORG-1234");
+  assert.equal(seenUrls[0], `https://login.microsoftonline.com/${orgTenant}/oauth2/v2.0/devicecode`);
+
+  const devPoll = await (await handleRequest(new Request("https://app.example.com/sources/oauth/ms_graph/device/poll", {
+    method: "POST",
+    headers: { "X-Admin-Token": "adm", "Content-Type": "application/json" },
+    body: JSON.stringify({ flowId: devStart.flowId })
+  }), env)).json();
+  assert.equal(devPoll.status, "authorized");
+  assert.equal(seenUrls[1], `https://login.microsoftonline.com/${orgTenant}/oauth2/v2.0/token`);
+  const orgSource = devPoll.source;
+  const savedOrgCreds = await getSourceCredentials(env, orgSource.id);
+  assert.equal(savedOrgCreds.clientId, "org-cid");
+  assert.equal(savedOrgCreds.tenantId, orgTenant);
+
+  await handleRequest(new Request("https://app.example.com/sources/oauth-apps", {
+    method: "POST",
+    headers: { "X-Admin-Token": "adm", "Content-Type": "application/json" },
+    body: JSON.stringify({ provider: "ms_graph", clear: true })
+  }), env);
+  seenUrls.length = 0;
+  await saveSourceCredentials(env, orgSource.id, { ...savedOrgCreds, expiresAt: 0 });
+  await syncEmailSource(orgSource, env);
+  assert.equal(seenUrls[0], `https://login.microsoftonline.com/${orgTenant}/oauth2/v2.0/token`);
+
+  await handleRequest(new Request("https://app.example.com/sources/oauth-apps", {
+    method: "POST",
+    headers: { "X-Admin-Token": "adm", "Content-Type": "application/json" },
+    body: JSON.stringify({ provider: "ms_graph", clientId: "new-org-cid", tenantId: "other.edu.my" })
+  }), env);
+  const multiSource = { id: "multi-1", providerId: "outlook", connectorType: "ms_graph", authMode: "oauth_device_code", folders: ["INBOX"] };
+  await saveSourceCredentials(env, multiSource.id, { accessToken: "old", refreshToken: "rt-m", clientId: DEFAULT_MS_GRAPH_OAUTH_CLIENT_ID, expiresAt: 0 });
+  seenUrls.length = 0;
+  await syncEmailSource(multiSource, env);
+  assert.equal(seenUrls[0], "https://login.microsoftonline.com/common/oauth2/v2.0/token");
+
+  const pkceStartRes = await handleRequest(new Request("https://app.example.com/sources/oauth/ms_graph/start", {
+    method: "POST",
+    headers: { "X-Admin-Token": "adm", "Content-Type": "application/json" },
+    body: "{}"
+  }), env);
+  const pkceCookie = (pkceStartRes.headers.get("Set-Cookie") || "").split(";")[0];
+  const pkceStart = await pkceStartRes.json();
+  assert.equal(new URL(pkceStart.authorizeUrl).pathname, "/other.edu.my/oauth2/v2.0/authorize");
+
+  const unboundDenied = await handleRequest(
+    new Request(`https://app.example.com/sources/oauth/ms_graph/callback?error=access_denied&error_description=${encodeURIComponent("spoofed phishing text")}`),
+    env
+  );
+  assert.equal(unboundDenied.status, 302);
+  const unboundErr = new URL(unboundDenied.headers.get("Location")).searchParams.get("sourceError") || "";
+  assert.equal(unboundErr, "access_denied");
+  assert.ok(!unboundErr.includes("spoofed"));
+
+  const deniedCb = await handleRequest(
+    new Request(`https://app.example.com/sources/oauth/ms_graph/callback?error=access_denied&error_description=${encodeURIComponent("AADSTS65001: Consent required")}&state=${encodeURIComponent(pkceStart.state)}`, {
+      headers: { Cookie: pkceCookie }
+    }),
+    env
+  );
+  assert.equal(deniedCb.status, 302);
+  const deniedErr = new URL(deniedCb.headers.get("Location")).searchParams.get("sourceError") || "";
+  assert.match(deniedErr, /user consent/);
+
+  const pkceStart2Res = await handleRequest(new Request("https://app.example.com/sources/oauth/ms_graph/start", {
+    method: "POST",
+    headers: { "X-Admin-Token": "adm", "Content-Type": "application/json" },
+    body: "{}"
+  }), env);
+  const pkceCookie2 = (pkceStart2Res.headers.get("Set-Cookie") || "").split(";")[0];
+  const pkceStart2 = await pkceStart2Res.json();
+  seenUrls.length = 0;
+  const okCb = await handleRequest(
+    new Request(`https://app.example.com/sources/oauth/ms_graph/callback?code=c-org&state=${encodeURIComponent(pkceStart2.state)}`, {
+      headers: { Cookie: pkceCookie2 }
+    }),
+    env
+  );
+  assert.equal(okCb.status, 302);
+  const pkceSourceId = new URL(okCb.headers.get("Location")).searchParams.get("sourceConnected");
+  assert.ok(pkceSourceId);
+  assert.equal(seenUrls[0], "https://login.microsoftonline.com/other.edu.my/oauth2/v2.0/token");
+  const pkceCreds = await getSourceCredentials(env, pkceSourceId);
+  assert.equal(pkceCreds.clientId, "new-org-cid");
+  assert.equal(pkceCreds.tenantId, "other.edu.my");
+});
+
+test("malformed Microsoft tenantId isolates catalog/pinned refreshes and fails closed on sign-in starts", async () => {
+  const store = createMemoryStore();
+  const badEnv = {
+    ADMIN_TOKEN: "adm",
+    SETTINGS_STORE: store,
+    SECRET_VAULT_KEY: "vault-secret-bad-tenant",
+    MS_GRAPH_OAUTH_CLIENT_ID: "env-cid",
+    MS_GRAPH_OAUTH_TENANT_ID: "bad/tenant"
+  };
+
+  const catRes = await handleRequest(new Request("https://app.example.com/sources/catalog", {
+    headers: { "X-Admin-Token": "adm" }
+  }), badEnv);
+  assert.equal(catRes.status, 200);
+  const catJson = await catRes.json();
+  assert.match(catJson.oauthApps.ms_graph.tenantIdError, /Invalid Microsoft Directory \(tenant\) ID/);
+  assert.equal(catJson.oauthApps.gmail.configured, false);
+
+  for (const path of [
+    "/sources/oauth/ms_graph/start",
+    "/sources/oauth/ms_graph/device/start",
+    "/sources/oauth/ms_graph/native/start"
+  ]) {
+    const startRes = await handleRequest(new Request(`https://app.example.com${path}`, {
+      method: "POST",
+      headers: { "X-Admin-Token": "adm", "Content-Type": "application/json" },
+      body: JSON.stringify(path.includes("native") ? { redirectUri: "http://localhost:43123" } : {})
+    }), badEnv);
+    assert.equal(startRes.status, 400, path);
+    assert.equal((await startRes.json()).code, "invalid_oauth_tenant", path);
+  }
+
+  const seenUrls = [];
+  mockFetchHandler = async (url) => {
+    seenUrls.push(url);
+    if (url.includes("/oauth2/v2.0/token")) {
+      return new Response(JSON.stringify({ access_token: "fresh-at", refresh_token: "fresh-rt", expires_in: 3600 }));
+    }
+    return new Response(JSON.stringify({ value: [], "@odata.deltaLink": "https://graph.microsoft.com/v1.0/delta?t=1" }));
+  };
+  await saveSourceCredentials(badEnv, "pinned-org", {
+    accessToken: "old",
+    refreshToken: "rt-1",
+    clientId: "org-cid",
+    tenantId: "swinburne.edu.my",
+    expiresAt: 0
+  });
+  await syncEmailSource({ id: "pinned-org", providerId: "outlook", connectorType: "ms_graph", authMode: "oauth_device_code", folders: ["INBOX"] }, badEnv);
+  assert.equal(seenUrls[0], "https://login.microsoftonline.com/swinburne.edu.my/oauth2/v2.0/token");
+
+  await saveSourceCredentials(badEnv, "pinned-multi", {
+    accessToken: "old",
+    refreshToken: "rt-2",
+    clientId: DEFAULT_MS_GRAPH_OAUTH_CLIENT_ID,
+    expiresAt: 0
+  });
+  seenUrls.length = 0;
+  await syncEmailSource({ id: "pinned-multi", providerId: "outlook", connectorType: "ms_graph", authMode: "oauth_device_code", folders: ["INBOX"] }, badEnv);
+  assert.equal(seenUrls[0], "https://login.microsoftonline.com/common/oauth2/v2.0/token");
+
+  const vaultEnv = {
+    ADMIN_TOKEN: "adm",
+    SETTINGS_STORE: createMemoryStore(),
+    SECRET_VAULT_KEY: "vault-secret-bad-vault-tenant"
+  };
+  const vault = createEncryptedSecretVault(vaultEnv.SETTINGS_STORE, { masterKey: vaultEnv.SECRET_VAULT_KEY });
+  await vault.setSecret(
+    { tenant: { orgId: "default", userId: "default", accountId: "default" }, provider: "oauth-app", accountId: "ms_graph", name: "app" },
+    { clientId: "bad-vault-cid", clientSecret: "", tenantId: "evil.com/path" }
+  );
+  const vaultCat = await handleRequest(new Request("https://app.example.com/sources/catalog", {
+    headers: { "X-Admin-Token": "adm" }
+  }), vaultEnv);
+  assert.equal(vaultCat.status, 200);
+  assert.match((await vaultCat.json()).oauthApps.ms_graph.tenantIdError, /Invalid Microsoft Directory \(tenant\) ID/);
+});
+
+test("oauth_pkce pins clientSecret on refresh and rejects mid-flow app changes", async () => {
+  const store = createMemoryStore();
+  const env = {
+    ADMIN_TOKEN: "adm",
+    SETTINGS_STORE: store,
+    SECRET_VAULT_KEY: "vault-secret-pkce-iso"
+  };
+  const tokenCalls = [];
+  mockFetchHandler = async (url, init) => {
+    if (url.includes("/oauth2/v2.0/token")) {
+      tokenCalls.push({ url, form: new URLSearchParams(String(init?.body || "")) });
+      return new Response(JSON.stringify({ access_token: "at", refresh_token: "rt", expires_in: 3600 }));
+    }
+    if (url.includes("/v1.0/me?")) return new Response(JSON.stringify({ mail: "u@tenant-a.edu" }));
+    return new Response(JSON.stringify({ value: [], "@odata.deltaLink": "https://graph.microsoft.com/v1.0/delta?t=1" }));
+  };
+
+  await handleRequest(new Request("https://app.example.com/sources/oauth-apps", {
+    method: "POST",
+    headers: { "X-Admin-Token": "adm", "Content-Type": "application/json" },
+    body: JSON.stringify({ provider: "ms_graph", clientId: "pkce-a", clientSecret: "sec-a", tenantId: "tenant-a.edu" })
+  }), env);
+  const startA = await handleRequest(new Request("https://app.example.com/sources/oauth/ms_graph/start", {
+    method: "POST",
+    headers: { "X-Admin-Token": "adm", "Content-Type": "application/json" },
+    body: "{}"
+  }), env);
+  const cookieA = (startA.headers.get("Set-Cookie") || "").split(";")[0];
+  const dataA = await startA.json();
+  const cbA = await handleRequest(new Request(`https://app.example.com/sources/oauth/ms_graph/callback?code=ca&state=${encodeURIComponent(dataA.state)}`, {
+    headers: { Cookie: cookieA }
+  }), env);
+  const sourceIdA = new URL(cbA.headers.get("Location")).searchParams.get("sourceConnected");
+  assert.ok(sourceIdA);
+  const sourceA = (await listEmailSources(env)).find((s) => s.id === sourceIdA);
+
+  await handleRequest(new Request("https://app.example.com/sources/oauth-apps", {
+    method: "POST",
+    headers: { "X-Admin-Token": "adm", "Content-Type": "application/json" },
+    body: JSON.stringify({ provider: "ms_graph", clientId: "pkce-b", clientSecret: "sec-b", tenantId: "tenant-b.edu" })
+  }), env);
+
+  tokenCalls.length = 0;
+  await saveSourceCredentials(env, sourceIdA, { ...(await getSourceCredentials(env, sourceIdA)), expiresAt: 0 });
+  await syncEmailSource(sourceA, env);
+  assert.equal(tokenCalls[0].url, "https://login.microsoftonline.com/tenant-a.edu/oauth2/v2.0/token");
+  assert.equal(tokenCalls[0].form.get("client_id"), "pkce-a");
+  assert.equal(tokenCalls[0].form.get("client_secret"), "sec-a");
+
+  await handleRequest(new Request("https://app.example.com/sources/oauth-apps", {
+    method: "POST",
+    headers: { "X-Admin-Token": "adm", "Content-Type": "application/json" },
+    body: JSON.stringify({ provider: "ms_graph", clear: true })
+  }), env);
+  tokenCalls.length = 0;
+  await saveSourceCredentials(env, sourceIdA, { ...(await getSourceCredentials(env, sourceIdA)), expiresAt: 0 });
+  await syncEmailSource(sourceA, env);
+  assert.equal(tokenCalls[0].form.get("client_id"), "pkce-a");
+  assert.equal(tokenCalls[0].form.get("client_secret"), "sec-a");
+
+  await handleRequest(new Request("https://app.example.com/sources/oauth-apps", {
+    method: "POST",
+    headers: { "X-Admin-Token": "adm", "Content-Type": "application/json" },
+    body: JSON.stringify({ provider: "ms_graph", clientId: "pkce-b", clientSecret: "sec-b", tenantId: "tenant-b.edu" })
+  }), env);
+  await saveSourceCredentials(env, "pkce-pub-1", {
+    accessToken: "old",
+    refreshToken: "rt-pub",
+    clientId: "pkce-pub",
+    clientSecret: "",
+    tenantId: "tenant-c.edu",
+    expiresAt: 0
+  });
+  tokenCalls.length = 0;
+  await syncEmailSource({ id: "pkce-pub-1", providerId: "outlook", connectorType: "ms_graph", authMode: "oauth_pkce", folders: ["INBOX"] }, env);
+  assert.equal(tokenCalls[0].url, "https://login.microsoftonline.com/tenant-c.edu/oauth2/v2.0/token");
+  assert.equal(tokenCalls[0].form.get("client_id"), "pkce-pub");
+  assert.equal(tokenCalls[0].form.get("client_secret"), null);
+
+  const midStart = await handleRequest(new Request("https://app.example.com/sources/oauth/ms_graph/start", {
+    method: "POST",
+    headers: { "X-Admin-Token": "adm", "Content-Type": "application/json" },
+    body: "{}"
+  }), env);
+  const midCookie = (midStart.headers.get("Set-Cookie") || "").split(";")[0];
+  const midData = await midStart.json();
+  await handleRequest(new Request("https://app.example.com/sources/oauth-apps", {
+    method: "POST",
+    headers: { "X-Admin-Token": "adm", "Content-Type": "application/json" },
+    body: JSON.stringify({ provider: "ms_graph", clientId: "pkce-c", clientSecret: "sec-c", tenantId: "tenant-c.edu" })
+  }), env);
+  tokenCalls.length = 0;
+  const midCb = await handleRequest(new Request(`https://app.example.com/sources/oauth/ms_graph/callback?code=cm&state=${encodeURIComponent(midData.state)}`, {
+    headers: { Cookie: midCookie }
+  }), env);
+  assert.equal(midCb.status, 302);
+  assert.match(new URL(midCb.headers.get("Location")).searchParams.get("sourceError") || "", /changed during sign-in/);
+  assert.equal(tokenCalls.length, 0);
+});
+
+test("settings HTML and UI expose Microsoft tenantId field and org webhook recipes with valid inbound payloads", async () => {
+  const env = { ADMIN_TOKEN: "adm", SETTINGS_STORE: createMemoryStore() };
+  const html = await (await handleRequest(new Request("https://ex.com/settings", { headers: { "X-Admin-Token": "adm" } }), env)).text();
+  for (const needle of [
+    'id="sourceOAuthTenantWrap"',
+    'id="sourceOAuthTenantInput"',
+    'id="orgWebhookRecipesDetails"',
+    'id="quickMessageIngestUrl"',
+    'id="appsScriptTemplate"',
+    'id="powerAutomateBodyTemplate"'
+  ]) {
+    assert.ok(html.includes(needle), `settings HTML missing ${needle}`);
+  }
+  const scriptMatch = html.match(/<script>([\s\S]*?)<\/script>/);
+  assert.ok(scriptMatch && scriptMatch[1]);
+  assert.doesNotThrow(() => new Function(scriptMatch[1]));
+
+  const nodes = new Map();
+  const makeNode = (tag) => {
+    const classSet = new Set();
+    return {
+      tagName: String(tag || "div").toUpperCase(),
+      value: "",
+      textContent: "",
+      href: "",
+      placeholder: "",
+      open: false,
+      disabled: false,
+      checked: false,
+      children: [],
+      get className() {
+        return Array.from(classSet).join(" ");
+      },
+      set className(val) {
+        classSet.clear();
+        String(val || "").split(/\s+/).filter(Boolean).forEach((c) => classSet.add(c));
+      },
+      classList: {
+        add(...ns) { ns.forEach((n) => classSet.add(n)); },
+        remove(...ns) { ns.forEach((n) => classSet.delete(n)); },
+        toggle(n, force) {
+          if (force === undefined) {
+            if (classSet.has(n)) { classSet.delete(n); return false; }
+            classSet.add(n);
+            return true;
+          }
+          if (force) classSet.add(n);
+          else classSet.delete(n);
+          return Boolean(force);
+        },
+        contains(n) { return classSet.has(n); }
+      },
+      set innerHTML(v) { if (v === "") this.children = []; },
+      get innerHTML() { return ""; },
+      appendChild(c) { this.children.push(c); return c; },
+      addEventListener() {},
+      removeAttribute() {},
+      onclick: null,
+      onchange: null
+    };
+  };
+  const el = (id) => {
+    if (!nodes.has(id)) nodes.set(id, makeNode("div"));
+    return nodes.get(id);
+  };
+  el("sourceRegionSelect").value = "com";
+  const sent = [];
+  const harness = new Function(
+    "document", "window", "el", "apiCall", "withButtonLoading", "copyWithFeedback", "appendRichParts", "URL", "URLSearchParams", "setInterval", "clearInterval",
+    `${settingsSourceGuidesScript}\n${settingsSourcesScript}\nreturn {
+      bindSourceControls,
+      renderSignInCard,
+      setState(next) {
+        if (next.catalog) sourceCatalog = next.catalog;
+        if (next.capabilities) sourceCapabilities = next.capabilities;
+        if (next.oauthApps) sourceOAuthApps = next.oauthApps;
+        if (next.providerId) selectedProviderId = next.providerId;
+        if (next.authMode) selectedAuthMode = next.authMode;
+      }
+    };`
+  )(
+    { createElement: makeNode, createTextNode: (t) => ({ textContent: String(t), children: [] }), querySelector: () => null },
+    { location: { origin: "https://mail.example.com", search: "", href: "https://mail.example.com/settings" }, history: { replaceState() {} }, confirm: () => true, prompt: () => null },
+    el,
+    async (path, options) => { sent.push({ path, body: JSON.parse(String(options?.body || "{}")) }); return { ok: true, status: 200, data: { oauthApps: {} } }; },
+    async (_b, _l, fn) => fn(),
+    () => {},
+    () => {},
+    URL,
+    URLSearchParams,
+    setInterval,
+    clearInterval
+  );
+  harness.bindSourceControls();
+  harness.setState({
+    catalog: listEmailProviderCatalog(),
+    capabilities: { supportsImapIdle: false, supportsServerlessImapPoll: true, supportsProtonBridge: false, vaultReady: true },
+    oauthApps: {},
+    providerId: "outlook",
+    authMode: "oauth_pkce"
+  });
+  harness.renderSignInCard();
+  assert.equal(el("sourceOAuthTenantWrap").classList.contains("hidden"), false);
+  el("sourceOAuthClientIdInput").value = "org-cid";
+  el("sourceOAuthTenantInput").value = "swinburne.edu.my";
+  await el("sourceSaveOAuthAppBtn").onclick();
+  assert.equal(sent[0].path, "/sources/oauth-apps");
+  assert.equal(sent[0].body.tenantId, "swinburne.edu.my");
+
+  el("sourceOAuthTenantInput").value = "stale-tenant";
+  harness.setState({ providerId: "gmail", authMode: "oauth_pkce" });
+  harness.renderSignInCard();
+  assert.equal(el("sourceOAuthTenantWrap").classList.contains("hidden"), true);
+  assert.equal(el("sourceOAuthTenantInput").value, "");
+
+  harness.setState({ providerId: "zoho", authMode: "oauth_pkce" });
+  harness.renderSignInCard();
+  assert.equal(el("sourceOAuthTenantWrap").classList.contains("hidden"), true);
+
+  harness.setState({
+    providerId: "outlook",
+    authMode: "oauth_pkce",
+    oauthApps: { ms_graph: { configured: true, source: "vault", hasSecret: true, clientIdPreview: "org-ci…", tenantId: "swinburne.edu.my" } }
+  });
+  harness.renderSignInCard();
+  assert.equal(el("sourceOAuthTenantInput").value, "swinburne.edu.my");
+
+  harness.setState({
+    providerId: "outlook",
+    authMode: "oauth_pkce",
+    oauthApps: { ms_graph: { configured: true, source: "vault", hasSecret: false, clientIdPreview: "bad-ci…", tenantIdError: "Invalid Microsoft Directory (tenant) ID." } }
+  });
+  harness.renderSignInCard();
+  assert.equal(el("sourceOAuthActionBtn").disabled, true);
+  assert.equal(el("sourceOAuthStatusBadge").classList.contains("err"), true);
+  assert.equal(el("sourceOAuthCredsDetails").classList.contains("hidden"), false);
+  assert.equal(el("sourceOAuthCredsDetails").open, true);
+
+  const templateStart = settingsClientScript.indexOf("const POWER_AUTOMATE_BODY_TEMPLATE =");
+  const templateEnd = settingsClientScript.indexOf("const updateUrlDisplays =");
+  assert.ok(templateStart >= 0 && templateEnd > templateStart);
+  const { powerAutomateTemplate, buildAppsScriptTemplate } = new Function(
+    `${settingsClientScript.slice(templateStart, templateEnd)}\nreturn { powerAutomateTemplate: POWER_AUTOMATE_BODY_TEMPLATE, buildAppsScriptTemplate };`
+  )();
+
+  const trickyUrl = 'https://mail.example.com/inbound/message?token=a"b\'c';
+  const scriptText = buildAppsScriptTemplate(trickyUrl);
+  assert.doesNotThrow(() => new Function(scriptText));
+
+  const nowMs = Date.now();
+  const makeMsg = (id, unread, ageMs, subject) => ({
+    getId: () => id,
+    isUnread: () => unread,
+    getDate: () => new Date(nowMs - ageMs),
+    getFrom: () => "Dean <dean@swinburne.edu.my>",
+    getTo: () => "student@swinburne.edu.my",
+    getSubject: () => subject,
+    getPlainBody: () => `Body for ${id}`
+  });
+  const posted = [];
+  const savedProps = {};
+  const runAppsScript = new Function("GmailApp", "PropertiesService", "UrlFetchApp", "console", `${scriptText}\npollInboxToPushinMail();`);
+  runAppsScript(
+    {
+      search: () => [{
+        getId: () => "thread-1",
+        getMessages: () => [
+          makeMsg("read-1", false, 1000, "Already read"),
+          makeMsg("old-1", true, 7200000, "Too old"),
+          makeMsg("err-500", true, 1000, "Returns 500"),
+          makeMsg("err-throw", true, 1000, "Throws"),
+          makeMsg("ok-1", true, 1000, "Good 1"),
+          makeMsg("ok-2", true, 1000, "Good 2")
+        ]
+      }]
+    },
+    {
+      getScriptProperties: () => ({
+        getProperty: (k) => savedProps[k] || null,
+        setProperty: (k, v) => { savedProps[k] = v; }
+      })
+    },
+    {
+      fetch: (url, opts) => {
+        assert.equal(url, trickyUrl);
+        const body = JSON.parse(opts.payload);
+        posted.push(body);
+        if (body.messageId === "err-throw") throw new Error("network down");
+        if (body.messageId === "err-500") return { getResponseCode: () => 500 };
+        return { getResponseCode: () => 200 };
+      }
+    },
+    { error() {} }
+  );
+  assert.deepEqual(posted.map((p) => p.messageId), ["err-500", "err-throw", "ok-1", "ok-2"]);
+  assert.deepEqual(JSON.parse(savedProps.pushin_seen_ids), ["ok-1", "ok-2"]);
+  const normalizedGas = normalizeInboundMessagePayload(posted[2]);
+  assert.equal(normalizedGas.source.kind, "email");
+  assert.equal(normalizedGas.sender.address, "dean@swinburne.edu.my");
+  assert.equal(normalizedGas.messageId, "ok-1");
+
+  const jsExpr = powerAutomateTemplate.replace(/\)\?\[/g, ")?.[");
+  const paObj = new Function("setProperty", "coalesce", "json", "triggerOutputs", `return (${jsExpr});`)(
+    (obj, key, value) => ({ ...obj, [key]: value }),
+    (...vals) => vals.find((v) => v !== null && v !== undefined) ?? "",
+    (raw) => JSON.parse(raw),
+    () => ({
+      "body/from": 'Boss "Quoted" <boss@swinburne.edu.my>',
+      "body/toRecipients": "student@swinburne.edu.my",
+      "body/subject": "Path C:\\temp\\new\r\nUrgent\tItem",
+      "body/bodyPreview": "Line 1\nLine 2 \"quote\" \\ slash",
+      "body/internetMessageId": null,
+      "body/conversationId": "conv-wdl-1",
+      "body/receivedDateTime": "2026-12-30T12:00:00Z"
+    })
+  );
+  const paRoundTrip = JSON.parse(JSON.stringify(paObj));
+  const normalizedPa = normalizeInboundMessagePayload(paRoundTrip);
+  assert.equal(normalizedPa.source.kind, "email");
+  assert.equal(normalizedPa.sender.address, "boss@swinburne.edu.my");
+  assert.equal(normalizedPa.subject, "Path C:\\temp\\new\r\nUrgent\tItem");
+  assert.equal(normalizedPa.bodyText, "Line 1\nLine 2 \"quote\" \\ slash");
+  assert.equal(normalizedPa.threadId, "conv-wdl-1");
 });

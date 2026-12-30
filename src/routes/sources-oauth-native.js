@@ -25,9 +25,12 @@ function isLoopbackRedirect(provider, value) {
   return port > 0 && port <= 65535;
 }
 
-async function resolveNativeClientId(env, vault, provider, tenant) {
-  if (provider === "fastmail") return registerFastmailClient({ redirectUri: "http://127.0.0.1/" });
-  return (await resolveOAuthAppConfig(env, vault, provider, tenant, { allowBuiltIn: true })).clientId;
+async function resolveNativeApp(env, vault, provider, tenant) {
+  if (provider === "fastmail") {
+    return { clientId: await registerFastmailClient({ redirectUri: "http://127.0.0.1/" }), tenantId: "", tenantIdError: "" };
+  }
+  const cfg = await resolveOAuthAppConfig(env, vault, provider, tenant, { allowBuiltIn: true });
+  return { clientId: cfg.clientId, tenantId: cfg.tenantId || "", tenantIdError: cfg.tenantIdError || "" };
 }
 
 export async function handleNativeStart(env, auth, provider, body) {
@@ -45,8 +48,11 @@ export async function handleNativeStart(env, auth, provider, body) {
       return jsonResponse({ error: "Account provider mismatch for reconnect" }, 400, NO_STORE);
     }
   }
-  const clientId = await resolveNativeClientId(env, vault, provider, auth.tenant);
-  if (!clientId) {
+  const appCfg = await resolveNativeApp(env, vault, provider, auth.tenant);
+  if (appCfg.tenantIdError) {
+    return jsonResponse({ error: appCfg.tenantIdError, code: "invalid_oauth_tenant" }, 400, NO_STORE);
+  }
+  if (!appCfg.clientId) {
     return jsonResponse({
       error: "No Microsoft OAuth Client ID is configured on this server. Save one under Outlook in Settings first.",
       code: "oauth_client_missing"
@@ -55,10 +61,12 @@ export async function handleNativeStart(env, auth, provider, body) {
   const email = String(body.email || "").trim();
   const codeVerifier = generateCodeVerifier(32);
   const state = generateRandomNonce(24);
+  const oauthTenantId = appCfg.tenantId || "";
   await store.putJson(`${OAUTH_NATIVE_PREFIX}${state}`, {
     provider,
     tenant: auth.tenant,
-    clientId,
+    clientId: appCfg.clientId,
+    oauthTenantId,
     codeVerifier,
     redirectUri,
     reconnectAccountId,
@@ -69,10 +77,11 @@ export async function handleNativeStart(env, auth, provider, body) {
   }, { expirationTtl: FLOW_TTL_SECONDS });
   const authorizeUrl = buildAuthorizationUrl({
     provider,
-    clientId,
+    clientId: appCfg.clientId,
     redirectUri,
     state,
     codeChallenge: await computeCodeChallenge(codeVerifier),
+    tenantId: oauthTenantId,
     loginHint: email
   });
   return jsonResponse({ authorizeUrl, state, expiresIn: FLOW_TTL_SECONDS }, 200, NO_STORE);
@@ -93,6 +102,7 @@ export async function handleNativeComplete(request, env, auth, provider, body) {
   if (provider === "fastmail" && body.issuer !== FASTMAIL_ISSUER) {
     return jsonResponse({ error: "The sign-in response did not come from Fastmail. Start again." }, 400, NO_STORE);
   }
+  const oauthTenantId = record.oauthTenantId || "";
   let tokens;
   try {
     tokens = await exchangeAuthorizationCode({
@@ -100,10 +110,12 @@ export async function handleNativeComplete(request, env, auth, provider, body) {
       clientId: record.clientId,
       code,
       redirectUri: record.redirectUri,
-      codeVerifier: record.codeVerifier
+      codeVerifier: record.codeVerifier,
+      tenantId: oauthTenantId
     });
   } catch (err) {
     return jsonResponse({ error: getErrorMessage(err).slice(0, 400) }, 400, NO_STORE);
   }
-  return connectOAuthSource(request, env, auth, provider, record, { ...tokens, clientId: record.clientId }, "oauth_native");
+  const storedTokens = { ...tokens, clientId: record.clientId, ...(oauthTenantId ? { tenantId: oauthTenantId } : {}) };
+  return connectOAuthSource(request, env, auth, provider, record, storedTokens, "oauth_native");
 }

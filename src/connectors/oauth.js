@@ -3,6 +3,7 @@ export function createOAuthTokenManager(options = {}) {
     vault,
     scope,
     tokenUrl,
+    resolveTokenUrl,
     clientId = "",
     clientSecret = "",
     fetch: fetchImpl = globalThis.fetch,
@@ -22,10 +23,17 @@ export function createOAuthTokenManager(options = {}) {
       refresh_token: existing.refreshToken
     });
     const issuingClientId = existing.clientId || clientId;
+    const hasStoredSecret = typeof existing.clientSecret === "string";
+    const issuingClientSecret = !existing.clientId
+      ? clientSecret
+      : (existing.clientId === clientId && clientSecret && (!hasStoredSecret || existing.clientSecret.length > 0)
+        ? clientSecret
+        : (hasStoredSecret ? existing.clientSecret : ""));
     if (issuingClientId) form.set("client_id", issuingClientId);
-    if (clientSecret) form.set("client_secret", clientSecret);
+    if (issuingClientSecret) form.set("client_secret", issuingClientSecret);
 
-    const res = await fetchImpl(tokenUrl, {
+    const targetTokenUrl = typeof resolveTokenUrl === "function" ? (resolveTokenUrl(existing) || tokenUrl) : tokenUrl;
+    const res = await fetchImpl(targetTokenUrl, {
       method: "POST",
       headers: { "Content-Type": "application/x-www-form-urlencoded" },
       body: form.toString()
@@ -33,7 +41,7 @@ export function createOAuthTokenManager(options = {}) {
     const data = await res.json();
     if (!res.ok || !data?.access_token) {
       const err = new Error(`OAuth token refresh failed (${res.status}): ${data?.error_description || data?.error || "unknown"}`);
-      const needsSignIn = data?.error === "invalid_grant" || (data?.error === "invalid_client" && !clientSecret);
+      const needsSignIn = data?.error === "invalid_grant" || (data?.error === "invalid_client" && !issuingClientSecret);
       throw needsSignIn ? Object.assign(err, { code: "auth_expired" }) : err;
     }
     const expiresInSec = Number(data.expires_in) || 3600;

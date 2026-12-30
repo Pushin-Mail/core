@@ -203,6 +203,7 @@ export interface RuntimeEnv extends Partial<Cloudflare.Env> {
   DATA_FILE?: string;
   MS_GRAPH_OAUTH_CLIENT_ID?: string;
   MS_GRAPH_OAUTH_CLIENT_SECRET?: string;
+  MS_GRAPH_OAUTH_TENANT_ID?: string;
   GMAIL_OAUTH_CLIENT_ID?: string;
   GMAIL_OAUTH_CLIENT_SECRET?: string;
   ZOHO_OAUTH_CLIENT_ID?: string;

@@ -1,5 +1,6 @@
 import {
   DEFAULT_MS_GRAPH_OAUTH_CLIENT_ID,
+  appendMicrosoftErrorHint,
   buildAuthorizationUrl,
   computeCodeChallenge,
   exchangeAuthorizationCode,
@@ -157,6 +158,9 @@ export async function handleOAuthStart(request, env, auth, provider, body) {
       code: "oauth_client_missing"
     }, 400, NO_STORE);
   }
+  if (appCfg.tenantIdError) {
+    return jsonResponse({ error: appCfg.tenantIdError, code: "invalid_oauth_tenant" }, 400, NO_STORE);
+  }
   const mapping = PROVIDER_TO_CONNECTOR[key];
   const reconnectAccountId = typeof body.reconnectAccountId === "string" ? body.reconnectAccountId.trim() : "";
   if (reconnectAccountId) {
@@ -177,6 +181,9 @@ export async function handleOAuthStart(request, env, auth, provider, body) {
   const region = String(body.region || "com").trim() || "com";
   await store.putJson(`${OAUTH_STATE_PREFIX}${state}`, {
     provider: key,
+    clientId: appCfg.clientId,
+    hadSecret: Boolean(appCfg.clientSecret),
+    oauthTenantId: appCfg.tenantId || "",
     codeVerifier,
     redirectUri,
     tenant: auth.tenant,
@@ -197,6 +204,7 @@ export async function handleOAuthStart(request, env, auth, provider, body) {
     state,
     codeChallenge,
     region,
+    tenantId: appCfg.tenantId || "",
     loginHint: String(body.email || "").trim()
   });
   return jsonResponse(
@@ -211,9 +219,31 @@ export async function handleOAuthCallback(request, env, provider) {
   const key = String(provider || "").toLowerCase();
   const clearCookieHeaders = { "Set-Cookie": buildOAuthBindingCookie("", request.url, true) };
   const oauthErr = url.searchParams.get("error");
+  const oauthErrDesc = url.searchParams.get("error_description") || "";
   const state = url.searchParams.get("state") || "";
   const code = url.searchParams.get("code") || "";
-  if (oauthErr) return redirectSettings(url.origin, { sourceError: oauthErr }, clearCookieHeaders);
+  if (oauthErr) {
+    const storeForErr = resolveStore(env);
+    const bindingNonceForErr = parseCookie(request, OAUTH_BINDING_COOKIE);
+    let boundErrRecord = null;
+    if (storeForErr && state && bindingNonceForErr) {
+      const errKey = `${OAUTH_STATE_PREFIX}${state}`;
+      const candidate = await storeForErr.getJson(errKey);
+      if (candidate && candidate.provider === key && Number(candidate.expiresAt || 0) >= Date.now() && candidate.sessionHash) {
+        const candidateHash = await sha256Hex(bindingNonceForErr);
+        if (constantTimeEqual(candidateHash, candidate.sessionHash)) {
+          boundErrRecord = candidate;
+          if (typeof storeForErr.delete === "function") await storeForErr.delete(errKey);
+        }
+      }
+    }
+    if (boundErrRecord) {
+      const rawOAuthErr = oauthErrDesc ? `${oauthErr}: ${oauthErrDesc}` : oauthErr;
+      const formattedErr = key === "ms_graph" ? appendMicrosoftErrorHint(rawOAuthErr) : rawOAuthErr;
+      return redirectSettings(url.origin, { sourceError: formattedErr.slice(0, 400) }, clearCookieHeaders);
+    }
+    return redirectSettings(url.origin, { sourceError: oauthErr.slice(0, 80) });
+  }
   if (!state || !code) return redirectSettings(url.origin, { sourceError: "Missing OAuth code or state" }, clearCookieHeaders);
 
   const store = resolveStore(env);
@@ -244,10 +274,21 @@ export async function handleOAuthCallback(request, env, provider) {
   try {
     const { vault } = requireEmailVault(env);
     const appCfg = await resolveOAuthAppConfig(env, vault, key, record.tenant, { allowBuiltIn: false });
-    if (!appCfg.clientId) {
+    const clientId = record.clientId || appCfg.clientId;
+    if (!clientId) {
       return redirectSettings(url.origin, { sourceError: "OAuth Client ID is no longer configured. Save it in Settings and try again." }, clearCookieHeaders);
     }
+    if (record.clientId && appCfg.clientId && appCfg.clientId !== record.clientId) {
+      return redirectSettings(url.origin, { sourceError: "OAuth app settings changed during sign-in. Start sign-in again." }, clearCookieHeaders);
+    }
+    if (record.hadSecret && (!appCfg.clientId || appCfg.clientId !== clientId || !appCfg.clientSecret)) {
+      return redirectSettings(url.origin, { sourceError: "OAuth app settings changed during sign-in. Start sign-in again." }, clearCookieHeaders);
+    }
+    const clientSecret = appCfg.clientId === clientId ? appCfg.clientSecret : "";
     const mapping = PROVIDER_TO_CONNECTOR[key];
+    const oauthTenantId = key === "ms_graph"
+      ? (record.oauthTenantId || (record.clientId ? "" : (appCfg.tenantId || "")))
+      : "";
     if (record.reconnectAccountId) {
       const existing = await getEmailSource(env, record.reconnectAccountId, record.tenant);
       if (!existing) return redirectSettings(url.origin, { sourceError: "Account to reconnect was not found" }, clearCookieHeaders);
@@ -256,14 +297,18 @@ export async function handleOAuthCallback(request, env, provider) {
       }
       const tokens = await exchangeAuthorizationCode({
         provider: key,
-        clientId: appCfg.clientId,
-        clientSecret: appCfg.clientSecret,
+        clientId,
+        clientSecret,
         code,
         redirectUri: record.redirectUri,
         codeVerifier: record.codeVerifier,
-        region: record.region || "com"
+        region: record.region || "com",
+        tenantId: oauthTenantId
       });
-      await saveSourceCredentials(env, existing.id, tokens, record.tenant);
+      const storedTokens = key === "ms_graph"
+        ? { ...tokens, clientId, clientSecret, ...(oauthTenantId ? { tenantId: oauthTenantId } : {}) }
+        : tokens;
+      await saveSourceCredentials(env, existing.id, storedTokens, record.tenant);
       await updateEmailSourceMetadata(env, existing.id, { authMode: "oauth_pkce", status: "connected", paused: false, lastError: null, authAlertSentAt: null }, record.tenant);
       await reloadSupervisor(env);
       return redirectSettings(url.origin, { sourceConnected: existing.id }, clearCookieHeaders);
@@ -271,13 +316,17 @@ export async function handleOAuthCallback(request, env, provider) {
 
     const tokens = await exchangeAuthorizationCode({
       provider: key,
-      clientId: appCfg.clientId,
-      clientSecret: appCfg.clientSecret,
+      clientId,
+      clientSecret,
       code,
       redirectUri: record.redirectUri,
       codeVerifier: record.codeVerifier,
-      region: record.region || "com"
+      region: record.region || "com",
+      tenantId: oauthTenantId
     });
+    const storedTokens = key === "ms_graph"
+      ? { ...tokens, clientId, clientSecret, ...(oauthTenantId ? { tenantId: oauthTenantId } : {}) }
+      : tokens;
     const email = record.email || await fetchOAuthProfileEmail(key, tokens.accessToken, record.region || "com");
     const built = buildSourceRecord({
       providerId: mapping.providerId,
@@ -288,7 +337,7 @@ export async function handleOAuthCallback(request, env, provider) {
       folders: record.folders,
       region: key === "zoho" ? (record.region || "com") : "",
       origin: mapping.origin
-    }, tokens);
+    }, storedTokens);
     const { tokens: tokenData, ...metadata } = built;
     await saveSourceCredentials(env, metadata.id, tokenData, record.tenant);
     const saved = await upsertEmailSource(env, metadata, record.tenant);
@@ -309,6 +358,9 @@ export async function handleMsDeviceStart(env, auth, body) {
       code: "oauth_client_missing"
     }, 400, NO_STORE);
   }
+  if (appCfg.tenantIdError) {
+    return jsonResponse({ error: appCfg.tenantIdError, code: "invalid_oauth_tenant" }, 400, NO_STORE);
+  }
   const reconnectAccountId = typeof body.reconnectAccountId === "string" ? body.reconnectAccountId.trim() : "";
   if (reconnectAccountId) {
     const existing = await getEmailSource(env, reconnectAccountId, auth.tenant);
@@ -317,11 +369,13 @@ export async function handleMsDeviceStart(env, auth, body) {
       return jsonResponse({ error: "Account provider mismatch for reconnect" }, 400, NO_STORE);
     }
   }
-  const started = await startMicrosoftDeviceCode({ clientId: appCfg.clientId });
+  const oauthTenantId = appCfg.tenantId || "";
+  const started = await startMicrosoftDeviceCode({ clientId: appCfg.clientId, tenantId: oauthTenantId });
   const flowId = `dev-${generateRandomNonce(16)}`;
   await store.putJson(`${OAUTH_DEVICE_PREFIX}${flowId}`, {
     deviceCode: started.deviceCode,
     clientId: appCfg.clientId,
+    oauthTenantId,
     tenant: auth.tenant,
     reconnectAccountId,
     label: String(body.label || "").trim(),
@@ -379,8 +433,14 @@ export async function handleMsDevicePoll(request, env, auth, body) {
   if (!sameTenant(record.tenant, auth.tenant)) {
     return jsonResponse({ error: "Forbidden" }, 403, NO_STORE);
   }
-  const clientId = record.clientId || (await resolveOAuthAppConfig(env, vault, "ms_graph", auth.tenant, { allowBuiltIn: true })).clientId;
-  const polled = await pollMicrosoftDeviceCode({ clientId, deviceCode: record.deviceCode });
+  let clientId = record.clientId || "";
+  let oauthTenantId = record.oauthTenantId || "";
+  if (!clientId) {
+    const appCfg = await resolveOAuthAppConfig(env, vault, "ms_graph", auth.tenant, { allowBuiltIn: true });
+    clientId = appCfg.clientId;
+    oauthTenantId = appCfg.tenantId || "";
+  }
+  const polled = await pollMicrosoftDeviceCode({ clientId, deviceCode: record.deviceCode, tenantId: oauthTenantId });
   if (polled.status === "pending" || polled.status === "slow_down") {
     return jsonResponse({ status: polled.status }, 200, NO_STORE);
   }
@@ -388,7 +448,8 @@ export async function handleMsDevicePoll(request, env, auth, body) {
   if (polled.status !== "authorized" || !polled.tokens) {
     return jsonResponse({ status: polled.status, error: polled.error || "Authorization failed" }, 400, NO_STORE);
   }
-  return connectOAuthSource(request, env, auth, "ms_graph", record, { ...polled.tokens, clientId }, "oauth_device_code");
+  const storedTokens = { ...polled.tokens, clientId, ...(oauthTenantId ? { tenantId: oauthTenantId } : {}) };
+  return connectOAuthSource(request, env, auth, "ms_graph", record, storedTokens, "oauth_device_code");
 }
 
 async function findSourceAcrossTenants(env, accountId) {

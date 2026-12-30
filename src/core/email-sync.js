@@ -130,10 +130,24 @@ export async function createConnectorForSource(source, env, deps = {}) {
     const appCfg = await resolveOAuthAppConfig(env, vault, provider, tenant, { allowBuiltIn: isMsPublicClient });
     const endpoints = getOAuthEndpoints(provider, source.region || "com");
     const isPublicClient = isMsPublicClient || source.authMode === "oauth_native";
+    const resolveMsTokenUrl = (existing) => {
+      const hasStoredTenant = typeof existing?.tenantId === "string" && existing.tenantId.trim().length > 0;
+      if (hasStoredTenant) {
+        return getOAuthEndpoints("ms_graph", "com", { tenantId: existing.tenantId }).tokenUrl;
+      }
+      if (existing?.clientId) {
+        return getOAuthEndpoints("ms_graph", "com").tokenUrl;
+      }
+      if (appCfg.tenantIdError) {
+        throw Object.assign(new Error(appCfg.tenantIdError), { statusCode: 400 });
+      }
+      return getOAuthEndpoints("ms_graph", "com", { tenantId: appCfg.tenantId || "" }).tokenUrl;
+    };
     return createOAuthTokenManager({
       vault,
       scope: credScope,
       tokenUrl: endpoints.tokenUrl,
+      ...(provider === "ms_graph" ? { resolveTokenUrl: resolveMsTokenUrl } : {}),
       clientId: appCfg.clientId,
       clientSecret: isPublicClient ? "" : appCfg.clientSecret,
       fetch: fetchImpl
