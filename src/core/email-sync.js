@@ -10,6 +10,7 @@ import { triageEnvelope } from "./triage.js";
 import {
   listActiveEmailSourceTenants,
   listEmailSources,
+  normalizeFolders,
   saveSourceWebhookSecret,
   sourceVaultScope,
   updateEmailSourceMetadata
@@ -121,6 +122,7 @@ export async function createConnectorForSource(source, env, deps = {}) {
   const cursorStore = deps.cursorStore || (store ? createStoreBackedSyncCursorStore(store) : null);
   const fetchImpl = deps.fetch || globalThis.fetch;
   const maxBodyLength = Number(deps.maxBodyLength) || 2000;
+  const folders = normalizeFolders(source.folders);
   const credScope = sourceVaultScope(source.id, tenant, "credentials");
 
   const makeOAuthManager = async (provider) => {
@@ -143,7 +145,7 @@ export async function createConnectorForSource(source, env, deps = {}) {
       cursorStore,
       tenant,
       accountId: source.id,
-      labelIds: source.folders,
+      labelIds: folders,
       fetch: fetchImpl,
       maxBodyLength
     });
@@ -155,7 +157,7 @@ export async function createConnectorForSource(source, env, deps = {}) {
       cursorStore,
       tenant,
       accountId: source.id,
-      folders: source.folders,
+      folders,
       clientState: typeof webhookSecret?.secret === "string" ? webhookSecret.secret : "",
       fetch: fetchImpl,
       maxBodyLength
@@ -168,7 +170,7 @@ export async function createConnectorForSource(source, env, deps = {}) {
       cursorStore,
       tenant,
       accountId: source.id,
-      folders: source.folders,
+      folders,
       fetch: fetchImpl,
       maxBodyLength
     });
@@ -184,7 +186,7 @@ export async function createConnectorForSource(source, env, deps = {}) {
       cursorStore,
       tenant,
       accountId: source.id,
-      folders: source.folders,
+      folders,
       fetch: fetchImpl,
       maxBodyLength
     });
@@ -201,8 +203,8 @@ export async function createConnectorForSource(source, env, deps = {}) {
       user: source.email,
       vault,
       vaultScope: credScope,
-      mailbox: source.folders?.[0] || "INBOX",
-      folders: source.folders,
+      mailbox: folders[0] || "INBOX",
+      folders,
       transportFactory,
       cursorStore,
       tenant,

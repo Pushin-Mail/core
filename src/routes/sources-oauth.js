@@ -16,6 +16,7 @@ import {
   getSourceWebhookSecret,
   listActiveEmailSourceTenants,
   listEmailSources,
+  normalizeFolders,
   requireEmailVault,
   saveSourceCredentials,
   updateEmailSourceMetadata,
@@ -77,7 +78,7 @@ function buildSourceRecord(meta, tokens, fallbackId) {
     authMode: meta.authMode,
     email: meta.email || "",
     label: meta.label || meta.email || meta.providerId,
-    folders: meta.folders || ["INBOX"],
+    folders: normalizeFolders(meta.folders),
     region: meta.region || "",
     origin: meta.origin || "",
     status: "connected",
@@ -163,7 +164,7 @@ export async function handleOAuthStart(request, env, auth, provider, body) {
     region,
     label: String(body.label || "").trim(),
     email: String(body.email || "").trim(),
-    folders: body.folders || ["INBOX"],
+    folders: normalizeFolders(body.folders),
     sessionHash,
     adminHash: adminCookie ? await sha256Hex(adminCookie) : "",
     expiresAt: Date.now() + 10 * 60 * 1000
@@ -301,7 +302,7 @@ export async function handleMsDeviceStart(env, auth, body) {
     reconnectAccountId,
     label: String(body.label || "").trim(),
     email: String(body.email || "").trim(),
-    folders: body.folders || ["INBOX"],
+    folders: normalizeFolders(body.folders),
     expiresAt: Date.now() + started.expiresIn * 1000
   }, { expirationTtl: started.expiresIn });
   return jsonResponse({

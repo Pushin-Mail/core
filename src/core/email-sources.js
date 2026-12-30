@@ -19,7 +19,7 @@ function tenantIdString(tenant) {
   return `${ctx.orgId}:${ctx.userId}:${ctx.accountId}`;
 }
 
-function normalizeFolders(folders) {
+export function normalizeFolders(folders) {
   if (typeof folders === "string") {
     const parsed = folders.split(",").map((f) => f.trim()).filter(Boolean);
     return parsed.length > 0 ? parsed : ["INBOX"];

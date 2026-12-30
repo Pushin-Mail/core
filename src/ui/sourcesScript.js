@@ -31,6 +31,11 @@ export const settingsSourcesScript = `
       : 'imappro.zoho.com';
   };
 
+  const parseFoldersInput = (raw) => {
+    const list = String(raw || '').split(',').map((f) => f.trim()).filter(Boolean);
+    return list.length > 0 ? list : ['INBOX'];
+  };
+
   const stopDevicePolling = () => {
     if (devicePollTimer) { clearInterval(devicePollTimer); devicePollTimer = null; }
   };
@@ -357,7 +362,7 @@ export const settingsSourcesScript = `
         src.providerId,
         src.connectorType,
         src.email || '',
-        'folders: ' + (src.folders || ['INBOX']).join(', '),
+        'folders: ' + (Array.isArray(src.folders) ? src.folders : ['INBOX']).join(', '),
         src.lastSuccessAt ? ('last sync: ' + src.lastSuccessAt) : 'not synced yet'
       ].filter(Boolean).join(' · ');
       card.appendChild(meta);
@@ -471,7 +476,7 @@ export const settingsSourcesScript = `
     const body = {
       email: el('sourceEmailInput').value.trim(),
       label: el('sourceLabelInput').value.trim(),
-      folders: el('sourceFoldersInput').value.trim() || 'INBOX',
+      folders: parseFoldersInput(el('sourceFoldersInput').value),
       region: el('sourceRegionSelect').value || 'com',
       ...(reconnectId ? { reconnectAccountId: reconnectId } : {})
     };
@@ -610,7 +615,7 @@ export const settingsSourcesScript = `
         authMode: isJmap ? 'jmap_token' : 'app_password',
         email: el('sourceEmailInput').value.trim(),
         label: el('sourceLabelInput').value.trim(),
-        folders: el('sourceFoldersInput').value.trim() || 'INBOX',
+        folders: parseFoldersInput(el('sourceFoldersInput').value),
         region: el('sourceRegionSelect').value || 'com',
         ...(isJmap
           ? { token: el('sourcePasswordInput').value.trim(), origin: el('sourceOriginInput').value.trim() }

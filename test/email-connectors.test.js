@@ -543,3 +543,123 @@ test("Microsoft OAuth helpers append actionable hints for common AADSTS misconfi
     /Allow public client flows/
   );
 });
+
+test("IMAP connector resolves string folders and avoids UID SEARCH ALL stack overflow", async () => {
+  const examineFor = async (opts) => {
+    const boxes = [];
+    const imap = createImapConnector({
+      host: "imap.example.com",
+      user: "me@example.com",
+      password: "pw",
+      ...opts,
+      transportFactory: async () => ({
+        async sendCommand(_t, cmd) {
+          const match = cmd.match(/^EXAMINE "([^"]*)"$/);
+          if (match?.[1]) boxes.push(match[1]);
+          return "* OK [UIDVALIDITY 7]\r\nA OK";
+        },
+        close() {}
+      })
+    });
+    await imap.connect();
+    await imap.disconnect();
+    return boxes;
+  };
+
+  assert.deepEqual(await examineFor({ folders: "INBOX" }), ["INBOX"]);
+  assert.deepEqual(await examineFor({ folders: "Archive, INBOX" }), ["Archive"]);
+  assert.deepEqual(await examineFor({ folders: [], mailbox: "CustomBox" }), ["CustomBox"]);
+
+  const uidNextCmds = [];
+  const uidNextCursor = createMemorySyncCursorStore();
+  const uidNextImap = createImapConnector({
+    host: "imap.example.com",
+    user: "me@example.com",
+    password: "pw",
+    cursorStore: uidNextCursor,
+    accountId: "uidnext",
+    transportFactory: async () => ({
+      async sendCommand(_t, cmd) {
+        uidNextCmds.push(cmd);
+        if (cmd.startsWith("EXAMINE")) return "* 120 EXISTS\r\n* OK [UIDVALIDITY 9]\r\n* OK [UIDNEXT 50001]\r\nA OK";
+        return "A OK";
+      },
+      close() {}
+    })
+  });
+  const uidNextRes = await uidNextImap.bootstrapCursor();
+  assert.deepEqual(uidNextRes, { uidValidity: 9, lastUid: 50000 });
+  assert.ok(!uidNextCmds.some((c) => c.startsWith("UID SEARCH")));
+  await uidNextImap.disconnect();
+
+  const emptyCmds = [];
+  const emptyImap = createImapConnector({
+    host: "imap.example.com",
+    user: "me@example.com",
+    password: "pw",
+    cursorStore: createMemorySyncCursorStore(),
+    accountId: "empty",
+    transportFactory: async () => ({
+      async sendCommand(_t, cmd) {
+        emptyCmds.push(cmd);
+        if (cmd.startsWith("EXAMINE")) return "* 0 EXISTS\r\n* OK [UIDVALIDITY 11]\r\nA OK";
+        return "A OK";
+      },
+      close() {}
+    })
+  });
+  const emptyBoot = await emptyImap.bootstrapCursor();
+  assert.deepEqual(emptyBoot, { uidValidity: 11, lastUid: 0 });
+  const emptyRecent = await emptyImap.fetchRecent(3);
+  assert.deepEqual(emptyRecent, []);
+  assert.ok(!emptyCmds.some((c) => c.startsWith("UID SEARCH")));
+  await emptyImap.disconnect();
+
+  const largeUids = Array.from({ length: 150000 }, (_v, i) => i + 1).join(" ");
+  const largeImap = createImapConnector({
+    host: "imap.example.com",
+    user: "me@example.com",
+    password: "pw",
+    cursorStore: createMemorySyncCursorStore(),
+    accountId: "large",
+    transportFactory: async () => ({
+      async sendCommand(_t, cmd) {
+        if (cmd.startsWith("EXAMINE")) return "* 150000 EXISTS\r\n* OK [UIDVALIDITY 12]\r\nA OK";
+        if (cmd === "UID SEARCH ALL") return `* SEARCH ${largeUids}\r\nA OK`;
+        return "A OK";
+      },
+      close() {}
+    })
+  });
+  const largeBoot = await largeImap.bootstrapCursor();
+  assert.deepEqual(largeBoot, { uidValidity: 12, lastUid: 150000 });
+  await largeImap.disconnect();
+
+  const recentCmds = [];
+  const recentImap = createImapConnector({
+    host: "imap.example.com",
+    user: "me@example.com",
+    password: "pw",
+    transportFactory: async () => ({
+      async sendCommand(_t, cmd) {
+        recentCmds.push(cmd);
+        if (cmd.startsWith("EXAMINE")) return "* 100 EXISTS\r\n* OK [UIDVALIDITY 15]\r\nA OK";
+        if (cmd === "UID SEARCH 98:100") return "* SEARCH 500 501 502\r\nA OK";
+        if (cmd.startsWith("UID FETCH")) {
+          const uid = Number((cmd.match(/UID FETCH (\d+)/) || [])[1] || 0);
+          const mime = `From: s${uid}@ex.com\r\nSubject: S${uid}\r\n\r\nBody ${uid}`;
+          const size = new TextEncoder().encode(mime).byteLength;
+          return `* ${uid} FETCH (BODY[] {${size}}\r\n${mime})\r\nA OK`;
+        }
+        return "A OK";
+      },
+      close() {}
+    })
+  });
+  const recent = await recentImap.fetchRecent(3);
+  assert.equal(recent.length, 3);
+  assert.equal(recent[0].subject, "S502");
+  assert.ok(recentCmds.includes("UID SEARCH 98:100"));
+  assert.ok(!recentCmds.includes("UID SEARCH ALL"));
+  await recentImap.disconnect();
+});
