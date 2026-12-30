@@ -258,6 +258,13 @@ export const settingsClientScript = `
   });
 
   const saveAllSettings = async (btn) => withButtonLoading(btn, 'Saving...', async () => {
+    const incompleteCard = Array.from(el('targetsContainer').querySelectorAll('.notification-target')).find((card) => isNtfyPrivateServerInvalid(card));
+    if (incompleteCard) {
+      showCardResult(incompleteCard, NTFY_PRIVATE_SERVER_ERROR, false);
+      setSaveStatus('Save failed: ' + NTFY_PRIVATE_SERVER_ERROR, 'err');
+      showResult('testResults', 'Error: ' + NTFY_PRIVATE_SERVER_ERROR, false);
+      return false;
+    }
     const res = await apiCall('/settings', { method: 'POST', body: JSON.stringify(buildSettingsPayload()) });
     if (!res.ok) {
       setSaveStatus('Save failed: ' + (res.data.error || res.status), 'err');

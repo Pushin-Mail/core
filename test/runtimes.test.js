@@ -84,6 +84,7 @@ test("settings UI scopes target and category selectors, guards _meta on reset, a
     "importSettings",
     "welcomeBanner",
     "generateNtfyTopic",
+    "renderNtfyControls",
     "getBrowserTimezoneOffset",
     "X-Admin-Token",
     "isKnownPreset",

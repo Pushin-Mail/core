@@ -41,6 +41,18 @@ function sanitizeSequenceId(value) {
   return slug ? `${slug}-${hash}` : `seq-${hash}`;
 }
 
+function assertCredentialsStayEncrypted(server) {
+  let parsed;
+  try {
+    parsed = new URL(server);
+  } catch {
+    throw new Error("ntfy: server must be a full URL such as https://ntfy.example.com");
+  }
+  const isLoopback = ["localhost", "127.0.0.1", "[::1]"].includes(parsed.hostname);
+  if (parsed.protocol === "https:" || (parsed.protocol === "http:" && isLoopback)) return;
+  throw new Error("ntfy: server must use https:// when an access token or password is set (http:// is allowed only for localhost)");
+}
+
 export async function sendNtfy(target, payloadInput) {
   const server = (target.server || "https://ntfy.sh").replace(/\/$/, "");
   const topic = target.topic;
@@ -73,6 +85,8 @@ export async function sendNtfy(target, payloadInput) {
   } else if (target.username && target.password) {
     headers.Authorization = `Basic ${btoa(`${target.username}:${target.password}`)}`;
   }
+
+  if (headers.Authorization) assertCredentialsStayEncrypted(server);
 
   const res = await fetch(`${server}/${encodeURIComponent(topic)}`, {
     method: "POST",
