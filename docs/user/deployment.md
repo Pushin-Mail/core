@@ -165,7 +165,33 @@ Configure rules, quiet hours, and targets directly in `/settings` (live field de
 
 - **Discord:** Set the destination channel's notification setting to **All Messages** so webhook posts trigger mobile push alerts ([Discord Webhook guide](https://support.discord.com/hc/en-us/articles/228383668-Intro-to-Webhooks)).
 - **Telegram:** Message your bot (created via [@BotFather](https://t.me/BotFather)) once, then click **Detect Chat ID** in `/settings` (or call `POST /test/telegram/chats`) to populate `chatId`.
-- **ntfy ([ntfy.sh](https://ntfy.sh)):** Unauthenticated publishes from Cloudflare Workers share egress IPs and can hit `ntfy.sh`'s daily quota (`42908`). Configure a Bearer token, use a self-hosted/alternate `server`, or choose [Pushover](https://pushover.net)/Telegram.
+- **ntfy ([ntfy.sh](https://ntfy.sh)):** On `ntfy.sh`, anyone who knows an unreserved topic name can read its alerts and send fake ones, and the server can read them too. For sensitive email, use a [private ntfy server](#private-ntfy-server). Unauthenticated publishes from Cloudflare Workers share egress IPs and can hit `ntfy.sh`'s daily quota (`42908`). Configure a Bearer token, use a self-hosted/alternate `server`, or choose [Pushover](https://pushover.net)/Telegram. When a token or password is set, the server must use `https://` (except on `localhost`); otherwise alerts are not sent.
+
+### Private ntfy server
+
+1. [Install ntfy](https://docs.ntfy.sh/install/) behind HTTPS and block anonymous access in `server.yml`:
+
+   ```yaml
+   base-url: "https://ntfy.example.com"
+   auth-file: "/var/lib/ntfy/user.db"
+   auth-default-access: "deny-all"
+   ```
+
+2. In `/settings`, add an ntfy channel, choose **Private (your server)**, and copy its topic.
+3. On the ntfy server, create one account that can only send and one that can only read, so a leaked token cannot expose your alerts. Replace `YOUR_TOPIC` with the topic you copied:
+
+   ```sh
+   ntfy user add pushin
+   ntfy user add phone
+   ntfy access pushin YOUR_TOPIC write-only
+   ntfy access phone YOUR_TOPIC read-only
+   ntfy token add pushin
+   ```
+
+4. Enter your server URL and the `pushin` token in `/settings`, then save.
+5. In the ntfy app, sign in to your server as `phone`, subscribe to the topic, then click **Test** in `/settings`.
+
+For prompt alerts on iPhone, also set `upstream-base-url: "https://ntfy.sh"` in `server.yml`. It sends `ntfy.sh` a wake-up signal with a hashed topic and message ID, never the alert text.
 
 ## Monitoring & Backups
 

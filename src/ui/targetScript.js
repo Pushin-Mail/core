@@ -59,38 +59,6 @@ export const settingsTargetScript = `
     return missing;
   };
 
-  const updateNtfySubscribePreview = (card, previewEl) => {
-    const topic = card.querySelector('[data-field-key="topic"]')?.value.trim() || '';
-    const server = (card.querySelector('[data-field-key="server"]')?.value.trim() || 'https://ntfy.sh').replace(/\\/+$/, '');
-    if (!topic) {
-      previewEl.textContent = '';
-      previewEl.classList.add('hidden');
-      return;
-    }
-    const link = server + '/' + encodeURIComponent(topic);
-    let parsedUrl = null;
-    try {
-      const candidate = new URL(link);
-      if (candidate.protocol === 'http:' || candidate.protocol === 'https:') parsedUrl = candidate;
-    } catch {
-      parsedUrl = null;
-    }
-    previewEl.innerHTML = '';
-    if (!parsedUrl) {
-      previewEl.textContent = 'Enter a valid http:// or https:// Server URL to preview subscribe link.';
-      previewEl.classList.remove('hidden');
-      return;
-    }
-    previewEl.appendChild(document.createTextNode('Subscribe URL: '));
-    const anchor = document.createElement('a');
-    anchor.href = parsedUrl.toString();
-    anchor.target = '_blank';
-    anchor.rel = 'noopener noreferrer';
-    anchor.textContent = parsedUrl.toString();
-    previewEl.appendChild(anchor);
-    previewEl.classList.remove('hidden');
-  };
-
   const showCardResult = (card, message, pass) => {
     const box = card.querySelector('.cardTestResult');
     if (!box) return;
@@ -118,8 +86,8 @@ export const settingsTargetScript = `
       container.appendChild(hint);
     }
     const seeded = { ...values };
-    if (type === 'ntfy' && !seeded.topic && typeof generateNtfyTopic === 'function') {
-      seeded.topic = generateNtfyTopic();
+    if (type === 'ntfy' && !seeded.topic) {
+      seeded.topic = generateNtfyTopicForCard(card);
     }
     schema.fields.forEach((field) => {
       const fallbackVal = field.key === 'token' ? (seeded.token || seeded.appToken)
@@ -128,39 +96,7 @@ export const settingsTargetScript = `
         : seeded[field.key];
       container.appendChild(buildFieldInput(field, fallbackVal, type));
     });
-    if (type === 'ntfy') {
-      const tools = document.createElement('div');
-      tools.className = 'btn-bar';
-      const genBtn = document.createElement('button');
-      genBtn.type = 'button';
-      genBtn.className = 'secondary small';
-      genBtn.textContent = 'Generate New Topic';
-      const copyTopicBtn = document.createElement('button');
-      copyTopicBtn.type = 'button';
-      copyTopicBtn.className = 'secondary small';
-      copyTopicBtn.textContent = 'Copy Topic';
-      const preview = document.createElement('div');
-      preview.className = 'hint hidden';
-      genBtn.onclick = () => {
-        const topicInp = card.querySelector('[data-field-key="topic"]');
-        if (topicInp && typeof generateNtfyTopic === 'function') {
-          topicInp.value = generateNtfyTopic();
-          updateNtfySubscribePreview(card, preview);
-          if (typeof markDirty === 'function') markDirty();
-        }
-      };
-      copyTopicBtn.onclick = () => {
-        const topicVal = card.querySelector('[data-field-key="topic"]')?.value.trim();
-        if (typeof copyWithFeedback === 'function') copyWithFeedback(copyTopicBtn, topicVal);
-      };
-      tools.appendChild(genBtn);
-      tools.appendChild(copyTopicBtn);
-      container.appendChild(tools);
-      container.appendChild(preview);
-      card.querySelector('[data-field-key="topic"]')?.addEventListener('input', () => updateNtfySubscribePreview(card, preview));
-      card.querySelector('[data-field-key="server"]')?.addEventListener('input', () => updateNtfySubscribePreview(card, preview));
-      updateNtfySubscribePreview(card, preview);
-    }
+    if (type === 'ntfy') renderNtfyControls(card, container);
     if (type === 'telegram') {
       const detectBtn = document.createElement('button');
       detectBtn.type = 'button';
@@ -258,8 +194,8 @@ export const settingsTargetScript = `
     card.querySelector('.testTarget').onclick = async () => {
       const testBtn = card.querySelector('.testTarget');
       const missing = findMissingRequiredFields(card);
-      if (missing.length > 0) {
-        const msg = 'Fill required field(s) first: ' + missing.join(', ');
+      if (missing.length > 0 || isNtfyPrivateServerInvalid(card)) {
+        const msg = missing.length > 0 ? 'Fill required field(s) first: ' + missing.join(', ') : NTFY_PRIVATE_SERVER_ERROR;
         showCardResult(card, msg, false);
         showResult('notificationTests', msg, false);
         return;

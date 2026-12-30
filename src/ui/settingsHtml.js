@@ -1,5 +1,6 @@
 import { settingsStyles } from "./styles.js";
 import { settingsUiHelpers } from "./uiHelpers.js";
+import { settingsNtfyTargetScript } from "./ntfyTargetScript.js";
 import { settingsTargetScript } from "./targetScript.js";
 import { settingsProfileScript } from "./profileScript.js";
 import { settingsTestPipelineScript } from "./testPipelineScript.js";
@@ -558,6 +559,7 @@ export const settingsHtml = `<!DOCTYPE html>
   </div>
 
   <script>${settingsUiHelpers}
+${settingsNtfyTargetScript}
 ${settingsTargetScript}
 ${settingsProfileScript}
 ${settingsTestPipelineScript}

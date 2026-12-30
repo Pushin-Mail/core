@@ -68,6 +68,22 @@ test("sendNtfy uses default server when not specified", async () => {
   assert.ok(fetchCalls[0].url.includes("ntfy.sh/default"));
 });
 
+test("sendNtfy refuses to send credentials over unencrypted http except to loopback", async () => {
+  const payload = { title: "Alert", message: "Msg" };
+  const before = fetchCalls.length;
+  for (const credentials of [{ token: "secret" }, { username: "u", password: "secret" }]) {
+    for (const server of ["http://ntfy.example.com", "http://192.168.1.5:8080", "http://localhost.example.com", "ntfy.example.com"]) {
+      await assert.rejects(sendNtfy({ server, topic: "t", ...credentials }, payload), (err) => /ntfy: server must/.test(err.message) && !err.message.includes("secret"));
+    }
+  }
+  assert.equal(fetchCalls.length, before);
+  for (const server of ["http://localhost:8080", "http://127.0.0.1", "http://[::1]:8080", "https://ntfy.example.com"]) {
+    await sendNtfy({ server, topic: "t", token: "secret" }, payload);
+  }
+  await sendNtfy({ server: "http://ntfy.example.com", topic: "t" }, payload);
+  assert.equal(fetchCalls.length, before + 5);
+});
+
 test("sendNtfy sanitizes X-Sequence-ID to valid ntfy syntax deterministically", async () => {
   const validRe = /^[A-Za-z0-9_-]{1,64}$/;
   const cases = [

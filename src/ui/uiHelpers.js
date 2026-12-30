@@ -29,7 +29,7 @@ export const settingsUiHelpers = `
   };
 
   const CHANNEL_GUIDES = {
-    ntfy: ['No account needed on ', { label: 'ntfy.sh', href: 'https://ntfy.sh' }, '. A private topic is auto-generated for you — subscribe to it in the ntfy app or open the link below.'],
+    ntfy: ['Subscribe to the topic below in the ', { label: 'ntfy app', href: 'https://docs.ntfy.sh/subscribe/phone/' }, ' to get alerts on your phone.'],
     pushover: ['Open ', { label: 'pushover.net', href: 'https://pushover.net' }, ' to copy your User Key, and ', { label: 'pushover.net/apps/build', href: 'https://pushover.net/apps/build' }, ' to create an App Token.'],
     telegram: ['Step 1: Create a bot with ', { label: '@BotFather', href: 'https://t.me/BotFather' }, ' and paste Bot Token. Step 2: Message your bot /start, then click Detect Chat ID.'],
     discord: ['Channel Settings -> Integrations -> Webhooks -> New Webhook (', { label: 'Discord Webhook guide', href: 'https://support.discord.com/hc/en-us/articles/228383668-Intro-to-Webhooks' }, '). Set channel notifications to All Messages for mobile push.'],
@@ -63,16 +63,13 @@ export const settingsUiHelpers = `
   ];
 
   const generateNtfyTopic = () => {
-    const alphabet = 'abcdefghijklmnopqrstuvwxyz0123456789';
-    const bytes = new Uint8Array(10);
-    if (window.crypto && typeof window.crypto.getRandomValues === 'function') {
-      window.crypto.getRandomValues(bytes);
-    } else {
-      for (let i = 0; i < bytes.length; i++) bytes[i] = Math.floor(Math.random() * 256);
+    if (!window.crypto || typeof window.crypto.getRandomValues !== 'function') {
+      throw new Error('This browser cannot generate a secure topic. Use a different browser, or enter your own long random topic.');
     }
-    let suffix = '';
-    for (let i = 0; i < bytes.length; i++) suffix += alphabet[bytes[i] % alphabet.length];
-    return 'email-triage-' + suffix;
+    const alphabet = 'abcdefghijklmnopqrstuvwxyz234567';
+    const bytes = new Uint8Array(26);
+    window.crypto.getRandomValues(bytes);
+    return Array.from(bytes, (byte) => alphabet[byte % alphabet.length]).join('');
   };
 
   const generateVaultKeyHex = () => {
