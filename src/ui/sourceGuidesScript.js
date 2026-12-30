@@ -257,7 +257,7 @@ export const settingsSourceGuidesScript = `
           ['On the app ', { tag: 'strong', text: 'Overview' }, ' page, copy the ', { tag: 'strong', text: 'Application (client) ID' }, ' (a GUID like ', { tag: 'code', text: 'xxxxxxxx-xxxx-...' }, ').'],
           ['Open ', { tag: 'strong', text: 'Authentication → Advanced settings → Allow public client flows' }, ', set ', { tag: 'strong', text: 'Enable the following mobile and desktop flows' }, ' to ', { tag: 'strong', text: 'Yes' }, ', and click ', { tag: 'strong', text: 'Save' }, '.'],
           ['Open ', { tag: 'strong', text: 'API permissions → Add a permission → Microsoft Graph → Delegated permissions' }, ' and add ', { tag: 'code', text: 'Mail.Read' }, ' and ', { tag: 'code', text: 'offline_access' }, '.'],
-          ['Paste the ', { tag: 'strong', text: 'Application (client) ID' }, ' below, click ', { tag: 'strong', text: 'Save OAuth App' }, ', then click ', { tag: 'strong', text: 'Start Microsoft Sign-In' }, '.']
+          ['Paste the ', { tag: 'strong', text: 'Application (client) ID' }, ' below, click ', { tag: 'strong', text: 'Save OAuth App' }, ', then click ', { tag: 'strong', text: 'Sign in with Microsoft' }, '.']
         ]
       };
     }
@@ -355,7 +355,7 @@ export const settingsSourceGuidesScript = `
     if (providerId === 'fastmail') {
       return {
         title: 'Fastmail Web OAuth Notice',
-        why: 'Fastmail does not offer self-serve web OAuth Client ID creation yet. Use a Read-Only API Token instead — it takes under a minute and works identically.',
+        why: 'Fastmail does not offer self-serve web OAuth Client ID creation yet. Use a Read-Only API Token instead — it takes under a minute. Fastmail OAuth has no read-only option, so it grants full access to your mailbox.',
         portalLink: { label: 'Fastmail Developer Docs ↗', href: 'https://www.fastmail.com/for-developers/' },
         extraLinks: [
           { label: 'Create Read-Only API Token ↗', href: 'https://app.fastmail.com/settings/security/tokens' }

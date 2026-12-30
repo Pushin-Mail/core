@@ -6,3 +6,4 @@ data
 *.sqlite
 *.sqlite-*
 worker-configuration.d.ts
+vault.key

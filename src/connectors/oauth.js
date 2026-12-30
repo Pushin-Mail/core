@@ -21,7 +21,8 @@ export function createOAuthTokenManager(options = {}) {
       grant_type: "refresh_token",
       refresh_token: existing.refreshToken
     });
-    if (clientId) form.set("client_id", clientId);
+    const issuingClientId = existing.clientId || clientId;
+    if (issuingClientId) form.set("client_id", issuingClientId);
     if (clientSecret) form.set("client_secret", clientSecret);
 
     const res = await fetchImpl(tokenUrl, {
@@ -31,7 +32,9 @@ export function createOAuthTokenManager(options = {}) {
     });
     const data = await res.json();
     if (!res.ok || !data?.access_token) {
-      throw new Error(`OAuth token refresh failed (${res.status}): ${data?.error_description || data?.error || "unknown"}`);
+      const err = new Error(`OAuth token refresh failed (${res.status}): ${data?.error_description || data?.error || "unknown"}`);
+      const needsSignIn = data?.error === "invalid_grant" || (data?.error === "invalid_client" && !clientSecret);
+      throw needsSignIn ? Object.assign(err, { code: "auth_expired" }) : err;
     }
     const expiresInSec = Number(data.expires_in) || 3600;
     const updated = {

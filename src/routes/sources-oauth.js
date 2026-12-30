@@ -32,7 +32,7 @@ const NO_STORE = { "Cache-Control": "no-store" };
 const OAUTH_STATE_PREFIX = "oauth:state:";
 const OAUTH_DEVICE_PREFIX = "oauth:device:";
 const OAUTH_BINDING_COOKIE = "et_oauth_bind";
-const PROVIDER_TO_CONNECTOR = Object.freeze({
+export const PROVIDER_TO_CONNECTOR = Object.freeze({
   gmail: { providerId: "gmail", connectorType: "gmail", origin: "" },
   ms_graph: { providerId: "outlook", connectorType: "ms_graph", origin: "" },
   fastmail: { providerId: "fastmail", connectorType: "jmap", origin: "https://api.fastmail.com" },
@@ -54,7 +54,7 @@ function buildOAuthBindingCookie(value, requestUrl, clear = false) {
   return `${OAUTH_BINDING_COOKIE}=${encodeURIComponent(String(value || ""))}; Path=/sources/oauth; HttpOnly; SameSite=Lax; Max-Age=600${secure}`;
 }
 
-function sameTenant(left, right) {
+export function sameTenant(left, right) {
   return Boolean(
     left && right
     && left.orgId === right.orgId
@@ -105,6 +105,13 @@ async function fetchOAuthProfileEmail(provider, accessToken, region) {
       });
       const data = await res.json().catch(() => null);
       return res.ok ? String(data?.mail || data?.userPrincipalName || "") : "";
+    }
+    if (provider === "fastmail") {
+      const res = await fetch("https://api.fastmail.com/jmap/session", {
+        headers: { Authorization: `Bearer ${accessToken}` }
+      });
+      const data = await res.json().catch(() => null);
+      return res.ok && data?.username ? String(data.username) : "";
     }
     if (provider === "zoho") {
       const tld = region === "eu" ? "eu" : (region === "in" ? "in" : (region === "au" ? "com.au" : (region === "jp" ? "jp" : (region === "ca" ? "ca" : "com"))));
@@ -257,7 +264,7 @@ export async function handleOAuthCallback(request, env, provider) {
         region: record.region || "com"
       });
       await saveSourceCredentials(env, existing.id, tokens, record.tenant);
-      await updateEmailSourceMetadata(env, existing.id, { status: "connected", paused: false, lastError: null, authAlertSentAt: null }, record.tenant);
+      await updateEmailSourceMetadata(env, existing.id, { authMode: "oauth_pkce", status: "connected", paused: false, lastError: null, authAlertSentAt: null }, record.tenant);
       await reloadSupervisor(env);
       return redirectSettings(url.origin, { sourceConnected: existing.id }, clearCookieHeaders);
     }
@@ -314,6 +321,7 @@ export async function handleMsDeviceStart(env, auth, body) {
   const flowId = `dev-${generateRandomNonce(16)}`;
   await store.putJson(`${OAUTH_DEVICE_PREFIX}${flowId}`, {
     deviceCode: started.deviceCode,
+    clientId: appCfg.clientId,
     tenant: auth.tenant,
     reconnectAccountId,
     label: String(body.label || "").trim(),
@@ -331,6 +339,34 @@ export async function handleMsDeviceStart(env, auth, body) {
   }, 200, NO_STORE);
 }
 
+export async function connectOAuthSource(request, env, auth, provider, record, tokens, authMode) {
+  const mapping = PROVIDER_TO_CONNECTOR[provider];
+  if (record.reconnectAccountId) {
+    const existing = await getEmailSource(env, record.reconnectAccountId, auth.tenant);
+    if (!existing) return jsonResponse({ error: "Account not found" }, 404, NO_STORE);
+    if (existing.providerId !== mapping.providerId || existing.connectorType !== mapping.connectorType) {
+      return jsonResponse({ error: "Account provider mismatch for reconnect" }, 400, NO_STORE);
+    }
+    await saveSourceCredentials(env, existing.id, tokens, auth.tenant);
+    const updated = await updateEmailSourceMetadata(env, existing.id, { authMode, status: "connected", paused: false, lastError: null, authAlertSentAt: null }, auth.tenant);
+    await reloadSupervisor(env);
+    return jsonResponse({ status: "authorized", source: updated }, 200, NO_STORE);
+  }
+  const email = record.email || await fetchOAuthProfileEmail(provider, tokens.accessToken, "");
+  const { tokens: tokenData, ...metadata } = buildSourceRecord({
+    ...mapping,
+    authMode,
+    email,
+    label: record.label || email || (provider === "ms_graph" ? "Outlook" : "Fastmail"),
+    folders: record.folders
+  }, tokens);
+  await saveSourceCredentials(env, metadata.id, tokenData, auth.tenant);
+  const saved = await upsertEmailSource(env, metadata, auth.tenant);
+  await bootstrapEmailSource(saved, env, { tenant: auth.tenant, publicOrigin: new URL(request.url).origin });
+  await reloadSupervisor(env);
+  return jsonResponse({ status: "authorized", source: saved }, 200, NO_STORE);
+}
+
 export async function handleMsDevicePoll(request, env, auth, body) {
   const flowId = String(body.flowId || "").trim();
   if (!flowId) return jsonResponse({ error: "flowId is required" }, 400, NO_STORE);
@@ -343,11 +379,8 @@ export async function handleMsDevicePoll(request, env, auth, body) {
   if (!sameTenant(record.tenant, auth.tenant)) {
     return jsonResponse({ error: "Forbidden" }, 403, NO_STORE);
   }
-  const appCfg = await resolveOAuthAppConfig(env, vault, "ms_graph", auth.tenant, { allowBuiltIn: true });
-  if (!appCfg.clientId) {
-    return jsonResponse({ status: "error", error: "Microsoft OAuth Client ID is no longer configured." }, 400, NO_STORE);
-  }
-  const polled = await pollMicrosoftDeviceCode({ clientId: appCfg.clientId, deviceCode: record.deviceCode });
+  const clientId = record.clientId || (await resolveOAuthAppConfig(env, vault, "ms_graph", auth.tenant, { allowBuiltIn: true })).clientId;
+  const polled = await pollMicrosoftDeviceCode({ clientId, deviceCode: record.deviceCode });
   if (polled.status === "pending" || polled.status === "slow_down") {
     return jsonResponse({ status: polled.status }, 200, NO_STORE);
   }
@@ -355,33 +388,7 @@ export async function handleMsDevicePoll(request, env, auth, body) {
   if (polled.status !== "authorized" || !polled.tokens) {
     return jsonResponse({ status: polled.status, error: polled.error || "Authorization failed" }, 400, NO_STORE);
   }
-  const url = new URL(request.url);
-  if (record.reconnectAccountId) {
-    const existing = await getEmailSource(env, record.reconnectAccountId, auth.tenant);
-    if (!existing) return jsonResponse({ error: "Account not found" }, 404, NO_STORE);
-    if (existing.connectorType !== "ms_graph") {
-      return jsonResponse({ error: "Account provider mismatch for reconnect" }, 400, NO_STORE);
-    }
-    await saveSourceCredentials(env, existing.id, polled.tokens, auth.tenant);
-    const updated = await updateEmailSourceMetadata(env, existing.id, { status: "connected", paused: false, lastError: null, authAlertSentAt: null }, auth.tenant);
-    await reloadSupervisor(env);
-    return jsonResponse({ status: "authorized", source: updated }, 200, NO_STORE);
-  }
-  const email = record.email || await fetchOAuthProfileEmail("ms_graph", polled.tokens.accessToken, "");
-  const built = buildSourceRecord({
-    providerId: "outlook",
-    connectorType: "ms_graph",
-    authMode: "oauth_device_code",
-    email,
-    label: record.label || email || "Outlook",
-    folders: record.folders
-  }, polled.tokens);
-  const { tokens: tokenData, ...metadata } = built;
-  await saveSourceCredentials(env, metadata.id, tokenData, auth.tenant);
-  const saved = await upsertEmailSource(env, metadata, auth.tenant);
-  await bootstrapEmailSource(saved, env, { tenant: auth.tenant, publicOrigin: url.origin });
-  await reloadSupervisor(env);
-  return jsonResponse({ status: "authorized", source: saved }, 200, NO_STORE);
+  return connectOAuthSource(request, env, auth, "ms_graph", record, { ...polled.tokens, clientId }, "oauth_device_code");
 }
 
 async function findSourceAcrossTenants(env, accountId) {

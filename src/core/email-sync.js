@@ -126,15 +126,16 @@ export async function createConnectorForSource(source, env, deps = {}) {
   const credScope = sourceVaultScope(source.id, tenant, "credentials");
 
   const makeOAuthManager = async (provider) => {
-    const isMsDeviceCode = provider === "ms_graph" && source.authMode === "oauth_device_code";
-    const appCfg = await resolveOAuthAppConfig(env, vault, provider, tenant, { allowBuiltIn: isMsDeviceCode });
+    const isMsPublicClient = provider === "ms_graph" && ["oauth_device_code", "oauth_native"].includes(source.authMode);
+    const appCfg = await resolveOAuthAppConfig(env, vault, provider, tenant, { allowBuiltIn: isMsPublicClient });
     const endpoints = getOAuthEndpoints(provider, source.region || "com");
+    const isPublicClient = isMsPublicClient || source.authMode === "oauth_native";
     return createOAuthTokenManager({
       vault,
       scope: credScope,
       tokenUrl: endpoints.tokenUrl,
       clientId: appCfg.clientId,
-      clientSecret: isMsDeviceCode ? "" : appCfg.clientSecret,
+      clientSecret: isPublicClient ? "" : appCfg.clientSecret,
       fetch: fetchImpl
     });
   };
@@ -176,7 +177,7 @@ export async function createConnectorForSource(source, env, deps = {}) {
     });
   }
   if (source.connectorType === "jmap") {
-    const isOAuth = source.authMode === "oauth_pkce";
+    const isOAuth = source.authMode === "oauth_pkce" || source.authMode === "oauth_native";
     const stored = isOAuth ? null : await vault.getSecret(credScope);
     const staticToken = String(stored?.accessToken || stored?.token || stored?.password || "");
     return createJmapConnector({

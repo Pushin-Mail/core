@@ -35,6 +35,7 @@ import {
   handleOAuthStart,
   handleSourceWebhook
 } from "./sources-oauth.js";
+import { handleNativeComplete, handleNativeStart } from "./sources-oauth-native.js";
 
 const NO_STORE = { "Cache-Control": "no-store" };
 const isPlainObject = (value) => Boolean(value && typeof value === "object" && !Array.isArray(value));
@@ -341,6 +342,14 @@ export async function handleSourcesRoute(request, env) {
       const parsed = await parseObjectBody(request, true);
       if (parsed.error) return parsed.error;
       return await handleMsDevicePoll(request, env, auth, parsed.data);
+    }
+    const nativeMatch = path.match(/^\/sources\/oauth\/(ms_graph|fastmail)\/native\/(start|complete)$/);
+    if (nativeMatch && nativeMatch[1] && request.method === "POST") {
+      const parsed = await parseObjectBody(request, true);
+      if (parsed.error) return parsed.error;
+      return nativeMatch[2] === "start"
+        ? await handleNativeStart(env, auth, nativeMatch[1], parsed.data)
+        : await handleNativeComplete(request, env, auth, nativeMatch[1], parsed.data);
     }
     const oauthStartMatch = path.match(/^\/sources\/oauth\/([^/]+)\/start$/);
     if (oauthStartMatch && oauthStartMatch[1] && request.method === "POST") {

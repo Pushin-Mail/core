@@ -19,14 +19,22 @@ const mockTokenManager = { getAccessToken: async () => "access-tok" };
 
 test("MS Graph connector syncs delta cursor, renews subscription, and validates webhook", async () => {
   const cursorStore = createMemorySyncCursorStore();
+  const deltaUrls = [];
+  let expired = false;
+  const recent = new Date(Date.now() + 60000).toISOString();
   const graph = createMsGraphConnector({
     tokenManager: mockTokenManager,
     cursorStore,
     clientState: "cs-123",
     fetch: async (url) => {
       if (url.includes("/delta")) {
+        deltaUrls.push(url);
+        if (url.includes("$select=")) {
+          return new Response(JSON.stringify({ value: [], "@odata.deltaLink": "https://graph.microsoft.com/v1.0/delta?tok=d1" }));
+        }
+        if (expired) return new Response(JSON.stringify({ error: { code: "syncStateNotFound" } }), { status: 410 });
         return new Response(JSON.stringify({
-          value: [{ id: "m1", internetMessageId: "<g1@ex.com>", from: { emailAddress: { name: "Bob", address: "bob@ex.com" } }, subject: "Hi", body: { contentType: "html", content: "<p>Hello</p>" } }],
+          value: [{ id: "gone", "@removed": { reason: "deleted" } }, { id: "old", subject: "Old", receivedDateTime: "2024-01-01T00:00:00Z" }, { id: "m1", receivedDateTime: recent, internetMessageId: "<g1@ex.com>", from: { emailAddress: { name: "Bob", address: "bob@ex.com" } }, subject: "Hi", body: { contentType: "html", content: "<p>Hello</p>" } }],
           "@odata.deltaLink": "https://graph.microsoft.com/v1.0/delta?tok=d2"
         }));
       }
@@ -34,10 +42,22 @@ test("MS Graph connector syncs delta cursor, renews subscription, and validates 
     }
   });
 
+  const legacyCursor = { deltaLink: "https://graph.microsoft.com/v1.0/delta?tok=id-only" };
+  await cursorStore.setCursor({ provider: "ms_graph", accountId: "default" }, legacyCursor);
+  assert.deepEqual((await graph.syncDelta()).envelopes, []);
+  const firstQuery = new URL(deltaUrls[0]).searchParams;
+  assert.equal(firstQuery.get("changeType"), "created");
+  assert.match(firstQuery.get("$filter"), /^receivedDateTime ge \d{4}-/);
+  assert.ok(["from", "subject", "body"].every((field) => firstQuery.get("$select").split(",").includes(field)));
+
   const res = await graph.syncDelta();
+  assert.equal(deltaUrls.at(-1), "https://graph.microsoft.com/v1.0/delta?tok=d1");
   assert.equal(res.envelopes.length, 1);
   assert.equal(res.envelopes[0].bodyText, "Hello");
   assert.equal(res.deltaLink, "https://graph.microsoft.com/v1.0/delta?tok=d2");
+  expired = true;
+  const recovered = await graph.syncDelta();
+  assert.deepEqual([recovered.envelopes, recovered.rebootstrapped, recovered.deltaLink], [[], true, "https://graph.microsoft.com/v1.0/delta?tok=d1"]);
   assert.ok((await graph.renewSubscription("sub1")).id === "sub1");
 
   const handshake = await graph.handleWebhook(new Request("https://ex.com/hook?validationToken=vt-99"));

@@ -25,7 +25,7 @@ Every new feature applies automatically through **Software Updates**: after clic
 
 The trap is that an in-app update replaces only the code bundle, and the *previously installed* version performs the install. `wrangler.jsonc` triggers and bindings never reach that deployment, and new install logic in `apply()` first runs one update too late. So a feature that needs platform state (cron trigger, secret, binding, stored-data migration) has the **new version self-provision it at runtime**: idempotently, from both the `/system/update/status` load and `worker.scheduled()`, preserving state the user added, and surfacing a `/settings` notice when credentials are missing.
 
-[src/core/update-provision.js](../../src/core/update-provision.js) is the reference implementation. Provisioned state outlives a rollback, so it must be safe for the older version to run against; rollback turns Auto-Update off because older versions treat every cron tick as an update check. A new Worker cron goes in `REQUIRED_WORKER_CRONS` alongside both wrangler configs.
+[src/core/update-provision.js](../../src/core/update-provision.js) is the reference implementation. Provisioned state outlives a rollback, so it must be safe for the older version to run against; rollback turns Auto-Update off because older versions treat every cron tick as an update check. A new Worker cron goes in `REQUIRED_WORKER_CRONS` alongside both wrangler configs. On Node, the old start script keeps running around the new bundle, so [node-bundle-provision.js](../../src/runtimes/node-bundle-provision.js) creates a missing vault key and replaces the old mailbox supervisor, which a hot swap stops and which would otherwise keep running the old connector code.
 
 ## Pipeline invariants
 
