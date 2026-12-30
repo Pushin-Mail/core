@@ -248,6 +248,7 @@ export const settingsUpdateScript = `
       updateCredsDirty = false;
       clearPasswordInputs();
       await loadUpdateStatus(false);
+      if (typeof loadEmailSources === 'function') await loadEmailSources();
     }
     return res;
   };
@@ -293,6 +294,7 @@ export const settingsUpdateScript = `
         clearAllCredentialInputs();
         showResult('updateActionResult', 'Saved update credentials cleared.', true);
         await loadUpdateStatus(false);
+        if (typeof loadEmailSources === 'function') await loadEmailSources();
       } else {
         showResult('updateActionResult', 'Clear failed: ' + (res.data?.error || res.status), false);
       }
@@ -314,6 +316,9 @@ export const settingsUpdateScript = `
           clearPasswordInputs();
         }
         renderUpdateStatus(res.data.status);
+        if (!useOnce && Object.keys(creds).length > 0 && typeof loadEmailSources === 'function') {
+          await loadEmailSources();
+        }
         showResult('updateActionResult', 'Auto-update settings saved.', true);
       } else {
         showResult('updateActionResult', 'Config save failed: ' + (res.data?.error || res.status), false);
@@ -338,7 +343,8 @@ export const settingsUpdateScript = `
         await loadUpdateStatus(false);
         return;
       }
-      showResult('updateActionResult', 'Update applied (' + (res.data.mode || 'ok') + '). Verifying running version...', true);
+      const vaultNote = res.data.vaultKeyProvisioned ? ' + SECRET_VAULT_KEY provisioned' : '';
+      showResult('updateActionResult', 'Update applied (' + (res.data.mode || 'ok') + vaultNote + '). Verifying running version...', true);
       if (res.data.latest?.commitSha) await pollForUpdatedSha(res.data.latest.commitSha);
       else await loadUpdateStatus(false);
     });

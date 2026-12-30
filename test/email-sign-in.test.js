@@ -9,6 +9,7 @@ import { saveOrgPolicy } from "../src/core/org-policy.js";
 import { createNodeConnectorSupervisor } from "../src/runtimes/node-connector-supervisor.js";
 import { computeCodeChallenge } from "../src/connectors/email/oauth-flow.js";
 import { createEncryptedSecretVault } from "../src/core/secret-vault.js";
+import { saveUpdateCredentials } from "../src/core/update-store.js";
 
 const realFetch = globalThis.fetch;
 let fetchCalls = [];
@@ -498,4 +499,283 @@ test("reconnect rejects mismatched provider, orgLockedPolicies hold over rulesOv
   assert.ok(Date.now() - startStop < 200);
   assert.equal(idleAborted, true);
   assert.equal(startedWorkers, 1);
+});
+
+test("vaultSetup metadata reports auto-configure availability across runtimes without leaking tokens", async () => {
+  const store = createMemoryStore();
+  const cfNoCreds = { ADMIN_TOKEN: "adm", SETTINGS_STORE: store, UPDATE_RUNTIME: "cloudflare" };
+  const catNoCreds = await (await handleRequest(new Request("https://ex.com/sources/catalog", {
+    headers: { "X-Admin-Token": "adm" }
+  }), cfNoCreds)).json();
+  assert.deepEqual(catNoCreds.vaultSetup, {
+    ready: false,
+    runtime: "cloudflare",
+    canAutoConfigure: false,
+    hasApiToken: false,
+    accountId: "",
+    workerName: ""
+  });
+
+  await saveUpdateCredentials(cfNoCreds, {
+    cloudflareApiToken: "secret-cf-tok",
+    cloudflareAccountId: "0123456789abcdef0123456789abcdef",
+    cloudflareWorkerName: "my-mail-worker"
+  });
+  const listWithCreds = await (await handleRequest(new Request("https://ex.com/sources", {
+    headers: { "X-Admin-Token": "adm" }
+  }), cfNoCreds)).json();
+  assert.deepEqual(listWithCreds.vaultSetup, {
+    ready: false,
+    runtime: "cloudflare",
+    canAutoConfigure: true,
+    hasApiToken: true,
+    accountId: "0123456789abcdef0123456789abcdef",
+    workerName: "my-mail-worker"
+  });
+  assert.equal(JSON.stringify(listWithCreds).includes("secret-cf-tok"), false);
+
+  const cfReady = { ...cfNoCreds, SECRET_VAULT_KEY: "existing-key" };
+  const listReady = await (await handleRequest(new Request("https://ex.com/sources", {
+    headers: { "X-Admin-Token": "adm" }
+  }), cfReady)).json();
+  assert.equal(listReady.vaultSetup.ready, true);
+  assert.equal(listReady.vaultSetup.canAutoConfigure, false);
+
+  const nodeEnv = { ADMIN_TOKEN: "adm", SETTINGS_STORE: store, UPDATE_RUNTIME: "node" };
+  const nodeCatalog = await (await handleRequest(new Request("https://ex.com/sources/catalog", {
+    headers: { "X-Admin-Token": "adm" }
+  }), nodeEnv)).json();
+  assert.deepEqual(nodeCatalog.vaultSetup, {
+    ready: false,
+    runtime: "node",
+    canAutoConfigure: false
+  });
+});
+
+test("POST /sources/vault/cloudflare-secret enforces auth, CSRF, RBAC, non-overwrite, and handles ephemeral creds and errors", async () => {
+  const store = createMemoryStore();
+  const baseEnv = { ADMIN_TOKEN: "adm", SETTINGS_STORE: store, UPDATE_RUNTIME: "cloudflare" };
+  const unauth = await handleRequest(new Request("https://ex.com/sources/vault/cloudflare-secret", {
+    method: "POST",
+    body: "{}"
+  }), baseEnv);
+  assert.equal(unauth.status, 401);
+
+  const csrf = await handleRequest(new Request("https://ex.com/sources/vault/cloudflare-secret", {
+    method: "POST",
+    headers: { Cookie: "et_admin_token=adm", Origin: "https://evil.example", "Content-Type": "application/json" },
+    body: "{}"
+  }), baseEnv);
+  assert.equal(csrf.status, 403);
+
+  const viewerEnv = {
+    SETTINGS_STORE: store,
+    UPDATE_RUNTIME: "cloudflare",
+    AUTH_PROVIDER: createRbacAuthProvider({
+      verify: async (req) => (
+        req.headers.get("Authorization") === "Bearer viewer"
+          ? { authenticated: true, principal: { id: "v", roles: ["viewer"] }, tenant: { orgId: "o", userId: "v", accountId: "a" } }
+          : { authenticated: false }
+      )
+    })
+  };
+  const viewerRes = await handleRequest(new Request("https://ex.com/sources/vault/cloudflare-secret", {
+    method: "POST",
+    headers: { Authorization: "Bearer viewer", "Content-Type": "application/json" },
+    body: "{}"
+  }), viewerEnv);
+  assert.equal(viewerRes.status, 403);
+
+  const alreadyEnv = await handleRequest(new Request("https://ex.com/sources/vault/cloudflare-secret", {
+    method: "POST",
+    headers: { "X-Admin-Token": "adm", "Content-Type": "application/json" },
+    body: "{}"
+  }), { ...baseEnv, SECRET_VAULT_KEY: "already-here" });
+  assert.equal(alreadyEnv.status, 409);
+  assert.equal((await alreadyEnv.json()).code, "vault_already_configured");
+
+  const nodeRes = await handleRequest(new Request("https://ex.com/sources/vault/cloudflare-secret", {
+    method: "POST",
+    headers: { "X-Admin-Token": "adm", "Content-Type": "application/json" },
+    body: "{}"
+  }), { ...baseEnv, UPDATE_RUNTIME: "node" });
+  assert.equal(nodeRes.status, 400);
+
+  const badCreds = await handleRequest(new Request("https://ex.com/sources/vault/cloudflare-secret", {
+    method: "POST",
+    headers: { "X-Admin-Token": "adm", "Content-Type": "application/json" },
+    body: JSON.stringify({
+      cloudflareApiToken: "cf-tok",
+      cloudflareAccountId: "bad!",
+      cloudflareWorkerName: "valid-worker"
+    })
+  }), baseEnv);
+  assert.equal(badCreds.status, 400);
+
+  const badWorker = await handleRequest(new Request("https://ex.com/sources/vault/cloudflare-secret", {
+    method: "POST",
+    headers: { "X-Admin-Token": "adm", "Content-Type": "application/json" },
+    body: JSON.stringify({
+      cloudflareApiToken: "cf-tok",
+      cloudflareAccountId: "0123456789abcdef0123456789abcdef",
+      cloudflareWorkerName: "BAD_NAME"
+    })
+  }), baseEnv);
+  assert.equal(badWorker.status, 400);
+
+  const shortSecret = await handleRequest(new Request("https://ex.com/sources/vault/cloudflare-secret", {
+    method: "POST",
+    headers: { "X-Admin-Token": "adm", "Content-Type": "application/json" },
+    body: JSON.stringify({
+      secretValue: "too-short",
+      cloudflareApiToken: "cf-tok",
+      cloudflareAccountId: "0123456789abcdef0123456789abcdef",
+      cloudflareWorkerName: "mail-worker"
+    })
+  }), baseEnv);
+  assert.equal(shortSecret.status, 400);
+
+  const nonStringSecret = await handleRequest(new Request("https://ex.com/sources/vault/cloudflare-secret", {
+    method: "POST",
+    headers: { "X-Admin-Token": "adm", "Content-Type": "application/json" },
+    body: JSON.stringify({
+      secretValue: 12345,
+      cloudflareApiToken: "cf-tok",
+      cloudflareAccountId: "0123456789abcdef0123456789abcdef",
+      cloudflareWorkerName: "mail-worker"
+    })
+  }), baseEnv);
+  assert.equal(nonStringSecret.status, 400);
+
+  let unverifiedPutAttempted = false;
+  mockFetchHandler = async (url, init) => {
+    if (url.endsWith("/secrets") && (!init?.method || init.method === "GET")) {
+      return new Response(JSON.stringify({ success: true, result: null }), { status: 200 });
+    }
+    if (url.endsWith("/secrets") && init?.method === "PUT") {
+      unverifiedPutAttempted = true;
+      return new Response(JSON.stringify({ success: true }));
+    }
+    throw new Error(`Unexpected fetch: ${url}`);
+  };
+  const unverifiedList = await handleRequest(new Request("https://ex.com/sources/vault/cloudflare-secret", {
+    method: "POST",
+    headers: { "X-Admin-Token": "adm", "Content-Type": "application/json" },
+    body: JSON.stringify({
+      cloudflareApiToken: "cf-tok-unverified",
+      cloudflareAccountId: "0123456789abcdef0123456789abcdef",
+      cloudflareWorkerName: "mail-worker"
+    })
+  }), baseEnv);
+  assert.equal(unverifiedList.status, 502);
+  assert.equal(unverifiedPutAttempted, false);
+
+  mockFetchHandler = async (url, init) => {
+    if (url.endsWith("/secrets") && (!init?.method || init.method === "GET")) {
+      return new Response(JSON.stringify({ success: true, result: [{ name: "ADMIN_TOKEN" }, { name: "SECRET_VAULT_KEY" }] }), { status: 200 });
+    }
+    throw new Error("Should not PUT when SECRET_VAULT_KEY already exists");
+  };
+  const alreadyRemote = await handleRequest(new Request("https://ex.com/sources/vault/cloudflare-secret", {
+    method: "POST",
+    headers: { "X-Admin-Token": "adm", "Content-Type": "application/json" },
+    body: JSON.stringify({
+      cloudflareApiToken: "cf-tok-remote",
+      cloudflareAccountId: "0123456789abcdef0123456789abcdef",
+      cloudflareWorkerName: "mail-worker"
+    })
+  }), baseEnv);
+  assert.equal(alreadyRemote.status, 409);
+  assert.equal((await alreadyRemote.json()).code, "vault_already_configured");
+
+  fetchCalls = [];
+  let putBody = null;
+  mockFetchHandler = async (url, init) => {
+    if (url.endsWith("/secrets") && (!init?.method || init.method === "GET")) {
+      return new Response(JSON.stringify({ success: true, result: [{ name: "ADMIN_TOKEN" }] }), { status: 200 });
+    }
+    if (url.endsWith("/secrets") && init?.method === "PUT") {
+      putBody = JSON.parse(init.body);
+      return new Response(JSON.stringify({ success: true, result: { name: "SECRET_VAULT_KEY", type: "secret_text" } }), { status: 200 });
+    }
+    throw new Error(`Unexpected fetch: ${url}`);
+  };
+  const ephemeralRes = await handleRequest(new Request("https://ex.com/sources/vault/cloudflare-secret", {
+    method: "POST",
+    headers: { "X-Admin-Token": "adm", "Content-Type": "application/json" },
+    body: JSON.stringify({
+      credentials: {
+        cloudflareApiToken: "ephemeral-secret-tok",
+        cloudflareAccountId: "0123456789abcdef0123456789abcdef",
+        cloudflareWorkerName: "mail-worker"
+      }
+    })
+  }), baseEnv);
+  assert.equal(ephemeralRes.status, 200);
+  const ephemeralJson = await ephemeralRes.json();
+  assert.equal(ephemeralJson.success, true);
+  assert.equal(ephemeralJson.secretName, "SECRET_VAULT_KEY");
+  assert.equal(ephemeralJson.workerName, "mail-worker");
+  assert.equal(JSON.stringify(ephemeralJson).includes("ephemeral-secret-tok"), false);
+  assert.equal(JSON.stringify(ephemeralJson).includes(putBody.text), false);
+  assert.equal(putBody.name, "SECRET_VAULT_KEY");
+  assert.equal(putBody.type, "secret_text");
+  assert.match(putBody.text, /^[0-9a-f]{64}$/);
+  assert.equal(fetchCalls[1].init.headers.Authorization, "Bearer ephemeral-secret-tok");
+  assert.equal(await store.getJson("system:update:credentials"), null);
+
+  await saveUpdateCredentials(baseEnv, {
+    cloudflareApiToken: "saved-cf-tok",
+    cloudflareAccountId: "0123456789abcdef0123456789abcdef",
+    cloudflareWorkerName: "saved-worker"
+  });
+  fetchCalls = [];
+  const savedRes = await handleRequest(new Request("https://ex.com/sources/vault/cloudflare-secret", {
+    method: "POST",
+    headers: { "X-Admin-Token": "adm", "Content-Type": "application/json" },
+    body: "{}"
+  }), baseEnv);
+  assert.equal(savedRes.status, 200);
+  assert.equal((await savedRes.json()).workerName, "saved-worker");
+  assert.equal(fetchCalls[0].url, "https://api.cloudflare.com/client/v4/accounts/0123456789abcdef0123456789abcdef/workers/scripts/saved-worker/secrets");
+  assert.equal(fetchCalls[1].init.headers.Authorization, "Bearer saved-cf-tok");
+
+  mockFetchHandler = async () => new Response(JSON.stringify({ success: false, errors: [{ message: "Authentication error" }] }), { status: 403 });
+  const cfErrRes = await handleRequest(new Request("https://ex.com/sources/vault/cloudflare-secret", {
+    method: "POST",
+    headers: { "X-Admin-Token": "adm", "Content-Type": "application/json" },
+    body: "{}"
+  }), baseEnv);
+  assert.equal(cfErrRes.status, 502);
+  assert.equal((await cfErrRes.text()).includes("saved-cf-tok"), false);
+
+  mockFetchHandler = async () => { throw new Error("socket hang up saved-cf-tok"); };
+  const netErrRes = await handleRequest(new Request("https://ex.com/sources/vault/cloudflare-secret", {
+    method: "POST",
+    headers: { "X-Admin-Token": "adm", "Content-Type": "application/json" },
+    body: "{}"
+  }), baseEnv);
+  assert.equal(netErrRes.status, 502);
+  assert.equal((await netErrRes.text()).includes("saved-cf-tok"), false);
+});
+
+test("settings HTML includes guided and automatic SECRET_VAULT_KEY setup controls", async () => {
+  const env = { ADMIN_TOKEN: "adm", SETTINGS_STORE: createMemoryStore() };
+  const htmlRes = await handleRequest(new Request("https://ex.com/settings", {
+    headers: { "X-Admin-Token": "adm" }
+  }), env);
+  assert.equal(htmlRes.status, 200);
+  const html = await htmlRes.text();
+  for (const needle of [
+    'id="sourceVaultBanner"',
+    'id="sourceVaultAutoBtn"',
+    'id="sourceVaultGeneratedKey"',
+    'id="sourceVaultCheckBtn"',
+    'id="sourceVaultCfUploadBtn"',
+    'id="sourceVaultDashboardLink"',
+    'id="sourceCopyVaultCmd"',
+    "https://dash.cloudflare.com/profile/api-tokens"
+  ]) {
+    assert.ok(html.includes(needle), `settings HTML missing ${needle}`);
+  }
 });

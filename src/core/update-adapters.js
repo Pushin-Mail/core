@@ -1,6 +1,94 @@
 const CF_ACCOUNT_ID_RE = /^[A-Za-z0-9_-]{8,64}$/;
 const CF_WORKER_NAME_RE = /^[a-z0-9][a-z0-9-]{0,62}$/;
+const CF_SECRET_NAME_RE = /^[A-Za-z_][A-Za-z0-9_]{0,127}$/;
 const DENO_PROJECT_ID_RE = /^[A-Za-z0-9_-]{4,64}$/;
+
+function generateSecretHex() {
+  const bytes = new Uint8Array(32);
+  crypto.getRandomValues(bytes);
+  let hex = "";
+  for (const byte of bytes) hex += byte.toString(16).padStart(2, "0");
+  return hex;
+}
+
+export async function listCloudflareWorkerSecrets({ creds, fetchFn = fetch }) {
+  const missing = assertCloudflareCreds(creds);
+  if (missing.length > 0) {
+    throw Object.assign(new Error(`Missing Cloudflare credentials: ${missing.join(", ")}`), { statusCode: 400 });
+  }
+  const url = `https://api.cloudflare.com/client/v4/accounts/${creds.cloudflareAccountId}/workers/scripts/${creds.cloudflareWorkerName}/secrets`;
+  let res;
+  try {
+    res = await fetchFn(url, { headers: { Authorization: `Bearer ${creds.cloudflareApiToken}` } });
+  } catch {
+    throw Object.assign(new Error("Cloudflare API request failed (network error)."), { statusCode: 502 });
+  }
+  const json = await res.json().catch(() => ({}));
+  if (!res.ok || json?.success === false) {
+    throw Object.assign(new Error(cfErrorMessage(res.status, json, "Failed to list Cloudflare Worker secrets")), { statusCode: 502 });
+  }
+  if (!Array.isArray(json?.result)) {
+    return { verified: false, names: [] };
+  }
+  const names = json.result
+    .map((item) => (item && typeof item.name === "string" ? item.name : ""))
+    .filter(Boolean);
+  return { verified: true, names };
+}
+
+export async function putCloudflareWorkerSecret({ creds, secretName, secretValue, preventOverwrite = true, fetchFn = fetch }) {
+  const missing = assertCloudflareCreds(creds);
+  if (missing.length > 0) {
+    throw Object.assign(new Error(`Missing Cloudflare credentials: ${missing.join(", ")}`), { statusCode: 400 });
+  }
+  const name = String(secretName || "").trim();
+  if (!CF_SECRET_NAME_RE.test(name)) {
+    throw Object.assign(new Error("Invalid Cloudflare secret name format."), { statusCode: 400 });
+  }
+  const text = String(secretValue || "").trim();
+  if (text.length < 16 || text.length > 512) {
+    throw Object.assign(new Error("Secret value must be between 16 and 512 characters."), { statusCode: 400 });
+  }
+  if (preventOverwrite) {
+    const listed = await listCloudflareWorkerSecrets({ creds, fetchFn });
+    if (!listed.verified) {
+      throw Object.assign(
+        new Error("Could not verify existing Cloudflare Worker secrets before uploading."),
+        { statusCode: 502 }
+      );
+    }
+    if (listed.names.includes(name)) {
+      throw Object.assign(
+        new Error(`${name} is already set on this Cloudflare Worker. Wait a few seconds and refresh, or rotate it manually.`),
+        { statusCode: 409, code: "vault_already_configured" }
+      );
+    }
+  }
+  const url = `https://api.cloudflare.com/client/v4/accounts/${creds.cloudflareAccountId}/workers/scripts/${creds.cloudflareWorkerName}/secrets`;
+  let res;
+  try {
+    res = await fetchFn(url, {
+      method: "PUT",
+      headers: {
+        Authorization: `Bearer ${creds.cloudflareApiToken}`,
+        "Content-Type": "application/json"
+      },
+      body: JSON.stringify({ name, text, type: "secret_text" })
+    });
+  } catch {
+    throw Object.assign(new Error("Cloudflare API request failed (network error)."), { statusCode: 502 });
+  }
+  const json = await res.json().catch(() => ({}));
+  if (!res.ok || json?.success === false) {
+    throw Object.assign(new Error(cfErrorMessage(res.status, json, "Failed to upload Cloudflare Worker secret")), { statusCode: 502 });
+  }
+  return {
+    applied: true,
+    mode: "cloudflare-api",
+    secretName: name,
+    workerName: creds.cloudflareWorkerName
+  };
+}
 const VALID_RUNTIMES = new Set(["cloudflare", "node", "vercel", "deno"]);
 const DEFAULT_KEEP_BINDINGS = [
   "secret_text",
@@ -102,7 +190,7 @@ export function createCloudflareUpdateAdapter() {
     getCliFallback(repo) {
       return `npx --yes github:${repo}`;
     },
-    async apply({ manifest, artifact, creds, fetchFn = fetch }) {
+    async apply({ manifest, artifact, creds, env, fetchFn = fetch }) {
       const missing = assertCloudflareCreds(creds);
       if (missing.length > 0) {
         throw Object.assign(new Error(`Missing Cloudflare update credentials: ${missing.join(", ")}`), { statusCode: 400 });
@@ -123,7 +211,27 @@ export function createCloudflareUpdateAdapter() {
       if (!putRes.ok || putJson?.success === false) {
         throw Object.assign(new Error(cfErrorMessage(putRes.status, putJson, "Failed to upload updated Worker script")), { statusCode: 502 });
       }
-      return { applied: true, mode: "cloudflare-api", targetSha: manifest.commitSha, deploymentId: putJson?.result?.id || null };
+      let vaultKeyProvisioned = false;
+      const bindings = Array.isArray(settingsJson?.result?.bindings) ? settingsJson.result.bindings : [];
+      const bindingHasVaultKey = bindings.some((binding) => binding && binding.name === "SECRET_VAULT_KEY");
+      if (env && !env.SECRET_VAULT_KEY && !env.SECRET_VAULT && !bindingHasVaultKey) {
+        try {
+          const listed = await listCloudflareWorkerSecrets({ creds, fetchFn });
+          if (listed.verified === true && !listed.names.includes("SECRET_VAULT_KEY")) {
+            await putCloudflareWorkerSecret({
+              creds,
+              secretName: "SECRET_VAULT_KEY",
+              secretValue: generateSecretHex(),
+              preventOverwrite: false,
+              fetchFn
+            });
+            vaultKeyProvisioned = true;
+          }
+        } catch {
+          vaultKeyProvisioned = false;
+        }
+      }
+      return { applied: true, mode: "cloudflare-api", targetSha: manifest.commitSha, deploymentId: putJson?.result?.id || null, vaultKeyProvisioned };
     },
     async rollback({ creds, fetchFn = fetch }) {
       const missing = assertCloudflareCreds(creds);

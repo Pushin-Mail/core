@@ -31,6 +31,8 @@ After deploying:
 2. Click **Create Workspace & Open Settings** to generate `ADMIN_TOKEN` and `INGEST_TOKEN` in `SETTINGS_KV` and sign in via an `HttpOnly; SameSite=Strict` session cookie.
 3. Copy or bookmark the one-time token shown in the welcome banner and complete the 3-step Quick Start checklist.
 
+> Direct email sign-in requires `SECRET_VAULT_KEY` to encrypt mailbox credentials. On one-click button deploys (or upgrades from older versions), open **Connect your email** in `/settings` to follow the guided setup with a built-in 256-bit key generator and direct Cloudflare Dashboard link — or click **Auto-Generate & Set SECRET_VAULT_KEY** if you have configured Cloudflare API credentials for Software Updates (or supply a scoped token once without storing it).
+
 > Cloudflare KV is eventually consistent globally. If you deploy to a public URL and want to eliminate the brief first-run claim window, prefer the zero-GitHub `npx` / `npm run quick-deploy` flow or pin `ADMIN_TOKEN` via `npx wrangler secret put ADMIN_TOKEN`.
 
 If clicking the button reports `"Your GitHub authorization has expired"`, uninstall **Cloudflare Workers and Pages** under **[GitHub → Settings → Applications → Installed GitHub Apps](https://github.com/settings/installations)** and retry, or use the zero-GitHub flow above.
@@ -92,7 +94,7 @@ Every green push to `main` publishes Ed25519-signed bundles (`worker.mjs`, `node
 
 Open **Software Updates** in `/settings` (a topbar pill appears when an update is available) to check versions (cached 15 minutes), trigger **Update to Latest**, roll back (Cloudflare Workers and Node.js/Docker), or opt into **Auto-Update** (off by default, daily cadence, `6h` / `daily` / `weekly`, with failure alerts and a `lastFailedSha` circuit breaker):
 
-- **Cloudflare Workers:** Requires a scoped API token (`Workers Scripts: Edit`), Account ID, and Worker name (auto-populated by `quick-deploy`, or pass `--cf-api-token`). Uploads via the Workers REST API with `keep_bindings` so `SETTINGS_KV`, `AI`, Durable Objects, and secrets stay intact. Toggling **Auto-Update** registers or removes a dynamic Cron Trigger via the Schedules API (zero cron slots used when off).
+- **Cloudflare Workers:** Requires a scoped API token (`Workers Scripts: Edit`), Account ID, and Worker name (auto-populated by `quick-deploy`, or pass `--cf-api-token`). Uploads via the Workers REST API with `keep_bindings` so `SETTINGS_KV`, `AI`, Durable Objects, and secrets stay intact, and automatically provisions `SECRET_VAULT_KEY` if missing (without ever overwriting an existing key). Toggling **Auto-Update** registers or removes a dynamic Cron Trigger via the Schedules API (zero cron slots used when off).
 - **Node.js & Docker:** Downloads and verifies `node-server.mjs` under `UPDATE_DIR` (`/data/updates` in Docker), smoke-tests it, flushes any active chat buffer, and hot-swaps in process while persisting `current.json` (falling back to baked-in `src/` if a bundle fails to boot). Memory guardrails (`UPDATE_MAX_HOT_SWAPS`, `UPDATE_MAX_MEMORY_MB`) trigger a clean restart/exit when limits are reached so long-running processes stay bounded.
 - **Vercel:** Provide `VERCEL_DEPLOY_HOOK_URL` (or `VERCEL_TOKEN` + `VERCEL_PROJECT_ID`). For scheduled auto-updates, call `GET`/`POST /system/update/cron` with `Authorization: Bearer <CRON_SECRET>`.
 - **Deno Deploy:** Provide `DENO_DEPLOY_TOKEN` and `DENO_DEPLOY_PROJECT_ID`; `Deno.cron()` checks on schedule when Auto-Update is enabled.

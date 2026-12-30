@@ -857,3 +857,124 @@ test("saveAllSettings saves dirty update credentials and respects useOnce and fa
   assert.equal(failing.el("cfApiToken").value, "cf-secret-token");
   assert.equal(failing.el("dirtyBadge").textContent, "Error");
 });
+
+test("Cloudflare update adapter auto-provisions missing SECRET_VAULT_KEY safely without overwriting existing keys", async () => {
+  const k1 = await generateUpdateKeypair({ keyId: "main-202601" });
+  const { manifest, bundles } = await makeSignedManifest(k1);
+  const cf = createCloudflareUpdateAdapter();
+  const cfCreds = {
+    cloudflareApiToken: "cf-tok",
+    cloudflareAccountId: "0123456789abcdef0123456789abcdef",
+    cloudflareWorkerName: "mail-worker"
+  };
+  const artifact = {
+    bytes: bundles.worker,
+    text: "",
+    sha256: manifest.artifacts.worker.sha256,
+    size: bundles.worker.byteLength,
+    file: "worker.mjs"
+  };
+
+  let secretPutBody = null;
+  const resProvisioned = await cf.apply({
+    manifest,
+    artifact,
+    creds: cfCreds,
+    env: {},
+    fetchFn: async (url, init) => {
+      const s = String(url);
+      if (s.endsWith("/settings")) {
+        return new Response(JSON.stringify({ success: true, result: { compatibility_date: "2026-10-16", bindings: [] } }));
+      }
+      if (s.endsWith("/secrets") && (!init?.method || init.method === "GET")) {
+        return new Response(JSON.stringify({ success: true, result: [{ name: "ADMIN_TOKEN" }] }));
+      }
+      if (s.endsWith("/secrets") && init?.method === "PUT") {
+        secretPutBody = JSON.parse(init.body);
+        return new Response(JSON.stringify({ success: true, result: { name: "SECRET_VAULT_KEY", type: "secret_text" } }));
+      }
+      return new Response(JSON.stringify({ success: true, result: { id: "dep-new" } }));
+    }
+  });
+  assert.equal(resProvisioned.applied, true);
+  assert.equal(resProvisioned.vaultKeyProvisioned, true);
+  assert.equal(secretPutBody.name, "SECRET_VAULT_KEY");
+  assert.equal(secretPutBody.type, "secret_text");
+  assert.match(secretPutBody.text, /^[0-9a-f]{64}$/);
+
+  let secretCalls = 0;
+  const resEnvPresent = await cf.apply({
+    manifest,
+    artifact,
+    creds: cfCreds,
+    env: { SECRET_VAULT_KEY: "existing-env-key" },
+    fetchFn: async (url) => {
+      const s = String(url);
+      if (s.endsWith("/secrets")) secretCalls++;
+      if (s.endsWith("/settings")) return new Response(JSON.stringify({ success: true, result: { bindings: [] } }));
+      return new Response(JSON.stringify({ success: true, result: { id: "dep-env" } }));
+    }
+  });
+  assert.equal(resEnvPresent.vaultKeyProvisioned, false);
+  assert.equal(secretCalls, 0);
+
+  let bindingSecretCalls = 0;
+  const resBindingPresent = await cf.apply({
+    manifest,
+    artifact,
+    creds: cfCreds,
+    env: {},
+    fetchFn: async (url) => {
+      const s = String(url);
+      if (s.endsWith("/secrets")) bindingSecretCalls++;
+      if (s.endsWith("/settings")) {
+        return new Response(JSON.stringify({ success: true, result: { bindings: [{ name: "SECRET_VAULT_KEY", type: "secret_text" }] } }));
+      }
+      return new Response(JSON.stringify({ success: true, result: { id: "dep-bind" } }));
+    }
+  });
+  assert.equal(resBindingPresent.vaultKeyProvisioned, false);
+  assert.equal(bindingSecretCalls, 0);
+
+  let remotePutAttempted = false;
+  const resRemotePresent = await cf.apply({
+    manifest,
+    artifact,
+    creds: cfCreds,
+    env: {},
+    fetchFn: async (url, init) => {
+      const s = String(url);
+      if (s.endsWith("/settings")) return new Response(JSON.stringify({ success: true, result: { bindings: [] } }));
+      if (s.endsWith("/secrets") && (!init?.method || init.method === "GET")) {
+        return new Response(JSON.stringify({ success: true, result: [{ name: "SECRET_VAULT_KEY" }] }));
+      }
+      if (s.endsWith("/secrets") && init?.method === "PUT") {
+        remotePutAttempted = true;
+        return new Response(JSON.stringify({ success: true }));
+      }
+      return new Response(JSON.stringify({ success: true, result: { id: "dep-rem" } }));
+    }
+  });
+  assert.equal(resRemotePresent.vaultKeyProvisioned, false);
+  assert.equal(remotePutAttempted, false);
+
+  const resPutError = await cf.apply({
+    manifest,
+    artifact,
+    creds: cfCreds,
+    env: {},
+    fetchFn: async (url, init) => {
+      const s = String(url);
+      if (s.endsWith("/settings")) return new Response(JSON.stringify({ success: true, result: { bindings: [] } }));
+      if (s.endsWith("/secrets") && (!init?.method || init.method === "GET")) {
+        return new Response(JSON.stringify({ success: true, result: [] }));
+      }
+      if (s.endsWith("/secrets") && init?.method === "PUT") {
+        return new Response(JSON.stringify({ success: false, errors: [{ message: "Forbidden" }] }), { status: 403 });
+      }
+      return new Response(JSON.stringify({ success: true, result: { id: "dep-err" } }));
+    }
+  });
+  assert.equal(resPutError.applied, true);
+  assert.equal(resPutError.vaultKeyProvisioned, false);
+});

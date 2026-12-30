@@ -1,6 +1,7 @@
 export const settingsSourcesScript = `
   let sourceCatalog = [];
   let sourceCapabilities = { supportsImapIdle: false, supportsServerlessImapPoll: true, supportsProtonBridge: false, vaultReady: false };
+  let sourceVaultSetup = { ready: false, runtime: 'cloudflare', canAutoConfigure: false };
   let sourceOAuthApps = {};
   let sourceRuntime = 'cloudflare';
   let connectedSources = [];
@@ -144,6 +145,19 @@ export const settingsSourcesScript = `
     const isOAuth = selectedAuthMode === 'oauth_pkce' || selectedAuthMode === 'oauth_device_code';
     formWrap.classList.toggle('hidden', isOAuth);
     oauthBox.classList.toggle('hidden', !isOAuth);
+
+    const vaultReady = Boolean(sourceCapabilities.vaultReady);
+    const connectBtn = el('sourceConnectBtn');
+    const oauthBtn = el('sourceOAuthActionBtn');
+    const saveOAuthBtn = el('sourceSaveOAuthAppBtn');
+    const formHint = el('sourceVaultFormHint');
+    const oauthHint = el('sourceVaultOAuthHint');
+    const disabledTitle = vaultReady ? '' : 'Set SECRET_VAULT_KEY above first';
+    if (connectBtn) { connectBtn.disabled = !vaultReady; connectBtn.title = disabledTitle; }
+    if (oauthBtn) { oauthBtn.disabled = !vaultReady; oauthBtn.title = disabledTitle; }
+    if (saveOAuthBtn) { saveOAuthBtn.disabled = !vaultReady; saveOAuthBtn.title = disabledTitle; }
+    if (formHint) formHint.classList.toggle('hidden', vaultReady);
+    if (oauthHint) oauthHint.classList.toggle('hidden', vaultReady);
 
     if (!isOAuth) {
       const isJmap = activeMethod?.connectorType === 'jmap';
@@ -370,12 +384,19 @@ export const settingsSourcesScript = `
       sourceCapabilities = catRes.data.capabilities || sourceCapabilities;
       sourceOAuthApps = catRes.data.oauthApps || {};
       sourceRuntime = catRes.data.runtime || sourceRuntime;
+      if (catRes.data.vaultSetup) sourceVaultSetup = catRes.data.vaultSetup;
     }
     if (listRes.ok) {
       connectedSources = listRes.data.sources || [];
       sourceCapabilities.vaultReady = Boolean(listRes.data.vaultReady);
+      if (listRes.data.vaultSetup) sourceVaultSetup = listRes.data.vaultSetup;
     }
-    el('sourceVaultBanner').classList.toggle('hidden', Boolean(sourceCapabilities.vaultReady));
+    sourceVaultSetup = { ...sourceVaultSetup, ready: Boolean(sourceCapabilities.vaultReady), runtime: sourceVaultSetup.runtime || sourceRuntime };
+    if (typeof renderVaultSetupBanner === 'function') {
+      renderVaultSetupBanner(sourceRuntime, sourceVaultSetup);
+    } else {
+      el('sourceVaultBanner').classList.toggle('hidden', Boolean(sourceCapabilities.vaultReady));
+    }
     el('sourceDeliveryBadge').textContent = sourceCapabilities.supportsImapIdle
       ? 'Real-time IMAP/IDLE + SSE'
       : 'Scheduled poll (every 2 min) — some providers may block cloud IPs';
@@ -394,7 +415,16 @@ export const settingsSourcesScript = `
       clean.searchParams.delete('sourceError');
       window.history.replaceState({}, '', clean.pathname + clean.search);
     }
-    el('sourceCopyVaultCmd').onclick = () => copyWithFeedback(el('sourceCopyVaultCmd'), 'npx wrangler secret put SECRET_VAULT_KEY');
+    if (typeof bindVaultSetupControls === 'function') bindVaultSetupControls();
+    const emailInput = el('sourceEmailInput');
+    if (emailInput && typeof emailInput.addEventListener === 'function') {
+      emailInput.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') {
+          e.preventDefault();
+          el('sourceDetectBtn')?.click();
+        }
+      });
+    }
     el('sourceCopyRedirectBtn').onclick = () => copyWithFeedback(el('sourceCopyRedirectBtn'), el('sourceOAuthRedirectUri').textContent);
     el('sourceDeviceCopyBtn').onclick = () => copyWithFeedback(el('sourceDeviceCopyBtn'), el('sourceDeviceCode').textContent);
     el('sourceJumpForwardBtn').onclick = () => {
