@@ -227,11 +227,29 @@ export const settingsSourcesScript = `
     }
     lastOAuthProviderKey = oauthKey;
     const appMeta = sourceOAuthApps[oauthKey] || { configured: false, source: 'none' };
-    const configured = Boolean(appMeta.configured);
+    const modeAllowsBuiltIn = !(oauthKey === 'ms_graph' && selectedAuthMode === 'oauth_pkce');
+    const builtInAvailableForAltMode = Boolean(oauthKey === 'ms_graph' && selectedAuthMode === 'oauth_pkce' && appMeta.source === 'builtin');
+    const configured = Boolean(appMeta.configured && (appMeta.source !== 'builtin' || modeAllowsBuiltIn));
+    const effectiveSource = configured ? appMeta.source : 'none';
     el('sourceGmailTestingWarn').classList.toggle('hidden', preset.id !== 'gmail');
+    const outlookNotice = el('sourceOutlookNotice');
+    if (outlookNotice) {
+      if (preset.id === 'outlook' && !configured) {
+        outlookNotice.className = 'test-result warn';
+        outlookNotice.textContent = builtInAvailableForAltMode
+          ? 'OAuth Redirect (PKCE) requires your own Azure App Registration with the Redirect URI for this server. For zero-Azure sign-in, click "Switch to Device Code (Built-in — No Setup)" below.'
+          : 'Personal @hotmail.com / @outlook.com note: Microsoft blocks "+ New registration" outside a Microsoft Entra ID directory (Azure signup requires a card for verification; M365 Developer Program is restricted). Want zero Azure setup? Click "Use Email Forwarding Instead" below.';
+      } else if (preset.id === 'outlook' && effectiveSource === 'builtin') {
+        outlookNotice.className = 'test-result info';
+        outlookNotice.textContent = 'Built-in Pushin Mail Microsoft OAuth is ready for Device Code sign-in (no Azure account needed). Personal accounts may see an "Unverified" consent screen — click through to grant read-only Mail.Read access.';
+      } else {
+        outlookNotice.className = 'test-result warn hidden';
+        outlookNotice.textContent = '';
+      }
+    }
     const redirectUri = window.location.origin + '/sources/oauth/' + encodeURIComponent(oauthKey) + '/callback';
     const guide = typeof getOAuthGuide === 'function'
-      ? getOAuthGuide(preset.id, selectedAuthMode, window.location.origin, redirectUri, region)
+      ? getOAuthGuide(preset.id, selectedAuthMode, window.location.origin, redirectUri, region, appMeta.source)
       : null;
     activeOAuthGuide = guide;
 
@@ -270,8 +288,10 @@ export const settingsSourcesScript = `
       }
       const envHint = el('sourceOAuthEnvHint');
       if (envHint) {
-        if (appMeta.source === 'env') {
+        if (effectiveSource === 'env') {
           envHint.textContent = 'Pinned via environment secret ' + (guide.envIdVar || '') + '. Manage or rotate it in your host environment.';
+        } else if (effectiveSource === 'builtin') {
+          envHint.textContent = 'Using built-in Pushin Mail Client ID. Save your own Client ID above (or set ' + (guide.envIdVar || 'MS_GRAPH_OAUTH_CLIENT_ID') + ') to override.';
         } else if (guide.envIdVar) {
           envHint.textContent = 'Server admins can also set ' + guide.envIdVar + (guide.envSecretVar ? ' and ' + guide.envSecretVar : '') + ' as environment secrets.';
         } else {
@@ -294,16 +314,17 @@ export const settingsSourcesScript = `
     el('sourceOAuthHomepageUrl').textContent = window.location.origin;
 
     let statusText = 'Setup required — Client ID missing';
-    if (appMeta.source === 'builtin') statusText = 'Built-in OAuth App ready';
-    else if (appMeta.source === 'env') statusText = 'Configured via env (' + (appMeta.clientIdPreview || 'set') + ')';
-    else if (appMeta.source === 'vault') statusText = 'Saved (' + (appMeta.clientIdPreview || 'set') + (appMeta.hasSecret ? ', secret set' : '') + ')';
+    if (effectiveSource === 'builtin') statusText = 'Built-in OAuth App ready';
+    else if (effectiveSource === 'env') statusText = 'Configured via env (' + (appMeta.clientIdPreview || 'set') + ')';
+    else if (effectiveSource === 'vault') statusText = 'Saved (' + (appMeta.clientIdPreview || 'set') + (appMeta.hasSecret ? ', secret set' : '') + ')';
+    else if (builtInAvailableForAltMode) statusText = 'Setup required for PKCE — or switch to built-in Device Code';
 
     const statusBadge = el('sourceOAuthStatusBadge');
     statusBadge.textContent = statusText;
     statusBadge.className = 'badge ' + (configured ? 'ok' : 'warn');
     const setupBadge = el('sourceOAuthSetupBadge');
     if (setupBadge) {
-      setupBadge.textContent = configured ? ('Ready (' + appMeta.source + ')') : 'Setup required';
+      setupBadge.textContent = configured ? ('Ready (' + effectiveSource + ')') : 'Setup required';
       setupBadge.className = 'badge ' + (configured ? 'ok' : 'warn');
     }
 
@@ -317,15 +338,15 @@ export const settingsSourcesScript = `
     }
     if (blockedHint) blockedHint.classList.toggle('hidden', !vaultReady || configured);
 
-    const fieldsLocked = !vaultReady || appMeta.source === 'env';
+    const fieldsLocked = !vaultReady || effectiveSource === 'env';
     el('sourceOAuthClientIdInput').disabled = fieldsLocked;
     el('sourceOAuthSecretInput').disabled = fieldsLocked;
     if (saveOAuthBtn) {
       saveOAuthBtn.disabled = fieldsLocked;
-      saveOAuthBtn.title = !vaultReady ? vaultDisabledTitle : (appMeta.source === 'env' ? 'Pinned via environment secret' : '');
+      saveOAuthBtn.title = !vaultReady ? vaultDisabledTitle : (effectiveSource === 'env' ? 'Pinned via environment secret' : '');
     }
     if (clearOAuthBtn) {
-      clearOAuthBtn.classList.toggle('hidden', !vaultReady || appMeta.source !== 'vault');
+      clearOAuthBtn.classList.toggle('hidden', !vaultReady || effectiveSource !== 'vault');
       clearOAuthBtn.disabled = !vaultReady;
     }
   };

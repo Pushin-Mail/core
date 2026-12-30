@@ -796,7 +796,9 @@ test("settings HTML includes guided and automatic SECRET_VAULT_KEY setup control
     'id="sourceOAuthSwitchAltModeBtn"',
     'id="sourceOAuthJumpForwardBtn"',
     'id="sourceOAuthBlockedHint"',
+    'id="sourceOutlookNotice"',
     "https://portal.azure.com/#view/Microsoft_AAD_RegisteredApps/ApplicationsListBlade",
+    "https://azure.microsoft.com/free/",
     "https://outlook.live.com/mail/0/options/mail/forwarding",
     "https://myaccount.google.com/apppasswords",
     "https://console.cloud.google.com/apis/library/gmail.googleapis.com",
@@ -848,6 +850,21 @@ test("ms_graph device code omits client_secret on refresh while PKCE retains it,
   assert.equal(msJson.code, "oauth_client_missing");
   assert.ok(!msJson.error.includes("BYO"));
   assert.match(msJson.error, /Azure App Registration/);
+  assert.match(msJson.error, /Entra ID directory/);
+  assert.match(msJson.error, /Forwarding/);
+
+  const msPkceMissing = await handleRequest(new Request("https://app.example.com/sources/oauth/ms_graph/start", {
+    method: "POST",
+    headers: { "X-Admin-Token": "adm", "Content-Type": "application/json" },
+    body: "{}"
+  }), emptyEnv);
+  assert.equal(msPkceMissing.status, 400);
+  const msPkceJson = await msPkceMissing.json();
+  assert.equal(msPkceJson.code, "oauth_client_missing");
+  assert.ok(!msPkceJson.error.includes("BYO"));
+  assert.match(msPkceJson.error, /Azure App Registration/);
+  assert.match(msPkceJson.error, /Entra ID directory/);
+  assert.match(msPkceJson.error, /Forwarding/);
 
   const gmailMissing = await handleRequest(new Request("https://app.example.com/sources/oauth/gmail/start", {
     method: "POST",
@@ -1028,7 +1045,15 @@ test("settings sources UI guides enforce honest OAuth readiness, regional links,
   const msStepsText = flattenText(el("sourceOAuthSteps"));
   assert.ok(msStepsText.includes("Allow public client flows"));
   assert.ok(msStepsText.includes("Mail.Read"));
-  assert.ok(collectHrefs(el("sourceOAuthLinksBar")).includes("https://portal.azure.com/#view/Microsoft_AAD_RegisteredApps/ApplicationsListBlade"));
+  assert.ok(msStepsText.includes("Directories + subscriptions"));
+  const msLinks = collectHrefs(el("sourceOAuthLinksBar"));
+  assert.ok(msLinks.includes("https://portal.azure.com/#view/Microsoft_AAD_RegisteredApps/ApplicationsListBlade"));
+  assert.ok(msLinks.includes("https://azure.microsoft.com/free/"));
+  assert.ok(msLinks.includes("https://outlook.live.com/mail/0/options/mail/forwarding"));
+  assert.equal(el("sourceOutlookNotice").classList.contains("hidden"), false);
+  assert.equal(el("sourceOutlookNotice").classList.contains("warn"), true);
+  assert.match(el("sourceOutlookNotice").textContent, /outside a Microsoft Entra ID directory/);
+  assert.match(el("sourceOutlookNotice").textContent, /Forwarding/);
 
   el("sourceOAuthClientIdInput").value = "typed-ms-id";
   el("sourceOAuthSecretInput").value = "typed-ms-secret";
@@ -1039,11 +1064,32 @@ test("settings sources UI guides enforce honest OAuth readiness, regional links,
   assert.equal(el("sourceOAuthRedirectUri").textContent, "https://mail.example.com/sources/oauth/ms_graph/callback");
   assert.equal(el("sourceOAuthSecretWrap").classList.contains("hidden"), false);
 
+  harness.setState({ oauthApps: { ms_graph: { configured: true, source: "builtin", hasSecret: false, clientIdPreview: "bi1234…" } } });
+  harness.renderSignInCard();
+  assert.equal(el("sourceOAuthCredsDetails").open, true);
+  assert.equal(el("sourceOAuthActionBtn").disabled, true);
+  assert.equal(el("sourceOAuthSwitchAltModeBtn").classList.contains("hidden"), false);
+  assert.match(el("sourceOAuthSwitchAltModeBtn").textContent, /Built-in/);
+  assert.equal(el("sourceOutlookNotice").classList.contains("hidden"), false);
+  assert.equal(el("sourceOutlookNotice").classList.contains("warn"), true);
+  assert.match(el("sourceOutlookNotice").textContent, /Redirect URI/);
+
+  harness.setState({ authMode: "oauth_device_code" });
+  harness.renderSignInCard();
+  assert.equal(el("sourceOAuthCredsDetails").open, false);
+  assert.equal(el("sourceOAuthActionBtn").disabled, false);
+  assert.equal(el("sourceClearOAuthAppBtn").classList.contains("hidden"), true);
+  assert.equal(el("sourceOAuthStatusBadge").textContent, "Built-in OAuth App ready");
+  assert.equal(el("sourceOAuthClientIdInput").disabled, false);
+  assert.equal(el("sourceOutlookNotice").classList.contains("hidden"), false);
+  assert.equal(el("sourceOutlookNotice").classList.contains("info"), true);
+
   harness.setState({ oauthApps: { ms_graph: { configured: true, source: "vault", hasSecret: false, clientIdPreview: "123456…" } } });
   harness.renderSignInCard();
   assert.equal(el("sourceOAuthCredsDetails").open, false);
   assert.equal(el("sourceOAuthActionBtn").disabled, false);
   assert.equal(el("sourceClearOAuthAppBtn").classList.contains("hidden"), false);
+  assert.equal(el("sourceOutlookNotice").classList.contains("hidden"), true);
 
   harness.setState({ oauthApps: { ms_graph: { configured: true, source: "env", hasSecret: false, clientIdPreview: "env123…" } } });
   harness.renderSignInCard();
@@ -1051,14 +1097,9 @@ test("settings sources UI guides enforce honest OAuth readiness, regional links,
   assert.equal(el("sourceOAuthActionBtn").disabled, false);
   assert.equal(el("sourceClearOAuthAppBtn").classList.contains("hidden"), true);
 
-  harness.setState({ oauthApps: { ms_graph: { configured: true, source: "builtin", hasSecret: false, clientIdPreview: "bi1234…" } } });
-  harness.renderSignInCard();
-  assert.equal(el("sourceOAuthCredsDetails").open, false);
-  assert.equal(el("sourceOAuthActionBtn").disabled, false);
-  assert.equal(el("sourceClearOAuthAppBtn").classList.contains("hidden"), true);
-
   harness.setState({ providerId: "gmail", authMode: "oauth_pkce", oauthApps: {} });
   harness.renderSignInCard();
+  assert.equal(el("sourceOutlookNotice").classList.contains("hidden"), true);
   assert.equal(el("sourceOAuthClientIdInput").value, "");
   assert.equal(el("sourceOAuthSecretInput").value, "");
   el("sourceOAuthClientIdInput").value = "gmail-cid.apps.googleusercontent.com";

@@ -1,4 +1,5 @@
 import {
+  DEFAULT_MS_GRAPH_OAUTH_CLIENT_ID,
   buildAuthorizationUrl,
   computeCodeChallenge,
   exchangeAuthorizationCode,
@@ -130,8 +131,20 @@ export async function handleOAuthStart(request, env, auth, provider, body) {
     return jsonResponse({ error: `Unsupported OAuth provider: ${provider}` }, 400, NO_STORE);
   }
   const { store, vault } = requireEmailVault(env);
-  const appCfg = await resolveOAuthAppConfig(env, vault, key, auth.tenant);
+  const appCfg = await resolveOAuthAppConfig(env, vault, key, auth.tenant, { allowBuiltIn: false });
   if (!appCfg.clientId) {
+    if (key === "ms_graph" && DEFAULT_MS_GRAPH_OAUTH_CLIENT_ID.trim()) {
+      return jsonResponse({
+        error: "OAuth Redirect (PKCE) on your own domain requires your own Azure App Registration Client ID (with this server's Redirect URI). Switch to Device Code to use the built-in Microsoft OAuth app, or save your own Client ID in Settings.",
+        code: "oauth_client_missing"
+      }, 400, NO_STORE);
+    }
+    if (key === "ms_graph") {
+      return jsonResponse({
+        error: "No Microsoft OAuth Client ID configured for Redirect (PKCE). Creating an Azure App Registration requires a Microsoft Entra ID directory (an existing org/school directory, or Azure signup with card verification). Save a Client ID in Settings, or use Outlook.com Email Forwarding for zero-Azure setup.",
+        code: "oauth_client_missing"
+      }, 400, NO_STORE);
+    }
     return jsonResponse({
       error: `No OAuth Client ID configured for ${key}. Follow the OAuth App setup guide in Settings to save one (or set the provider's OAuth Client ID environment secret).`,
       code: "oauth_client_missing"
@@ -223,7 +236,10 @@ export async function handleOAuthCallback(request, env, provider) {
 
   try {
     const { vault } = requireEmailVault(env);
-    const appCfg = await resolveOAuthAppConfig(env, vault, key, record.tenant);
+    const appCfg = await resolveOAuthAppConfig(env, vault, key, record.tenant, { allowBuiltIn: false });
+    if (!appCfg.clientId) {
+      return redirectSettings(url.origin, { sourceError: "OAuth Client ID is no longer configured. Save it in Settings and try again." }, clearCookieHeaders);
+    }
     const mapping = PROVIDER_TO_CONNECTOR[key];
     if (record.reconnectAccountId) {
       const existing = await getEmailSource(env, record.reconnectAccountId, record.tenant);
@@ -279,10 +295,10 @@ export async function handleOAuthCallback(request, env, provider) {
 
 export async function handleMsDeviceStart(env, auth, body) {
   const { store, vault } = requireEmailVault(env);
-  const appCfg = await resolveOAuthAppConfig(env, vault, "ms_graph", auth.tenant);
+  const appCfg = await resolveOAuthAppConfig(env, vault, "ms_graph", auth.tenant, { allowBuiltIn: true });
   if (!appCfg.clientId) {
     return jsonResponse({
-      error: "No Microsoft OAuth Client ID configured yet. Follow the Azure App Registration steps in Settings to save an Application (client) ID (or set MS_GRAPH_OAUTH_CLIENT_ID), or use Email Forwarding instead.",
+      error: "No Microsoft OAuth Client ID configured yet. Creating an Azure App Registration requires a Microsoft Entra ID directory (an existing org/school directory, or Azure signup with card verification). Save an Application (client) ID in Settings (or set MS_GRAPH_OAUTH_CLIENT_ID), or use Outlook.com Email Forwarding for zero-Azure setup.",
       code: "oauth_client_missing"
     }, 400, NO_STORE);
   }
@@ -327,7 +343,10 @@ export async function handleMsDevicePoll(request, env, auth, body) {
   if (!sameTenant(record.tenant, auth.tenant)) {
     return jsonResponse({ error: "Forbidden" }, 403, NO_STORE);
   }
-  const appCfg = await resolveOAuthAppConfig(env, vault, "ms_graph", auth.tenant);
+  const appCfg = await resolveOAuthAppConfig(env, vault, "ms_graph", auth.tenant, { allowBuiltIn: true });
+  if (!appCfg.clientId) {
+    return jsonResponse({ status: "error", error: "Microsoft OAuth Client ID is no longer configured." }, 400, NO_STORE);
+  }
   const polled = await pollMicrosoftDeviceCode({ clientId: appCfg.clientId, deviceCode: record.deviceCode });
   if (polled.status === "pending" || polled.status === "slow_down") {
     return jsonResponse({ status: polled.status }, 200, NO_STORE);

@@ -205,6 +205,7 @@ export const settingsHtml = `<!DOCTYPE html>
               </div>
               <div id="sourceOAuthWrap" class="hidden">
                 <div id="sourceGmailTestingWarn" class="test-result fail hidden">Google Cloud Testing mode expires refresh tokens every 7 days. For non-expiring personal Gmail setup, use App Password (IMAP).</div>
+                <div id="sourceOutlookNotice" class="test-result warn hidden"></div>
                 <details id="sourceOAuthCredsDetails" class="oauth-setup-card needs-setup" open>
                   <summary><strong id="sourceOAuthSetupTitle">OAuth App Setup</strong><span id="sourceOAuthSetupBadge" class="badge warn">Setup required</span></summary>
                   <div class="hint" id="sourceOAuthWhy"></div>

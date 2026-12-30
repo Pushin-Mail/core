@@ -114,6 +114,9 @@ function appendMicrosoftErrorHint(detail) {
   if (/AADSTS700025/i.test(text)) {
     return `Public client flows such as Device Code must not send a Client Secret. Details: ${text}`;
   }
+  if (/AADSTS50011/i.test(text)) {
+    return `Add the exact Redirect URI shown in Settings under Azure App registrations -> Authentication (or switch to Device Code, which needs no Redirect URI). Details: ${text}`;
+  }
   return text;
 }
 
@@ -230,7 +233,8 @@ const ENV_OAUTH_MAP = Object.freeze({
   zoho: { idKey: "ZOHO_OAUTH_CLIENT_ID", secretKey: "ZOHO_OAUTH_CLIENT_SECRET", builtInId: "" }
 });
 
-export async function resolveOAuthAppConfig(env, vault, provider, tenant) {
+export async function resolveOAuthAppConfig(env, vault, provider, tenant, options = {}) {
+  const { allowBuiltIn = true, builtInClientId = "" } = options;
   const key = String(provider || "").trim().toLowerCase();
   if (!Object.prototype.hasOwnProperty.call(ENV_OAUTH_MAP, key)) {
     return { clientId: "", clientSecret: "", source: "none" };
@@ -249,8 +253,9 @@ export async function resolveOAuthAppConfig(env, vault, provider, tenant) {
       return { clientId: storedId, clientSecret: storedSecret, source: "vault" };
     }
   }
-  if (mapping.builtInId) {
-    return { clientId: mapping.builtInId, clientSecret: "", source: "builtin" };
+  const resolvedBuiltIn = String(builtInClientId || mapping.builtInId || "").trim();
+  if (allowBuiltIn && resolvedBuiltIn) {
+    return { clientId: resolvedBuiltIn, clientSecret: "", source: "builtin" };
   }
   return { clientId: "", clientSecret: "", source: "none" };
 }
