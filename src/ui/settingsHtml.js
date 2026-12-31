@@ -402,7 +402,7 @@ export const settingsHtml = `<!DOCTYPE html>
       <div class="hint hidden" id="envPinnedHint"></div>
     </section>
 
-    <details class="section section-details">
+    <details class="section section-details" id="aiConfigSection">
       <summary>AI Configuration</summary>
       <div class="details-body">
         <div class="row">
@@ -417,6 +417,11 @@ export const settingsHtml = `<!DOCTYPE html>
           </div>
         </div>
         <div class="hint hidden" id="aiProviderLinks"></div>
+        <div class="hint hidden" id="aiSwitchNote"></div>
+        <div class="hint hidden" id="aiRetiredNote">
+          <span id="aiRetiredText"></span>
+          <button type="button" class="secondary small" id="aiRetiredSwitch">Switch model</button>
+        </div>
         <div id="openaiPresetsWrap" class="hidden">
           <label>Quick Host Presets:</label>
           <div class="preset-pills" id="openaiPresets"></div>

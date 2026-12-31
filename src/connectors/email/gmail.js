@@ -3,6 +3,7 @@ import { stripHtml } from "../../core/parse-email.js";
 import { decodeBase64UrlUtf8 } from "../crypto-utils.js";
 
 const GMAIL_BASE = "https://gmail.googleapis.com/gmail/v1";
+const MAX_MESSAGES_PER_SYNC = 40;
 
 function findHeader(headers, name) {
   const target = name.toLowerCase();
@@ -111,11 +112,15 @@ export function createGmailConnector(options = {}) {
       const data = await res.json().catch(() => ({}));
       if (!res.ok) throw buildGmailError("Gmail history failed", res.status, data?.error?.message);
       const ids = new Set();
-      for (const h of data.history || []) {
-        for (const added of h.messagesAdded || []) {
+      const records = data.history || [];
+      let consumed = 0;
+      while (consumed < records.length && ids.size < MAX_MESSAGES_PER_SYNC) {
+        for (const added of records[consumed].messagesAdded || []) {
           if (added.message?.id) ids.add(added.message.id);
         }
+        consumed++;
       }
+      const partial = consumed < records.length || Boolean(data.nextPageToken);
       const envelopes = [];
       for (const id of ids) {
         const msgRes = await fetchImpl(`${baseUrl}/users/me/messages/${encodeURIComponent(id)}?format=full`, { headers: await authHeaders() });
@@ -126,8 +131,8 @@ export function createGmailConnector(options = {}) {
           if (env) envelopes.push(env);
         }
       }
-      const nextHistoryId = String(data.historyId || since);
-      if (cursorStore && (!saved?.historyId || envelopes.length > 0)) {
+      const nextHistoryId = String((partial ? records[consumed - 1]?.id : data.historyId) || since);
+      if (cursorStore && (!saved?.historyId || envelopes.length > 0 || partial)) {
         await cursorStore.setCursor(scope, { historyId: nextHistoryId });
       }
       return { envelopes, historyId: nextHistoryId };

@@ -155,3 +155,30 @@ export function createStoreBackedSyncCursorStore(stateStore, { now = () => Date.
     }
   };
 }
+
+export function createDeferrableCursorStore(base) {
+  let deferring = false;
+  let pending = null;
+  return {
+    ...base,
+    async setCursor(scope, cursor) {
+      if (!deferring) return base.setCursor(scope, cursor);
+      pending = { scope, cursor };
+      return cursor;
+    },
+    begin() {
+      deferring = true;
+      pending = null;
+    },
+    async commit() {
+      const staged = pending;
+      deferring = false;
+      pending = null;
+      if (staged) await base.setCursor(staged.scope, staged.cursor);
+    },
+    discard() {
+      deferring = false;
+      pending = null;
+    }
+  };
+}

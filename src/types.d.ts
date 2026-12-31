@@ -127,6 +127,7 @@ export interface TriageSettings {
   aiGatewayId: string;
   aiBaseUrl: string;
   aiApiKey: string;
+  aiApiKeyProvider: string;
   aiTemperature: number;
   sensitivity: string;
   maxBodyLength: number;

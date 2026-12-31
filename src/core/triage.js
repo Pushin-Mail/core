@@ -185,12 +185,16 @@ async function runDecisionStage(env, settings, decisionText, activeProfile, opti
   }
 }
 
+const isUnusableOutput = (err) => err instanceof SyntaxError || /^(Empty response|Invalid JSON output|Unsupported response type|Output violated schema|Invalid account_type)/.test(getErrorMessage(err));
+
 async function runModelFallback(env, settings, prompt, useProfile, summarizeEnabled, activeProfile, customInvoker, errors) {
   let invokeModel = customInvoker;
   if (!invokeModel) {
     const { createModelInvoker } = await import("../providers/index.js");
     invokeModel = createModelInvoker({ ...settings, categorized: useProfile }, env);
   }
+  let retryable = false;
+  let providerWide = false;
   for (const model of getConfiguredModels(env, settings)) {
     try {
       const parsed = await invokeModel(env, model, prompt);
@@ -200,9 +204,17 @@ async function runModelFallback(env, settings, prompt, useProfile, summarizeEnab
       return { ...applyCategoryPolicy(payload, activeProfile, settings), usedModel: model };
     } catch (err) {
       errors.push(`${model}: ${getErrorMessage(err)}`);
+      if (isUnusableOutput(err)) continue;
+      retryable = true;
+      providerWide ||= !/error \((400|413|422)\)/.test(getErrorMessage(err));
     }
   }
-  throw new Error(`All models failed. Details: ${errors.join(" | ")}`);
+  throw Object.assign(new Error(`All models failed. Details: ${errors.join(" | ")}`), {
+    code: "ai_unavailable",
+    provider: settings?.aiProvider || "cloudflare",
+    retryable,
+    providerWide
+  });
 }
 
 async function dispatchWithHooks(env, options, ctx, input, result, settings, shouldSummarize, matchedCategory, hooks, conversationKey, nowMs) {

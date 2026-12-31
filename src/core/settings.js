@@ -2,6 +2,7 @@ import { resolveStore } from "./store.js";
 import { normalizeRuleList } from "./rules.js";
 import { isDefaultTenant, tenantScopeKey } from "./context.js";
 import { applyOrgPolicyIfPresent } from "./org-policy.js";
+import { isOtherProviderBaseUrl } from "../providers/models.js";
 
 export const DEFAULT_RULES = {
   alwaysUrgentSenders: [],
@@ -52,6 +53,7 @@ Return ONLY a valid, parseable JSON object (no markdown backticks) with these ex
   aiGatewayId: "",
   aiBaseUrl: "",
   aiApiKey: "",
+  aiApiKeyProvider: "",
   aiTemperature: 0.1,
   sensitivity: "balanced",
   maxBodyLength: 2000,
@@ -135,6 +137,7 @@ function normalizeStoredSettings(env, stored, baseDefaults) {
     ...DEFAULT_SETTINGS,
     ...stored,
     aiProvider: typeof stored.aiProvider === "string" && stored.aiProvider ? stored.aiProvider : (env?.AI_PROVIDER || DEFAULT_SETTINGS.aiProvider),
+    aiApiKeyProvider: stored.aiApiKey ? String(stored.aiApiKeyProvider || stored.aiProvider || env?.AI_PROVIDER || "") : "",
     aiModels: stored.aiModels || envModels || DEFAULT_SETTINGS.aiModels,
     aiGatewayId: stored.aiGatewayId !== undefined ? stored.aiGatewayId : (envGateway || DEFAULT_SETTINGS.aiGatewayId),
     maxBodyLength: Number(stored.maxBodyLength) > 0 ? Number(stored.maxBodyLength) : DEFAULT_SETTINGS.maxBodyLength,
@@ -160,6 +163,14 @@ export async function getSettings(env, tenant) {
   return applyOrgPolicyIfPresent(env, tenant, baseDefaults, normalized);
 }
 
+function resolveKeyOwner(existing, incoming, merged) {
+  if (!merged.aiApiKey) return "";
+  const replaced = incoming.aiApiKey !== undefined && incoming.aiApiKey !== existing.aiApiKey;
+  const claimed = typeof incoming.aiApiKeyProvider === "string" ? incoming.aiApiKeyProvider : "";
+  if (claimed && !(replaced && claimed === existing.aiApiKeyProvider)) return claimed;
+  return replaced ? merged.aiProvider : existing.aiApiKeyProvider || merged.aiProvider;
+}
+
 export async function saveSettings(env, incoming, tenant) {
   if (!isPlainObject(incoming)) throw new TypeError("Settings payload must be a plain object");
   const store = resolveStore(env);
@@ -177,6 +188,11 @@ export async function saveSettings(env, incoming, tenant) {
       ? (Array.isArray(incoming.notificationTargets) ? filterTargets(incoming.notificationTargets) : existing.notificationTargets)
       : existing.notificationTargets
   };
+
+  merged.aiApiKeyProvider = resolveKeyOwner(existing, incoming, merged);
+  if (incoming.aiBaseUrl === undefined && merged.aiProvider !== existing.aiProvider && isOtherProviderBaseUrl(merged.aiProvider, existing.aiBaseUrl)) {
+    merged.aiBaseUrl = "";
+  }
 
   await store.putJson(settingsStorageKey(tenant), merged);
   return applyOrgPolicyIfPresent(env, tenant, baseDefaults, merged);

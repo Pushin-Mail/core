@@ -197,5 +197,7 @@ For prompt alerts on iPhone, also set `upstream-base-url: "https://ntfy.sh"` in 
 ## Monitoring & Backups
 
 - **Failure alerts:** With `notifyOnError` enabled (default), unhandled triage errors dispatch an `Email Triage Failed` alert to enabled targets.
+- **AI provider errors during mailbox polling:** The mailbox stays connected and you get an `AI Provider Error` alert, at most once a day per mailbox. Unprocessed mail is retried for up to 7 days.
+- **Changing AI provider:** A saved API key is only used with the provider it was entered for, so enter the new provider's key when you switch.
 - **Cloudflare live logs:** Run `npm run tail` to stream Worker errors and logs (`observability` is enabled in `wrangler.jsonc`).
 - **Backups:** Export settings via `GET /settings/export` before major changes and restore via `POST /settings/import`. For self-hosted Node.js/Docker, back up your `DATA_FILE` or `SQLITE_FILE` with restricted filesystem permissions.

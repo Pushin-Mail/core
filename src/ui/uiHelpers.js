@@ -1,3 +1,5 @@
+import { OPENAI_HOST_PRESETS } from "../providers/models.js";
+
 export const settingsUiHelpers = `
   const appendRichParts = (container, parts) => {
     container.innerHTML = '';
@@ -48,12 +50,7 @@ export const settingsUiHelpers = `
     gemini: ['Create an API key in ', { label: 'Google AI Studio', href: 'https://aistudio.google.com/apikey' }, '.']
   };
 
-  const OPENAI_HOST_PRESETS = [
-    { label: 'OpenAI', baseUrl: 'https://api.openai.com/v1', model: 'gpt-4o-mini' },
-    { label: 'OpenRouter', baseUrl: 'https://openrouter.ai/api/v1', model: 'openai/gpt-4o-mini' },
-    { label: 'Groq', baseUrl: 'https://api.groq.com/openai/v1', model: 'llama-3.3-70b-versatile' },
-    { label: 'Ollama (Local)', baseUrl: 'http://localhost:11434/v1', model: 'llama3.2' }
-  ];
+  const OPENAI_HOST_PRESETS = ${JSON.stringify(OPENAI_HOST_PRESETS)};
 
   const PUSHOVER_SOUNDS = [
     'pushover', 'bike', 'bugle', 'cashregister', 'classical', 'cosmic',

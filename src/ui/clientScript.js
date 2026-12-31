@@ -6,6 +6,12 @@ export const settingsClientScript = `
   let hasVerified = false;
   let isPopulating = false;
   let lastProviderId = 'cloudflare';
+  let aiKeyOwner = '';
+  let aiSavedKey = '';
+  let aiSavedOwner = '';
+  let aiSavedBaseUrl = '';
+  let aiKeyDrafts = {};
+  let aiForeignCredentials = false;
 
   const el = (id) => document.getElementById(id);
   const getToken = () => el('adminToken').value.trim();
@@ -86,6 +92,124 @@ export const settingsClientScript = `
     });
   };
 
+  const providerLabel = (id) => providerCatalog.find((p) => p.id === id)?.label || id;
+  const comparableUrl = (url) => String(url || '').trim().toLowerCase().replace(/\\/+$/, '');
+
+  const showAiNote = (messages) => {
+    const note = el('aiSwitchNote');
+    note.textContent = messages.join(' ');
+    note.classList.toggle('hidden', messages.length === 0);
+  };
+
+  const retiredModelSwaps = () => {
+    const retired = providerCatalog.find((p) => p.id === el('aiProvider').value)?.retiredModels || {};
+    return el('aiModels').value.split(',').map((m) => m.trim())
+      .filter((m) => Object.prototype.hasOwnProperty.call(retired, m.replace(/^models\\//, '')))
+      .map((m) => ({ from: m, to: retired[m.replace(/^models\\//, '')] }));
+  };
+
+  const updateRetiredNote = () => {
+    const swaps = retiredModelSwaps();
+    el('aiRetiredNote').classList.toggle('hidden', swaps.length === 0);
+    el('aiRetiredText').textContent = swaps.map((s) => s.from + ' is retired or being retired. Switch to ' + s.to + '.').join(' ');
+    el('aiRetiredSwitch').onclick = () => {
+      const replacements = new Map(retiredModelSwaps().map((s) => [s.from, s.to]));
+      el('aiModels').value = el('aiModels').value.split(',').map((m) => replacements.get(m.trim()) || m.trim()).join(',');
+      updateRetiredNote();
+      markDirty();
+    };
+    if (swaps.length > 0) el('aiConfigSection').open = true;
+  };
+
+  const noteAiKeyInput = () => {
+    const provider = el('aiProvider').value;
+    const key = el('aiApiKey').value;
+    aiKeyOwner = key ? provider : '';
+    aiKeyDrafts[provider] = key ? { key, baseUrl: el('aiBaseUrl').value } : null;
+  };
+
+  const buildAiCredentialFields = () => {
+    const aiApiKey = el('aiApiKey').value;
+    const aiBaseUrl = el('aiBaseUrl').value;
+    if (aiForeignCredentials && !aiApiKey && !aiBaseUrl) return {};
+    return { aiApiKey, aiApiKeyProvider: aiKeyOwner, aiBaseUrl };
+  };
+
+  const loadAiFields = (s) => {
+    aiSavedKey = s.aiApiKey || '';
+    aiKeyOwner = aiSavedKey ? (s.aiApiKeyProvider || s.aiProvider || 'cloudflare') : '';
+    aiSavedOwner = aiKeyOwner;
+    aiSavedBaseUrl = s.aiBaseUrl || 'https://api.openai.com/v1';
+    aiKeyDrafts = aiKeyOwner ? { [aiKeyOwner]: { key: aiSavedKey, baseUrl: s.aiBaseUrl || '' } } : {};
+    el('aiModels').value = s.aiModels || '';
+    el('aiBaseUrl').value = s.aiBaseUrl || '';
+    el('aiApiKey').value = aiSavedKey;
+    aiForeignCredentials = false;
+    renderProviderOptions(s.aiProvider || 'cloudflare');
+    const provider = el('aiProvider').value;
+    const selected = providerCatalog.find((p) => p.id === provider);
+    const notes = [];
+    aiForeignCredentials = Boolean(selected?.requiresApiKey && aiKeyOwner && aiKeyOwner !== provider);
+    if (aiForeignCredentials) {
+      el('aiApiKey').value = '';
+      el('aiBaseUrl').value = '';
+      aiKeyOwner = '';
+      notes.push('The saved API key and base URL belong to another provider and are not used for ' + providerLabel(provider) + '. Entering either one here replaces them.');
+    }
+    showAiNote(notes);
+    updateRetiredNote();
+  };
+
+  const switchAiCredentials = (selected) => {
+    const notes = [];
+    if (selected.requiresApiKey) {
+      const previousOwner = aiKeyOwner;
+      if (previousOwner) aiKeyDrafts[previousOwner] = { key: el('aiApiKey').value, baseUrl: el('aiBaseUrl').value };
+      const draft = aiKeyDrafts[selected.id];
+      el('aiApiKey').value = draft?.key || '';
+      if (draft) el('aiBaseUrl').value = draft.baseUrl;
+      aiKeyOwner = el('aiApiKey').value ? selected.id : '';
+      if (previousOwner && previousOwner !== selected.id && !aiKeyOwner) {
+        notes.push('The ' + providerLabel(previousOwner) + ' API key is not reused and is removed when you save. Enter a key for ' + selected.label + '.');
+      }
+    }
+    if (selected.supportsBaseUrl && !aiKeyDrafts[selected.id]) {
+      const current = comparableUrl(el('aiBaseUrl').value);
+      const own = [selected.defaultBaseUrl, ...(selected.id === 'openai' ? OPENAI_HOST_PRESETS.map((p) => p.baseUrl) : [])].map(comparableUrl);
+      const known = [...providerCatalog.map((p) => p.defaultBaseUrl), ...OPENAI_HOST_PRESETS.map((p) => p.baseUrl)].map(comparableUrl);
+      if (!current || (!own.includes(current) && known.includes(current))) {
+        el('aiBaseUrl').value = selected.defaultBaseUrl || '';
+      } else if (!own.includes(current)) {
+        notes.push('Your custom base URL was kept. Check that it serves ' + selected.label + ' before saving.');
+      }
+    }
+    showAiNote(notes);
+  };
+
+  const applyHostPreset = (preset) => {
+    const previous = comparableUrl(el('aiBaseUrl').value || 'https://api.openai.com/v1');
+    const notes = [];
+    if (previous !== comparableUrl(preset.baseUrl)) {
+      if (!OPENAI_HOST_PRESETS.some((p) => comparableUrl(p.baseUrl) === previous)) {
+        notes.push('Replaced your custom base URL ' + el('aiBaseUrl').value + '.');
+      }
+      if (aiSavedKey && el('aiApiKey').value === aiSavedKey) {
+        el('aiApiKey').value = '';
+        noteAiKeyInput();
+        notes.push('The saved API key was cleared so it is not sent to ' + preset.label + '.');
+      }
+    }
+    el('aiBaseUrl').value = preset.baseUrl;
+    el('aiModels').value = preset.model;
+    if (aiSavedKey && aiSavedOwner === 'openai' && !el('aiApiKey').value && comparableUrl(preset.baseUrl) === comparableUrl(aiSavedBaseUrl)) {
+      el('aiApiKey').value = aiSavedKey;
+      noteAiKeyInput();
+    }
+    showAiNote(notes);
+    updateRetiredNote();
+    markDirty();
+  };
+
   const renderOpenAIPresets = () => {
     const wrap = el('openaiPresets');
     if (!wrap || wrap.children.length > 0) return;
@@ -94,11 +218,7 @@ export const settingsClientScript = `
       btn.type = 'button';
       btn.className = 'pill';
       btn.textContent = preset.label;
-      btn.onclick = () => {
-        el('aiBaseUrl').value = preset.baseUrl;
-        el('aiModels').value = preset.model;
-        markDirty();
-      };
+      btn.onclick = () => applyHostPreset(preset);
       wrap.appendChild(btn);
     });
   };
@@ -129,9 +249,8 @@ export const settingsClientScript = `
       const isKnownPreset = OPENAI_HOST_PRESETS.some((p) => p.model === currentModels);
       const isDefaultModel = !currentModels || isKnownPreset || currentModels === (prevProvider?.defaultModels || []).join(',') || providerCatalog.some((p) => (p.defaultModels || []).join(',') === currentModels);
       if (isDefaultModel && selected.defaultModels) el('aiModels').value = selected.defaultModels.join(',');
-      if (selected.supportsBaseUrl && !el('aiBaseUrl').value.trim() && selected.defaultBaseUrl) {
-        el('aiBaseUrl').value = selected.defaultBaseUrl;
-      }
+      switchAiCredentials(selected);
+      updateRetiredNote();
       lastProviderId = nextId;
     }
   };
@@ -255,11 +374,8 @@ export const settingsClientScript = `
       metaState = { ...metaState, ...s._meta };
     }
     updateUrlDisplays();
-    renderProviderOptions(s.aiProvider || 'cloudflare');
-    el('aiModels').value = s.aiModels || '';
+    loadAiFields(s);
     el('aiGatewayId').value = s.aiGatewayId || '';
-    el('aiBaseUrl').value = s.aiBaseUrl || '';
-    el('aiApiKey').value = s.aiApiKey || '';
     el('aiTemperature').value = s.aiTemperature ?? 0.1;
     el('sensitivity').value = s.sensitivity || 'balanced';
     el('maxBodyLength').value = s.maxBodyLength || 2000;
@@ -299,8 +415,7 @@ export const settingsClientScript = `
     aiProvider: el('aiProvider').value,
     aiModels: el('aiModels').value,
     aiGatewayId: el('aiGatewayId').value,
-    aiBaseUrl: el('aiBaseUrl').value,
-    aiApiKey: el('aiApiKey').value,
+    ...buildAiCredentialFields(),
     aiTemperature: Number(el('aiTemperature').value),
     sensitivity: el('sensitivity').value,
     maxBodyLength: Number(el('maxBodyLength').value),
@@ -441,11 +556,14 @@ export const settingsClientScript = `
     };
   });
 
+  el('aiApiKey').oninput = () => { noteAiKeyInput(); markDirty(); };
+  el('aiModels').oninput = () => { updateRetiredNote(); markDirty(); };
   el('aiProvider').onchange = () => { updateProviderFields(true); markDirty(); };
   el('useDefaultModels').onclick = () => {
     const p = providerCatalog.find((item) => item.id === el('aiProvider').value);
     if (p?.defaultModels) el('aiModels').value = p.defaultModels.join(',');
     if (p?.defaultBaseUrl && !el('aiBaseUrl').value) el('aiBaseUrl').value = p.defaultBaseUrl;
+    updateRetiredNote();
     markDirty();
   };
   el('quietEnabled').onchange = () => {
