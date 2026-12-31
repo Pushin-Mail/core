@@ -33,33 +33,51 @@ jobs:
           else
             echo "skip=false" >> "$GITHUB_OUTPUT"
           fi
-      - name: Sync issue labels from project status
+      - name: Sync project items and issue labels
         if: steps.gate.outputs.skip != 'true'
         env:
           GH_TOKEN: ${{ secrets.PROJECT_SYNC_TOKEN }}
           PROJECT_OWNER: Pushin-Mail
           PROJECT_NUMBER: "2"
-          REPO: ${{ github.repository }}
+          TRACKED_REPOS: Pushin-Mail/core Pushin-Mail/mobile
         run: |
           set -euo pipefail
           items="$(gh project item-list "$PROJECT_NUMBER" --owner "$PROJECT_OWNER" --limit 2000 --format json)"
-          known_labels="$(gh label list --repo "$REPO" --limit 500 --json name --jq '.[].name' | tr '[:upper:]' '[:lower:]')"
-          rows="$(printf '%s' "$items" | jq -r --arg repo "$REPO" '.items[] | select(.content.type == "Issue" and .content.repository == $repo) | [(.content.number | tostring), ((.status // "") | ascii_downcase)] | @tsv')"
+          existing="$(printf '%s' "$items" | jq -r '.items[] | select(.content.type == "Issue" and (.content.repository // "") != "") | "\(.content.repository)#\(.content.number)"')"
+          added=0
+          for repo in $TRACKED_REPOS; do
+            while IFS=$'\t' read -r number url; do
+              [ -n "$number" ] || continue
+              if ! printf '%s\n' "$existing" | grep -Fxq "$repo#$number"; then
+                gh project item-add "$PROJECT_NUMBER" --owner "$PROJECT_OWNER" --url "$url" >/dev/null
+                existing="$existing"$'\n'"$repo#$number"
+                added=$((added + 1))
+              fi
+            done <<< "$(gh issue list --repo "$repo" --state open --limit 500 --json number,url --jq '.[] | [(.number | tostring), .url] | @tsv')"
+          done
+          if [ "$added" -gt 0 ]; then
+            items="$(gh project item-list "$PROJECT_NUMBER" --owner "$PROJECT_OWNER" --limit 2000 --format json)"
+          fi
+          rows="$(printf '%s' "$items" | jq -r '.items[] | select(.content.type == "Issue" and (.content.repository // "") != "") | [(.content.repository), (.content.number | tostring), ((.status // "") | ascii_downcase)] | @tsv')"
+          declare -A known_labels
           changed=0
-          while IFS=$'\t' read -r number status; do
+          while IFS=$'\t' read -r repo number status; do
             [ -n "$number" ] || continue
+            if [ -z "${known_labels[$repo]+set}" ]; then
+              known_labels[$repo]="$(gh label list --repo "$repo" --limit 500 --json name --jq '.[].name' | tr '[:upper:]' '[:lower:]')"
+            fi
             desired=""
             if [ -n "$status" ]; then
               desired="status: $status"
             fi
-            current="$(gh issue view "$number" --repo "$REPO" --json labels --jq '.labels[].name')"
+            current="$(gh issue view "$number" --repo "$repo" --json labels --jq '.labels[].name')"
             while IFS= read -r label; do
               [ -n "$label" ] || continue
               case "$label" in
                 status:*)
                   lowered="$(printf '%s' "$label" | tr '[:upper:]' '[:lower:]')"
                   if [ -z "$desired" ] || [ "$lowered" != "$desired" ]; then
-                    gh issue edit "$number" --repo "$REPO" --remove-label "$label" >/dev/null
+                    gh issue edit "$number" --repo "$repo" --remove-label "$label" >/dev/null
                     changed=$((changed + 1))
                   fi
                   ;;
@@ -67,13 +85,13 @@ jobs:
             done <<< "$current"
             if [ -n "$desired" ]; then
               if ! printf '%s\n' "$current" | tr '[:upper:]' '[:lower:]' | grep -Fxq "$desired"; then
-                if ! printf '%s\n' "$known_labels" | grep -Fxq "$desired"; then
-                  gh label create "$desired" --repo "$REPO" --color "6e7781" >/dev/null
-                  known_labels="$known_labels"$'\n'"$desired"
+                if ! printf '%s\n' "${known_labels[$repo]}" | grep -Fxq "$desired"; then
+                  gh label create "$desired" --repo "$repo" --color "6e7781" >/dev/null
+                  known_labels[$repo]="${known_labels[$repo]}"$'\n'"$desired"
                 fi
-                gh issue edit "$number" --repo "$REPO" --add-label "$desired" >/dev/null
+                gh issue edit "$number" --repo "$repo" --add-label "$desired" >/dev/null
                 changed=$((changed + 1))
               fi
             fi
           done <<< "$rows"
-          echo "Synced project status labels: $changed change(s)."
+          echo "Synced project status labels: $added item(s) added, $changed label change(s)."
