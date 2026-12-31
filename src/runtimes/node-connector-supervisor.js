@@ -1,5 +1,5 @@
 import { listActiveEmailSourceTenants, listEmailSources } from "../core/email-sources.js";
-import { createConnectorForSource, syncEmailSource } from "../core/email-sync.js";
+import { createConnectorForSource, isSyncBlocked, syncEmailSource } from "../core/email-sync.js";
 
 function sleep(ms, signal) {
   return new Promise((resolve) => {
@@ -131,7 +131,7 @@ export function createNodeConnectorSupervisor(env, options = {}) {
     for (const tenant of tenants) {
       const sources = await listSources(env, tenant).catch(() => []);
       for (const source of sources) {
-        if (source.paused || source.status === "auth_expired") continue;
+        if (isSyncBlocked(source)) continue;
         const key = sourceKey(tenant, source.id);
         activeKeys.add(key);
         const signature = JSON.stringify([source.updatedAt, source.paused, source.status]);

@@ -1,4 +1,5 @@
 import { parseModelJson } from "./utils.js";
+import { isSamplingFreeGeminiModel } from "./models.js";
 
 export async function invokeGemini(env, model, prompt, options = {}) {
   const apiKey = options.apiKey || env?.GEMINI_API_KEY;
@@ -16,7 +17,7 @@ export async function invokeGemini(env, model, prompt, options = {}) {
     body: JSON.stringify({
       contents: [{ parts: [{ text: prompt }] }],
       generationConfig: {
-        temperature: Number.isFinite(Number(options.temperature)) ? Number(options.temperature) : 0.1,
+        ...(isSamplingFreeGeminiModel(model) ? {} : { temperature: Number.isFinite(Number(options.temperature)) ? Number(options.temperature) : 0.1 }),
         responseMimeType: "application/json"
       }
     })

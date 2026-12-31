@@ -1,4 +1,5 @@
 import { parseModelJson } from "./utils.js";
+import { isOpenAIReasoningModel } from "./models.js";
 
 export async function invokeOpenAI(env, model, prompt, options = {}) {
   const baseUrl = (options.baseUrl || env?.OPENAI_BASE_URL || "https://api.openai.com/v1").replace(/\/$/, "");
@@ -17,13 +18,14 @@ export async function invokeOpenAI(env, model, prompt, options = {}) {
     headers.Authorization = `Bearer ${apiKey}`;
   }
 
+  const reasoning = isOpenAIReasoningModel(model);
   const baseBody = {
     model,
     messages: [{ role: "user", content: prompt }],
-    temperature: Number.isFinite(Number(options.temperature)) ? Number(options.temperature) : 0.1
+    ...(reasoning ? {} : { temperature: Number.isFinite(Number(options.temperature)) ? Number(options.temperature) : 0.1 })
   };
   if (options.maxTokens) {
-    baseBody.max_tokens = Number(options.maxTokens);
+    baseBody[reasoning ? "max_completion_tokens" : "max_tokens"] = Number(options.maxTokens);
   }
 
   const endpoint = baseUrl.endsWith("/chat/completions") ? baseUrl : `${baseUrl}/chat/completions`;

@@ -5,8 +5,9 @@ import { normalizeRuleList } from "./rules.js";
 import { resolveSecretVault } from "./secret-vault.js";
 import { dispatchNotifications, getSettings } from "./settings.js";
 import { resolveStore } from "./store.js";
-import { createStoreBackedDedupeStore, createStoreBackedSyncCursorStore } from "./sync-stores.js";
+import { createDeferrableCursorStore, createStoreBackedDedupeStore, createStoreBackedSyncCursorStore } from "./sync-stores.js";
 import { triageEnvelope } from "./triage.js";
+import { listProviders } from "../providers/index.js";
 import {
   listActiveEmailSourceTenants,
   listEmailSources,
@@ -25,6 +26,11 @@ import { generateRandomNonce, getOAuthEndpoints, resolveOAuthAppConfig } from ".
 import { detectRuntime } from "./update-adapters.js";
 
 const TWELVE_HOURS_MS = 12 * 60 * 60 * 1000;
+const ONE_DAY_MS = 24 * 60 * 60 * 1000;
+const AI_RETRY_WINDOW_MS = 7 * ONE_DAY_MS;
+const ONE_HOUR_MS = 60 * 60 * 1000;
+const MAX_CONSECUTIVE_AI_FAILURES = 3;
+const DEDUPE_TTL_MS = AI_RETRY_WINDOW_MS + ONE_DAY_MS;
 const isPlainObject = (value) => Boolean(value && typeof value === "object" && !Array.isArray(value));
 
 const RULE_LIST_KEYS = [
@@ -62,6 +68,29 @@ export function classifySourceError(err) {
     return { status: "rate_limited", terminal: false, message };
   }
   return { status: "error", terminal: false, message };
+}
+
+const isAiFailure = (err) => Boolean(err && typeof err === "object" && "code" in err && err.code === "ai_unavailable");
+
+export function isSyncBlocked(source) {
+  const blocked = Boolean(source.paused || source.status === "auth_expired");
+  return blocked && !(source.status === "auth_expired" && String(source.lastError || "").startsWith("All models failed"));
+}
+
+async function sendAiAlert(env, source, failure, willRetry, tenant, dispatch) {
+  const providerName = listProviders().find((p) => p.id === failure.provider)?.label || String(failure.provider);
+  const outcome = willRetry ? "Unprocessed mail will be retried automatically." : "A message could not be classified and was skipped.";
+  try {
+    await dispatch(env, {
+      title: `AI Provider Error: ${providerName}`,
+      message: `${providerName} could not triage mail from ${source.label}. ${outcome} Check Settings -> AI Configuration.\n${sanitizeSourceErrorText(failure.message)}`,
+      priority: 1,
+      accountType: "AUTOMATED",
+      groupKey: "ai-provider"
+    }, { tenant });
+  } catch {
+    void 0;
+  }
 }
 
 export function isPublicHttpsOrigin(origin) {
@@ -119,7 +148,8 @@ export async function createConnectorForSource(source, env, deps = {}) {
     );
   }
   const tenant = resolveTenantContext(deps.tenant || source.tenant);
-  const cursorStore = deps.cursorStore || (store ? createStoreBackedSyncCursorStore(store) : null);
+  const baseCursorStore = deps.cursorStore || (store ? createStoreBackedSyncCursorStore(store) : null);
+  const cursorStore = baseCursorStore ? createDeferrableCursorStore(baseCursorStore) : null;
   const fetchImpl = deps.fetch || globalThis.fetch;
   const maxBodyLength = Number(deps.maxBodyLength) || 2000;
   const folders = normalizeFolders(source.folders);
@@ -154,8 +184,10 @@ export async function createConnectorForSource(source, env, deps = {}) {
     });
   };
 
+  const withCursorStage = (connector) => Object.assign(connector, { cursorStage: cursorStore });
+
   if (source.connectorType === "gmail") {
-    return createGmailConnector({
+    return withCursorStage(createGmailConnector({
       tokenManager: await makeOAuthManager("gmail"),
       cursorStore,
       tenant,
@@ -163,11 +195,11 @@ export async function createConnectorForSource(source, env, deps = {}) {
       labelIds: folders,
       fetch: fetchImpl,
       maxBodyLength
-    });
+    }));
   }
   if (source.connectorType === "ms_graph") {
     const webhookSecret = await vault.getSecret(sourceVaultScope(source.id, tenant, "webhook-secret")).catch(() => null);
-    return createMsGraphConnector({
+    return withCursorStage(createMsGraphConnector({
       tokenManager: await makeOAuthManager("ms_graph"),
       cursorStore,
       tenant,
@@ -176,10 +208,10 @@ export async function createConnectorForSource(source, env, deps = {}) {
       clientState: typeof webhookSecret?.secret === "string" ? webhookSecret.secret : "",
       fetch: fetchImpl,
       maxBodyLength
-    });
+    }));
   }
   if (source.connectorType === "zoho") {
-    return createZohoConnector({
+    return withCursorStage(createZohoConnector({
       tokenManager: await makeOAuthManager("zoho"),
       region: source.region || "com",
       cursorStore,
@@ -188,13 +220,13 @@ export async function createConnectorForSource(source, env, deps = {}) {
       folders,
       fetch: fetchImpl,
       maxBodyLength
-    });
+    }));
   }
   if (source.connectorType === "jmap") {
     const isOAuth = source.authMode === "oauth_pkce" || source.authMode === "oauth_native";
     const stored = isOAuth ? null : await vault.getSecret(credScope);
     const staticToken = String(stored?.accessToken || stored?.token || stored?.password || "");
-    return createJmapConnector({
+    return withCursorStage(createJmapConnector({
       origin: source.origin || "https://api.fastmail.com",
       token: staticToken,
       tokenManager: isOAuth ? await makeOAuthManager("fastmail") : null,
@@ -204,14 +236,14 @@ export async function createConnectorForSource(source, env, deps = {}) {
       folders,
       fetch: fetchImpl,
       maxBodyLength
-    });
+    }));
   }
   if (source.connectorType === "imap") {
     const transportFactory = deps.imapTransportFactory || env?.IMAP_TRANSPORT_FACTORY;
     if (typeof transportFactory !== "function") {
       throw Object.assign(new Error("IMAP transport is unavailable on this runtime."), { statusCode: 501 });
     }
-    return createImapConnector({
+    return withCursorStage(createImapConnector({
       host: source.host,
       port: source.port || 993,
       tls: source.tls !== false,
@@ -225,7 +257,7 @@ export async function createConnectorForSource(source, env, deps = {}) {
       tenant,
       accountId: source.id,
       maxBodyLength
-    });
+    }));
   }
   throw new Error(`Unsupported email connector type: ${source.connectorType}`);
 }
@@ -318,9 +350,11 @@ async function sendReconnectAlert(env, source, message, tenant, deps) {
   }
 }
 
-export async function syncEmailSource(source, env, deps = {}) {
+export async function syncEmailSource(inputSource, env, deps = {}) {
   const tenant = resolveTenantContext(deps.tenant);
-  if (!deps.force && (source.paused || source.status === "auth_expired")) {
+  const stored = deps.keepConnected ? (await listEmailSources(env, tenant)).find((item) => item.id === inputSource.id) : null;
+  const source = stored || inputSource;
+  if (!deps.force && isSyncBlocked(source)) {
     return { sourceId: source.id, skipped: true, newCount: 0 };
   }
   const store = resolveStore(env);
@@ -332,10 +366,18 @@ export async function syncEmailSource(source, env, deps = {}) {
   const dispatch = deps.dispatchNotifications || dispatchNotifications;
   const nowMs = typeof deps.now === "number" ? deps.now : Date.now();
   const nowIso = new Date(nowMs).toISOString();
+  const healing = Boolean(source.paused) && !isSyncBlocked(source);
   let connector = null;
+  let cursorStage = null;
+  let holdCursor = false;
 
   try {
     connector = deps.connector || await createConnectorForSource(source, env, { ...deps, tenant, maxBodyLength: effectiveSettings.maxBodyLength });
+    cursorStage = Object(connector).cursorStage || null;
+    cursorStage?.begin();
+    const stale = !(nowMs - Date.parse(source.aiLastFailureAt || "") < ONE_DAY_MS);
+    const failingSince = (!stale && source.aiFailingSince) || nowIso;
+    const canRetry = Boolean(cursorStage) && nowMs - Date.parse(failingSince) < AI_RETRY_WINDOW_MS;
     let result;
     if (source.connectorType === "gmail") result = await connector.syncHistory();
     else if (source.connectorType === "ms_graph") result = await connector.syncDelta();
@@ -344,22 +386,35 @@ export async function syncEmailSource(source, env, deps = {}) {
 
     const envelopes = Array.isArray(result?.envelopes) ? result.envelopes : [];
     let processed = 0;
+    const aiFailures = [];
+    let aiSucceeded = false;
+    let retryableFailure = false;
+    let consecutiveOutages = 0;
     for (const envelope of envelopes) {
       const tagged = { ...envelope, accountId: source.id };
-      let marked = false;
-      if (dedupeStore && tagged.messageId) {
-        const isDup = await dedupeStore.checkAndMark({ tenant, accountId: source.id, messageId: tagged.messageId });
-        if (isDup) continue;
-        marked = true;
-      }
+      const scope = dedupeStore && tagged.messageId ? { tenant, accountId: source.id, messageId: tagged.messageId } : null;
+      let claimedByDispatch = false;
+      const dispatchOnce = async (dispatchEnv, payload, options) => {
+        if (!scope) return dispatch(dispatchEnv, payload, options);
+        if (await dedupeStore.checkAndMark(scope, DEDUPE_TTL_MS).catch(() => false)) return { total: 0, sent: 0, failed: 0, skipped: 0, results: [] };
+        claimedByDispatch = true;
+        return dispatch(dispatchEnv, payload, options);
+      };
       try {
-        await triageFn(tagged, env, { tenant, settings: effectiveSettings, dispatchNotifications: dispatch });
+        if (scope && await dedupeStore.has(scope)) continue;
+        const result = await triageFn(tagged, env, { tenant, settings: effectiveSettings, dispatchNotifications: dispatchOnce });
+        if (scope && !claimedByDispatch) await dedupeStore.mark(scope, DEDUPE_TTL_MS).catch(() => void 0);
         processed++;
+        aiSucceeded ||= Object(result)._meta?.source !== "rule";
+        consecutiveOutages = 0;
       } catch (triageErr) {
-        if (marked && typeof dedupeStore?.delete === "function") {
-          await dedupeStore.delete({ tenant, accountId: source.id, messageId: tagged.messageId }).catch(() => void 0);
-        }
-        throw triageErr;
+        if (claimedByDispatch) await dedupeStore.delete(scope).catch(() => void 0);
+        if (!isAiFailure(triageErr)) throw triageErr;
+        aiFailures.push({ provider: String(Object(triageErr).provider), message: getErrorMessage(triageErr) });
+        if (!Object(triageErr).retryable) continue;
+        retryableFailure = true;
+        holdCursor ||= canRetry;
+        if (Object(triageErr).providerWide && ++consecutiveOutages >= MAX_CONSECUTIVE_AI_FAILURES && canRetry) break;
       }
     }
 
@@ -376,21 +431,46 @@ export async function syncEmailSource(source, env, deps = {}) {
       }
     }
 
+    const aiFailure = aiFailures.at(-1);
+    const hasAiState = Boolean(source.aiFailingSince || source.aiAlertSentAt);
+    if (aiFailure) {
+      const willRetry = retryableFailure && canRetry;
+      if (retryableFailure) {
+        if (source.aiFailingSince !== failingSince) patch.aiFailingSince = failingSince;
+        if (!(nowMs - Date.parse(source.aiLastFailureAt || "") < ONE_HOUR_MS)) patch.aiLastFailureAt = nowIso;
+      }
+      if (!String(source.lastError || "").startsWith("All models failed")) patch.lastError = sanitizeSourceErrorText(aiFailure.message);
+      const alertDue = effectiveSettings.notifyOnError !== false
+        && !(nowMs - Date.parse(source.aiAlertSentAt || "") < ONE_DAY_MS);
+      if (alertDue) {
+        patch.aiAlertSentAt = nowIso;
+        await sendAiAlert(env, source, aiFailure, willRetry, tenant, dispatch);
+      }
+    } else if (aiSucceeded && hasAiState) {
+      Object.assign(patch, { aiFailingSince: null, aiLastFailureAt: null, aiAlertSentAt: null });
+    }
+    const keepAiError = Boolean(aiFailure) || (!aiSucceeded && hasAiState);
+    if (healing) patch.paused = false;
+    if (holdCursor) cursorStage?.discard();
+    else await cursorStage?.commit();
+
     const needsWrite = processed > 0
       || source.status !== "connected"
-      || Boolean(source.lastError)
+      || (Boolean(source.lastError) && !keepAiError)
       || Object.keys(patch).length > 0;
     if (needsWrite) {
       await updateEmailSourceMetadata(env, source.id, {
-        ...patch,
         status: "connected",
         lastSuccessAt: nowIso,
-        lastError: null,
-        authAlertSentAt: null
+        ...(keepAiError ? {} : { lastError: null }),
+        authAlertSentAt: null,
+        ...patch
       }, tenant);
     }
     return { sourceId: source.id, skipped: false, newCount: processed };
   } catch (err) {
+    if (holdCursor) cursorStage?.discard();
+    else await cursorStage?.commit().catch(() => void 0);
     const classified = classifySourceError(err);
     if (classified.terminal) {
       const firstAlert = !source.authAlertSentAt;
@@ -401,8 +481,9 @@ export async function syncEmailSource(source, env, deps = {}) {
         authAlertSentAt: source.authAlertSentAt || nowIso
       }, tenant);
       if (firstAlert) await sendReconnectAlert(env, source, classified.message, tenant, deps);
-    } else if (source.status !== classified.status || source.lastError !== classified.message) {
+    } else if (healing || source.status !== classified.status || source.lastError !== classified.message) {
       await updateEmailSourceMetadata(env, source.id, {
+        ...(healing ? { paused: false } : {}),
         status: classified.status,
         lastError: classified.message
       }, tenant);
@@ -431,7 +512,7 @@ export async function runScheduledEmailSync(env, deps = {}) {
   for (const tenant of tenants) {
     const sources = await listEmailSources(env, tenant);
     const tasks = sources.map(async (source) => {
-      if (source.paused || source.status === "auth_expired") {
+      if (isSyncBlocked(source)) {
         skipped++;
         return;
       }

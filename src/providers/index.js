@@ -3,6 +3,7 @@ import { invokeOpenAI } from "./openai.js";
 import { invokeAnthropic } from "./anthropic.js";
 import { invokeGemini } from "./gemini.js";
 import { createLocalDecisionProvider, normalizeDecisionOutput, createModelCascade } from "./decision.js";
+import { DEFAULT_BASE_URLS, RETIRED_MODELS, isForeignDefaultBaseUrl } from "./models.js";
 
 const defaultDecisionProvider = createLocalDecisionProvider();
 
@@ -26,8 +27,9 @@ export const PROVIDER_CATALOG = {
     id: "openai",
     kind: "llm",
     label: "OpenAI-Compatible (OpenAI / OpenRouter / Groq / Ollama)",
-    defaultModels: ["gpt-4o-mini"],
-    defaultBaseUrl: "https://api.openai.com/v1",
+    defaultModels: ["gpt-6-luna"],
+    retiredModels: RETIRED_MODELS.openai,
+    defaultBaseUrl: DEFAULT_BASE_URLS.openai,
     requiresApiKey: true,
     supportsBaseUrl: true,
     supportsGateway: false,
@@ -37,8 +39,9 @@ export const PROVIDER_CATALOG = {
     id: "anthropic",
     kind: "llm",
     label: "Anthropic (Claude)",
-    defaultModels: ["claude-3-5-haiku-latest"],
-    defaultBaseUrl: "https://api.anthropic.com/v1",
+    defaultModels: ["claude-haiku-5-5"],
+    retiredModels: RETIRED_MODELS.anthropic,
+    defaultBaseUrl: DEFAULT_BASE_URLS.anthropic,
     requiresApiKey: true,
     supportsBaseUrl: true,
     supportsGateway: false,
@@ -48,8 +51,9 @@ export const PROVIDER_CATALOG = {
     id: "gemini",
     kind: "llm",
     label: "Google Gemini",
-    defaultModels: ["gemini-2.5-flash"],
-    defaultBaseUrl: "https://generativelanguage.googleapis.com/v1beta",
+    defaultModels: ["gemini-3.5-flash-lite"],
+    retiredModels: RETIRED_MODELS.gemini,
+    defaultBaseUrl: DEFAULT_BASE_URLS.gemini,
     requiresApiKey: true,
     supportsBaseUrl: true,
     supportsGateway: false,
@@ -85,17 +89,24 @@ export function createModelInvoker(settings = {}, env = {}) {
   if (provider.kind === "decision") {
     throw new Error(`Provider '${providerName}' is a decision classifier; configure it via cascade.decisionProvider instead of aiProvider`);
   }
+  const keyOwner = String(settings.aiApiKeyProvider || "").toLowerCase();
+  const ownsCredentials = !keyOwner || keyOwner === provider.id;
   const options = {
     aiGatewayId: settings.aiGatewayId ?? env?.AI_GATEWAY_ID,
-    apiKey: settings.aiApiKey,
-    baseUrl: settings.aiBaseUrl,
+    apiKey: ownsCredentials ? settings.aiApiKey : "",
+    baseUrl: ownsCredentials ? settings.aiBaseUrl : "",
     temperature: settings.aiTemperature,
     maxTokens: settings.aiMaxTokens,
     summarize: settings.summarize !== false,
     categorized: Boolean(settings.categorized)
   };
 
-  return (runtimeEnv, model, prompt) => provider.invoke(runtimeEnv || env, model, prompt, options);
+  return (runtimeEnv, model, prompt) => {
+    if (isForeignDefaultBaseUrl(provider.id, options.baseUrl)) {
+      throw new Error(`Base URL ${options.baseUrl} belongs to another provider, not ${provider.label}. Update it in Settings -> AI Configuration.`);
+    }
+    return provider.invoke(runtimeEnv || env, model, prompt, options);
+  };
 }
 
 export { invokeCloudflare, invokeOpenAI, invokeAnthropic, invokeGemini, createLocalDecisionProvider, normalizeDecisionOutput, createModelCascade };

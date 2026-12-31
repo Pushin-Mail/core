@@ -1,4 +1,5 @@
 import { parseModelJson } from "./utils.js";
+import { isLegacyClaudeModel } from "./models.js";
 
 export async function invokeAnthropic(env, model, prompt, options = {}) {
   const apiKey = options.apiKey || env?.ANTHROPIC_API_KEY;
@@ -8,6 +9,12 @@ export async function invokeAnthropic(env, model, prompt, options = {}) {
 
   const baseUrl = (options.baseUrl || "https://api.anthropic.com/v1").replace(/\/$/, "");
   const endpoint = `${baseUrl}/messages`;
+  const tuning = isLegacyClaudeModel(model)
+    ? {
+      max_tokens: Number(options.maxTokens) || 512,
+      temperature: Number.isFinite(Number(options.temperature)) ? Number(options.temperature) : 0.1
+    }
+    : { max_tokens: Number(options.maxTokens) || 4096, output_config: { effort: "low" } };
   const res = await fetch(endpoint, {
     method: "POST",
     headers: {
@@ -17,8 +24,7 @@ export async function invokeAnthropic(env, model, prompt, options = {}) {
     },
     body: JSON.stringify({
       model,
-      max_tokens: Number(options.maxTokens) || 512,
-      temperature: Number.isFinite(Number(options.temperature)) ? Number(options.temperature) : 0.1,
+      ...tuning,
       messages: [{ role: "user", content: prompt }]
     })
   });
