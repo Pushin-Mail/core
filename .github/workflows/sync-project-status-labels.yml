@@ -1,0 +1,79 @@
+name: Sync Project Status Labels
+
+on:
+  schedule:
+    - cron: "*/30 * * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: sync-project-status-labels
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    name: Sync project status labels
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Check token availability
+        id: gate
+        env:
+          PROJECT_SYNC_TOKEN: ${{ secrets.PROJECT_SYNC_TOKEN }}
+        run: |
+          if [ -z "$PROJECT_SYNC_TOKEN" ]; then
+            if [ "${{ github.repository }}" = "Pushin-Mail/core" ]; then
+              echo "::error::PROJECT_SYNC_TOKEN secret is required on Pushin-Mail/core to sync project status labels."
+              exit 1
+            fi
+            echo "Skipping project status label sync without PROJECT_SYNC_TOKEN."
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "skip=false" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Sync issue labels from project status
+        if: steps.gate.outputs.skip != 'true'
+        env:
+          GH_TOKEN: ${{ secrets.PROJECT_SYNC_TOKEN }}
+          PROJECT_OWNER: Pushin-Mail
+          PROJECT_NUMBER: "2"
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          items="$(gh project item-list "$PROJECT_NUMBER" --owner "$PROJECT_OWNER" --limit 2000 --format json)"
+          known_labels="$(gh label list --repo "$REPO" --limit 500 --json name --jq '.[].name' | tr '[:upper:]' '[:lower:]')"
+          rows="$(printf '%s' "$items" | jq -r --arg repo "$REPO" '.items[] | select(.content.type == "Issue" and .content.repository == $repo) | [(.content.number | tostring), ((.status // "") | ascii_downcase)] | @tsv')"
+          changed=0
+          while IFS=$'\t' read -r number status; do
+            [ -n "$number" ] || continue
+            desired=""
+            if [ -n "$status" ]; then
+              desired="status: $status"
+            fi
+            current="$(gh issue view "$number" --repo "$REPO" --json labels --jq '.labels[].name')"
+            while IFS= read -r label; do
+              [ -n "$label" ] || continue
+              case "$label" in
+                status:*)
+                  lowered="$(printf '%s' "$label" | tr '[:upper:]' '[:lower:]')"
+                  if [ -z "$desired" ] || [ "$lowered" != "$desired" ]; then
+                    gh issue edit "$number" --repo "$REPO" --remove-label "$label" >/dev/null
+                    changed=$((changed + 1))
+                  fi
+                  ;;
+              esac
+            done <<< "$current"
+            if [ -n "$desired" ]; then
+              if ! printf '%s\n' "$current" | tr '[:upper:]' '[:lower:]' | grep -Fxq "$desired"; then
+                if ! printf '%s\n' "$known_labels" | grep -Fxq "$desired"; then
+                  gh label create "$desired" --repo "$REPO" --color "6e7781" >/dev/null
+                  known_labels="$known_labels"$'\n'"$desired"
+                fi
+                gh issue edit "$number" --repo "$REPO" --add-label "$desired" >/dev/null
+                changed=$((changed + 1))
+              fi
+            fi
+          done <<< "$rows"
+          echo "Synced project status labels: $changed change(s)."
