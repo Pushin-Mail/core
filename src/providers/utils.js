@@ -1,3 +1,41 @@
+export const DEFAULT_AI_TIMEOUT_MS = 60_000;
+
+export function resolveAiTimeoutMs(timeoutMs) {
+  const parsed = Number(timeoutMs);
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : DEFAULT_AI_TIMEOUT_MS;
+}
+
+function createAiTimeoutError(timeoutMs) {
+  const err = new Error(`Model timed out after ${timeoutMs}ms`);
+  err.name = "TimeoutError";
+  return err;
+}
+
+export async function withAiTimeout(timeoutMs, operation) {
+  const limitMs = resolveAiTimeoutMs(timeoutMs);
+  const controller = new AbortController();
+  let timer;
+  const timeoutPromise = new Promise((_resolve, reject) => {
+    timer = setTimeout(() => {
+      const err = createAiTimeoutError(limitMs);
+      controller.abort(err);
+      reject(err);
+    }, limitMs);
+  });
+  try {
+    const run = Promise.resolve(operation(controller.signal));
+    run.catch(() => void 0);
+    return await Promise.race([run, timeoutPromise]);
+  } catch (err) {
+    if (controller.signal.aborted) {
+      throw createAiTimeoutError(limitMs);
+    }
+    throw err;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 export function parseModelJson(raw) {
   if (raw === null || raw === undefined) {
     throw new Error("Empty response");

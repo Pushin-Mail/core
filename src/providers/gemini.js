@@ -1,4 +1,4 @@
-import { parseModelJson } from "./utils.js";
+import { parseModelJson, withAiTimeout } from "./utils.js";
 import { isSamplingFreeGeminiModel } from "./models.js";
 
 export async function invokeGemini(env, model, prompt, options = {}) {
@@ -11,26 +11,29 @@ export async function invokeGemini(env, model, prompt, options = {}) {
   const cleanModel = model.replace(/^models\//, "");
   const endpoint = `${baseUrl}/models/${encodeURIComponent(cleanModel)}:generateContent?key=${encodeURIComponent(apiKey)}`;
 
-  const res = await fetch(endpoint, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
-      contents: [{ parts: [{ text: prompt }] }],
-      generationConfig: {
-        ...(isSamplingFreeGeminiModel(model) ? {} : { temperature: Number.isFinite(Number(options.temperature)) ? Number(options.temperature) : 0.1 }),
-        responseMimeType: "application/json"
-      }
-    })
+  return withAiTimeout(options.timeoutMs, async (signal) => {
+    const res = await fetch(endpoint, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        contents: [{ parts: [{ text: prompt }] }],
+        generationConfig: {
+          ...(isSamplingFreeGeminiModel(model) ? {} : { temperature: Number.isFinite(Number(options.temperature)) ? Number(options.temperature) : 0.1 }),
+          responseMimeType: "application/json"
+        }
+      }),
+      signal
+    });
+
+    if (!res.ok) {
+      throw new Error(`Gemini error (${res.status}): ${await res.text()}`);
+    }
+
+    const data = await res.json();
+    const text = data?.candidates?.[0]?.content?.parts?.[0]?.text;
+    if (!text) {
+      throw new Error("Empty response from Gemini provider");
+    }
+    return parseModelJson(text);
   });
-
-  if (!res.ok) {
-    throw new Error(`Gemini error (${res.status}): ${await res.text()}`);
-  }
-
-  const data = await res.json();
-  const text = data?.candidates?.[0]?.content?.parts?.[0]?.text;
-  if (!text) {
-    throw new Error("Empty response from Gemini provider");
-  }
-  return parseModelJson(text);
 }

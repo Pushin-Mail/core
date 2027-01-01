@@ -1,6 +1,6 @@
 import { getTriageSchema } from "../core/config.js";
 import { getErrorMessage } from "../core/errors.js";
-import { normalizeClefOutput, parseModelJson } from "./utils.js";
+import { normalizeClefOutput, parseModelJson, withAiTimeout } from "./utils.js";
 
 function extractGatewayOptions(env, options) {
   const gatewayId = options?.aiGatewayId !== undefined ? options.aiGatewayId : env?.AI_GATEWAY_ID;
@@ -17,48 +17,50 @@ export async function invokeModel(env, model, prompt, options = {}) {
 
   const gatewayOptions = extractGatewayOptions(env, options);
 
-  if (model.includes("clef")) {
-    const clefData = gatewayOptions
-      ? await env.AI.run(model, { text: prompt }, gatewayOptions)
-      : await env.AI.run(model, { text: prompt });
-    const mapped = normalizeClefOutput(clefData, options.clefThreshold);
-    if (mapped) return mapped;
-  }
+  return withAiTimeout(options.timeoutMs, async (signal) => {
+    const runOptions = gatewayOptions ? { ...gatewayOptions, signal } : { signal };
 
-  let aiData;
-  const runArgs = (payload) => (gatewayOptions ? [model, payload, gatewayOptions] : [model, payload]);
+    if (model.includes("clef")) {
+      const clefData = await env.AI.run(model, { text: prompt }, runOptions);
+      const mapped = normalizeClefOutput(clefData, options.clefThreshold);
+      if (mapped) return mapped;
+      if (signal.aborted) throw new Error("Request aborted");
+    }
 
-  if (model === "cloudflare/auto") {
-    aiData = await env.AI.run(...runArgs({
-      messages: [{ role: "user", content: prompt }],
-      response_format: { type: "json_object" }
-    }));
-  } else {
-    try {
-      aiData = await env.AI.run(...runArgs({
+    let aiData;
+    if (model === "cloudflare/auto") {
+      aiData = await env.AI.run(model, {
         messages: [{ role: "user", content: prompt }],
-        response_format: {
-          type: "json_schema",
-          json_schema: getTriageSchema(options.summarize !== false, { categorized: Boolean(options.categorized) })
-        }
-      }));
-    } catch (schemaErr) {
-      const schemaMsg = getErrorMessage(schemaErr);
-      if (schemaMsg.includes("JSON Mode") || schemaMsg.includes("response_format")) {
-        aiData = await env.AI.run(...runArgs({
+        response_format: { type: "json_object" }
+      }, runOptions);
+    } else {
+      try {
+        aiData = await env.AI.run(model, {
           messages: [{ role: "user", content: prompt }],
-          response_format: { type: "json_object" }
-        }));
-      } else {
-        throw schemaErr;
+          response_format: {
+            type: "json_schema",
+            json_schema: getTriageSchema(options.summarize !== false, { categorized: Boolean(options.categorized) })
+          }
+        }, runOptions);
+      } catch (schemaErr) {
+        if (signal.aborted) throw schemaErr;
+        const schemaMsg = getErrorMessage(schemaErr);
+        if (schemaMsg.includes("JSON Mode") || schemaMsg.includes("response_format")) {
+          aiData = await env.AI.run(model, {
+            messages: [{ role: "user", content: prompt }],
+            response_format: { type: "json_object" }
+          }, runOptions);
+        } else {
+          throw schemaErr;
+        }
       }
     }
-  }
 
-  const rawResponse = aiData?.response ?? aiData?.choices?.[0]?.message?.content;
-  if (rawResponse === undefined || rawResponse === null || rawResponse === "") {
-    throw new Error("Empty response");
-  }
+    const rawResponse = aiData?.response ?? aiData?.choices?.[0]?.message?.content;
+    if (rawResponse === undefined || rawResponse === null || rawResponse === "") {
+      throw new Error("Empty response");
+    }
 
-  return parseModelJson(rawResponse);
+    return parseModelJson(rawResponse);
+  });
 }
