@@ -6,7 +6,7 @@ import { composePrompt, normalizePromptProfile, renderLegacyPrompt } from "./pro
 import { normalizeHooks, resolveTenantContext, runLifecycleHook, tenantScopeKey } from "./context.js";
 import { buildEmailTitle, buildFooterLines, buildMetadataLines, composeBoundedMessage, truncateText } from "./notification-format.js";
 import { getErrorMessage } from "./errors.js";
-import { normalizeDecisionOutput } from "../providers/decision.js";
+import { getDecisionEscalationReason, normalizeDecisionOutput } from "../providers/decision.js";
 
 const isValidTriage = (obj, requireSummary = true) => (
   obj !== null && obj !== undefined && typeof obj.is_urgent === "boolean" && typeof obj.account_type === "string"
@@ -158,28 +158,32 @@ async function runDecisionStage(env, settings, decisionText, activeProfile, opti
     const score = parseFiniteNumber(normalized?.score ?? normalized?.confidence);
     const label = normalized?.label ?? normalized?.category_id ?? null;
     const catId = typeof normalized?.category_id === "string" ? normalized.category_id : null;
-    if (!normalized || score === null) {
-      return { resolved: null, cascadeMeta: { stage: "llm", escalated: true, decisionScore: null, decisionLabel: label, escalationReason: "invalid_decision_output" } };
-    }
-    if (catId && escalatedSet.has(catId)) {
-      return { resolved: null, cascadeMeta: { stage: "llm", escalated: true, decisionScore: score, decisionLabel: label, escalationReason: `escalated_category:${catId}` } };
-    }
-    if (score <= lowThreshold || score >= highThreshold) {
-      const candidate = {
-        is_urgent: score <= lowThreshold ? false : Boolean(normalized.is_urgent),
-        account_type: VALID_ACCOUNT_TYPES.has(normalized.account_type) ? normalized.account_type : "OTHER",
-        reason: typeof normalized.reason === "string" ? normalized.reason : `Decision model (${label || "unknown"}, score: ${score.toFixed(2)})`,
-        summary: typeof normalized.summary === "string" ? normalized.summary : "",
-        priority: score <= lowThreshold ? 0 : (parseFiniteNumber(normalized.priority) ?? undefined),
-        category_id: catId,
-        confidence: score
-      };
+    const escalationReason = getDecisionEscalationReason(normalized, activeProfile, lowThreshold, highThreshold, escalatedSet);
+    if (escalationReason || !normalized || score === null) {
       return {
-        resolved: { ...applyCategoryPolicy(candidate, activeProfile, settings), usedModel: decisionModel, provider: decisionProvider },
-        cascadeMeta: { stage: "decision", escalated: false, decisionScore: score, decisionLabel: label }
+        resolved: null,
+        cascadeMeta: {
+          stage: "llm",
+          escalated: true,
+          decisionScore: score,
+          decisionLabel: label,
+          escalationReason: escalationReason || "invalid_decision_output"
+        }
       };
     }
-    return { resolved: null, cascadeMeta: { stage: "llm", escalated: true, decisionScore: score, decisionLabel: label, escalationReason: "uncertain_confidence" } };
+    const candidate = {
+      is_urgent: score <= lowThreshold ? false : Boolean(normalized.is_urgent),
+      account_type: VALID_ACCOUNT_TYPES.has(normalized.account_type) ? normalized.account_type : "OTHER",
+      reason: typeof normalized.reason === "string" ? normalized.reason : `Decision model (${label || "unknown"}, score: ${score.toFixed(2)})`,
+      summary: typeof normalized.summary === "string" ? normalized.summary : "",
+      priority: score <= lowThreshold ? 0 : (parseFiniteNumber(normalized.priority) ?? undefined),
+      category_id: catId,
+      confidence: score
+    };
+    return {
+      resolved: { ...applyCategoryPolicy(candidate, activeProfile, settings), usedModel: decisionModel, provider: decisionProvider },
+      cascadeMeta: { stage: "decision", escalated: false, decisionScore: score, decisionLabel: label }
+    };
   } catch (err) {
     return { resolved: null, cascadeMeta: { stage: "llm", escalated: true, decisionScore: null, decisionLabel: null, escalationReason: `decision_error:${getErrorMessage(err)}` } };
   }
