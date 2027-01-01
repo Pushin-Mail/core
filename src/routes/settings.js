@@ -1,11 +1,25 @@
 import { getOrInitToken, isSetupPending, rotateToken } from "../core/config.js";
+import { getErrorMessage } from "../core/errors.js";
 import { getSettings, saveSettings, resetSettings } from "../core/settings.js";
 import { sanitizeSettingsForExport } from "../core/secret-vault.js";
+import { getProvider } from "../providers/index.js";
 import { settingsHtml } from "../ui/settingsHtml.js";
 import { renderSetupHtml } from "../ui/setupHtml.js";
 import { authorizeRequest, buildAdminSessionCookie, jsonResponse, wantsHtml } from "./auth.js";
 
 const isPlainObject = (value) => Boolean(value && typeof value === "object" && !Array.isArray(value));
+
+function getAiProviderError(settings) {
+  try {
+    const provider = getProvider(settings?.aiProvider);
+    if (provider.kind === "decision") {
+      return `Provider '${settings.aiProvider}' is a decision classifier; configure it via cascade.decisionProvider instead of aiProvider`;
+    }
+    return "";
+  } catch (err) {
+    return getErrorMessage(err);
+  }
+}
 
 async function parseOptionalObjectBody(request) {
   const body = await request.json().catch(() => null);
@@ -80,7 +94,9 @@ export async function handleSettingsRoute(request, env) {
           tenant,
           envPinnedAdmin: Boolean(env?.ADMIN_TOKEN),
           envPinnedIngest: Boolean(env?.INGEST_TOKEN),
-          hasEnvPushover: Boolean(env?.PUSHOVER_APP_TOKEN && env?.PUSHOVER_USER_KEY)
+          hasEnvPushover: Boolean(env?.PUSHOVER_APP_TOKEN && env?.PUSHOVER_USER_KEY),
+          envAiModels: typeof env?.AI_MODELS === "string" && env.AI_MODELS.trim() ? env.AI_MODELS.trim() : "",
+          aiProviderError: getAiProviderError(settings)
         }
       }, 200, { "Cache-Control": "no-store" });
     }
@@ -90,7 +106,11 @@ export async function handleSettingsRoute(request, env) {
       if (parsed.error) return parsed.error;
       const body = sanitizeSettingsForExport(parsed.data);
       const saved = await saveSettings(env, body, tenant);
-      return jsonResponse({ success: true, settings: sanitizeSettingsForExport(saved) });
+      return jsonResponse({
+        success: true,
+        settings: sanitizeSettingsForExport(saved),
+        _meta: { aiProviderError: getAiProviderError(saved) }
+      });
     }
 
     return new Response("Method not allowed", { status: 405 });
@@ -99,7 +119,11 @@ export async function handleSettingsRoute(request, env) {
   if (url.pathname === "/settings/reset" && request.method === "POST") {
     const body = await parseOptionalObjectBody(request);
     const settings = await resetSettings(env, { keepTargets: Boolean(body.keepTargets), tenant });
-    return jsonResponse({ success: true, settings: sanitizeSettingsForExport(settings) });
+    return jsonResponse({
+      success: true,
+      settings: sanitizeSettingsForExport(settings),
+      _meta: { aiProviderError: getAiProviderError(settings) }
+    });
   }
 
   if (url.pathname === "/settings/export" && request.method === "GET") {
@@ -118,7 +142,11 @@ export async function handleSettingsRoute(request, env) {
     if (parsed.error) return parsed.error;
     const body = sanitizeSettingsForExport(parsed.data);
     const saved = await saveSettings(env, body, tenant);
-    return jsonResponse({ success: true, settings: sanitizeSettingsForExport(saved) });
+    return jsonResponse({
+      success: true,
+      settings: sanitizeSettingsForExport(saved),
+      _meta: { aiProviderError: getAiProviderError(saved) }
+    });
   }
 
   if (url.pathname === "/settings/rotate-token" && request.method === "POST") {

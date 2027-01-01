@@ -1,7 +1,13 @@
 import { test, beforeEach, afterEach } from "node:test";
 import assert from "node:assert/strict";
 import { getSettings, saveSettings, resetSettings, dispatchNotifications, getNotificationTargets } from "../src/core/settings.js";
+import { getConfiguredModels, DEFAULT_MODELS } from "../src/core/config.js";
+import { saveOrgPolicy } from "../src/core/org-policy.js";
 import { createMemoryStore } from "../src/core/store.js";
+import { createModelInvoker } from "../src/providers/index.js";
+import { runTriage } from "../src/core/triage.js";
+import { handleRequest } from "../src/app.js";
+import { notifyFailure } from "../src/routes/inbound.js";
 
 const realFetch = globalThis.fetch;
 let fetchCalls;
@@ -22,7 +28,7 @@ test("getSettings returns default settings when KV is not configured", async () 
   const settings = await getSettings({});
   assert.ok(settings.urgencyPrompt);
   assert.equal(settings.aiProvider, "cloudflare");
-  assert.equal(settings.aiModels, "@cf/meta/llama-3.3-70b-instruct-fp8-fast,@cf/google/gemma-4-26b-a4b-it,@cf/meta/llama-3.1-8b-instruct,cloudflare/auto");
+  assert.equal(settings.aiModels, "");
   assert.equal(settings.aiGatewayId, "");
   assert.ok(Array.isArray(settings.notificationTargets));
   assert.ok(settings.rules);
@@ -172,4 +178,160 @@ test("saveSettings rejects non-object payloads and getSettings recovers from cor
   assert.equal(sanitized.aiProvider, "cloudflare");
   assert.equal(sanitized.notificationTargets.length, 1);
   assert.equal(sanitized.notificationTargets[0].id, "ok");
+});
+
+test("saving unrelated settings or resetting does not store model names and clearing returns to defaults", async () => {
+  const store = createMemoryStore();
+  const env = { SETTINGS_STORE: store, AI_MODELS: "env-model-1,env-model-2" };
+
+  await saveSettings(env, { urgencyPrompt: "Custom prompt" });
+  const rawAfterSave = await store.getJson("settings");
+  assert.equal(rawAfterSave.aiModels, "");
+
+  assert.deepEqual(getConfiguredModels(env, await getSettings(env)), ["env-model-1", "env-model-2"]);
+  assert.deepEqual(getConfiguredModels({ SETTINGS_STORE: store }, await getSettings({ SETTINGS_STORE: store })), DEFAULT_MODELS);
+
+  await saveSettings(env, { aiModels: "custom-a,custom-b" });
+  await saveSettings(env, { urgencyPrompt: "Another edit" });
+  assert.equal((await store.getJson("settings")).aiModels, "custom-a,custom-b");
+  assert.deepEqual(getConfiguredModels(env, await getSettings(env)), ["custom-a", "custom-b"]);
+
+  await saveSettings(env, { aiModels: ["arr-a", " arr-b "] });
+  assert.equal((await store.getJson("settings")).aiModels, "arr-a,arr-b");
+  assert.deepEqual(getConfiguredModels(env, await getSettings(env)), ["arr-a", "arr-b"]);
+
+  await store.putJson("settings", { aiModels: ["stored-a", "stored-b"] });
+  assert.equal((await getSettings(env)).aiModels, "stored-a,stored-b");
+  await saveSettings(env, { urgencyPrompt: "Preserve array" });
+  assert.equal((await store.getJson("settings")).aiModels, "stored-a,stored-b");
+
+  await saveSettings(env, { aiModels: "   " });
+  assert.equal((await store.getJson("settings")).aiModels, "");
+
+  await saveSettings(env, { aiModels: "custom-z" });
+  await resetSettings(env, { keepTargets: true });
+  assert.equal((await store.getJson("settings")).aiModels, "");
+});
+
+test("empty aiModels resolves per-provider defaults, honors AI_MODELS and org-locked models", async () => {
+  const store = createMemoryStore();
+  const env = { SETTINGS_STORE: store };
+
+  assert.deepEqual(getConfiguredModels({}, { aiProvider: "cloudflare", aiModels: "" }), DEFAULT_MODELS);
+  assert.deepEqual(getConfiguredModels({}, { aiProvider: "openai", aiModels: "" }), ["gpt-6-luna"]);
+  assert.deepEqual(getConfiguredModels({}, { aiProvider: "anthropic", aiModels: "" }), ["claude-haiku-5-5"]);
+  assert.deepEqual(getConfiguredModels({}, { aiProvider: "gemini", aiModels: "" }), ["gemini-3.5-flash-lite"]);
+
+  await saveSettings(env, { aiProvider: "gemini" });
+  assert.deepEqual(getConfiguredModels(env, await getSettings(env)), ["gemini-3.5-flash-lite"]);
+  await saveSettings(env, { aiProvider: "openai" });
+  assert.deepEqual(getConfiguredModels(env, await getSettings(env)), ["gpt-6-luna"]);
+
+  assert.deepEqual(getConfiguredModels({ AI_MODELS: "env-m1,env-m2" }, { aiProvider: "openai", aiModels: "" }), ["env-m1", "env-m2"]);
+
+  const tenant = { orgId: "org1", userId: "u1", accountId: "a1" };
+  await saveOrgPolicy(env, "org1", { orgLockedPolicies: { aiModels: "org-m1,org-m2" } });
+  const effective = await getSettings(env, tenant);
+  assert.deepEqual(getConfiguredModels({ AI_MODELS: "env-m1" }, effective), ["org-m1", "org-m2"]);
+});
+
+test("AI_PROVIDER applies on an empty store without overriding saved providers or freezing env defaults", async () => {
+  const noStore = await getSettings({ AI_PROVIDER: "gemini" });
+  assert.equal(noStore.aiProvider, "gemini");
+  assert.equal(noStore.aiModels, "");
+  assert.deepEqual(getConfiguredModels({ AI_PROVIDER: "gemini" }, noStore), ["gemini-3.5-flash-lite"]);
+
+  const emptyStore = createMemoryStore();
+  const envGemini = { SETTINGS_STORE: emptyStore, AI_PROVIDER: "gemini" };
+  const fresh = await getSettings(envGemini);
+  assert.equal(fresh.aiProvider, "gemini");
+  assert.deepEqual(getConfiguredModels(envGemini, fresh), ["gemini-3.5-flash-lite"]);
+
+  const envWithModels = { SETTINGS_STORE: emptyStore, AI_PROVIDER: "gemini", AI_MODELS: "gemini-override" };
+  assert.deepEqual(getConfiguredModels(envWithModels, await getSettings(envWithModels)), ["gemini-override"]);
+
+  await saveSettings(envGemini, { urgencyPrompt: "Unrelated change" });
+  assert.equal((await emptyStore.getJson("settings")).aiProvider, "");
+  assert.equal((await getSettings({ SETTINGS_STORE: emptyStore, AI_PROVIDER: "openai" })).aiProvider, "openai");
+
+  await saveSettings(envGemini, { aiProvider: "anthropic" });
+  assert.equal((await getSettings(envGemini)).aiProvider, "anthropic");
+  assert.equal((await getSettings({ SETTINGS_STORE: emptyStore, AI_PROVIDER: "bogus" })).aiProvider, "anthropic");
+
+  assert.equal((await getSettings({ SETTINGS_STORE: createMemoryStore() })).aiProvider, "cloudflare");
+
+  const badStore = createMemoryStore({
+    settings: {
+      notificationTargets: [{ id: "t1", type: "ntfy", topic: "alerts", enabled: true }],
+      rules: { alwaysUrgentSenders: ["vip@example.com"] }
+    }
+  });
+  const badEnv = { SETTINGS_STORE: badStore, ADMIN_TOKEN: "tok", AI_PROVIDER: "not-a-provider" };
+  const badSettings = await getSettings(badEnv);
+  assert.equal(badSettings.aiProvider, "not-a-provider");
+  assert.throws(() => getConfiguredModels(badEnv, badSettings), /Unknown AI provider: not-a-provider/);
+  assert.throws(() => createModelInvoker(badSettings, badEnv), /Unknown AI provider: not-a-provider/);
+  assert.throws(() => createModelInvoker({ aiProvider: "toString" }, {}), /Unknown AI provider: toString/);
+  assert.throws(() => createModelInvoker({ aiProvider: "local-decision" }, {}), /decision classifier/);
+
+  const settingsResp = await handleRequest(new Request("https://ex.com/settings", {
+    headers: { Accept: "application/json", "X-Admin-Token": "tok" }
+  }), badEnv);
+  assert.equal(settingsResp.status, 200);
+  const settingsJson = await settingsResp.json();
+  assert.match(settingsJson._meta.aiProviderError, /Unknown AI provider: not-a-provider/);
+
+  const tenant = { orgId: "locked-org", userId: "u1", accountId: "a1" };
+  await saveOrgPolicy(badEnv, "locked-org", { orgLockedPolicies: { aiProvider: "openai" } });
+  assert.equal((await getSettings(badEnv, tenant)).aiProvider, "openai");
+
+  const ruleRes = await runTriage("vip@example.com", "Ping", "Body", badEnv, { dryRun: true });
+  assert.equal(ruleRes.is_urgent, true);
+  assert.equal(ruleRes._meta.source, "rule");
+
+  await notifyFailure(badEnv, "s@example.com", "Sub", new Error("boom"));
+  assert.ok(fetchCalls.some((c) => c.url.includes("ntfy.sh/alerts")));
+
+  const resetResp = await handleRequest(new Request("https://ex.com/settings/reset", {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "X-Admin-Token": "tok" },
+    body: JSON.stringify({ keepTargets: true })
+  }), badEnv);
+  assert.equal(resetResp.status, 200);
+  assert.match((await resetResp.json())._meta.aiProviderError, /Unknown AI provider: not-a-provider/);
+
+  const postResp = await handleRequest(new Request("https://ex.com/settings", {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "X-Admin-Token": "tok" },
+    body: JSON.stringify({ urgencyPrompt: "check" })
+  }), badEnv);
+  assert.equal(postResp.status, 200);
+  assert.match((await postResp.json())._meta.aiProviderError, /Unknown AI provider: not-a-provider/);
+
+  const importResp = await handleRequest(new Request("https://ex.com/settings/import", {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "X-Admin-Token": "tok" },
+    body: JSON.stringify({ aiProvider: "still-bad" })
+  }), badEnv);
+  assert.equal(importResp.status, 200);
+  assert.match((await importResp.json())._meta.aiProviderError, /Unknown AI provider: still-bad/);
+});
+
+test("empty store with AI_PROVIDER=openai uses OPENAI_BASE_URL and OPENAI_API_KEY in triage", async () => {
+  const verdict = '{"is_urgent":false,"account_type":"OTHER","reason":"r","summary":"s"}';
+  const calls = [];
+  globalThis.fetch = async (url, init) => {
+    calls.push({ url: String(url), auth: init?.headers?.Authorization });
+    return new Response(JSON.stringify({ choices: [{ message: { content: verdict } }] }));
+  };
+  const env = {
+    SETTINGS_STORE: createMemoryStore(),
+    AI_PROVIDER: "openai",
+    OPENAI_API_KEY: "sk-env-groq",
+    OPENAI_BASE_URL: "https://api.groq.com/openai/v1"
+  };
+  const result = await runTriage("s@example.com", "Hello", "World", env, { dryRun: true });
+  assert.equal(result._meta.provider, "openai");
+  assert.equal(result._meta.model, "gpt-6-luna");
+  assert.deepEqual(calls, [{ url: "https://api.groq.com/openai/v1/chat/completions", auth: "Bearer sk-env-groq" }]);
 });

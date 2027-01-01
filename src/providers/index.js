@@ -3,7 +3,7 @@ import { invokeOpenAI } from "./openai.js";
 import { invokeAnthropic } from "./anthropic.js";
 import { invokeGemini } from "./gemini.js";
 import { createLocalDecisionProvider, normalizeDecisionOutput, createModelCascade } from "./decision.js";
-import { DEFAULT_BASE_URLS, RETIRED_MODELS, isForeignDefaultBaseUrl } from "./models.js";
+import { DEFAULT_BASE_URLS, DEFAULT_PROVIDER_MODELS, RETIRED_MODELS, isForeignDefaultBaseUrl } from "./models.js";
 import { openAIKeyOrigin } from "./hosts.js";
 
 const defaultDecisionProvider = createLocalDecisionProvider();
@@ -13,12 +13,8 @@ export const PROVIDER_CATALOG = {
     id: "cloudflare",
     kind: "llm",
     label: "Cloudflare Workers AI",
-    defaultModels: [
-      "@cf/meta/llama-3.3-70b-instruct-fp8-fast",
-      "@cf/google/gemma-4-26b-a4b-it",
-      "@cf/meta/llama-3.1-8b-instruct",
-      "cloudflare/auto"
-    ],
+    defaultModels: DEFAULT_PROVIDER_MODELS.cloudflare,
+    retiredModels: RETIRED_MODELS.cloudflare,
     requiresApiKey: false,
     supportsBaseUrl: false,
     supportsGateway: true,
@@ -28,7 +24,7 @@ export const PROVIDER_CATALOG = {
     id: "openai",
     kind: "llm",
     label: "OpenAI-Compatible (OpenAI / OpenRouter / Groq / Ollama)",
-    defaultModels: ["gpt-6-luna"],
+    defaultModels: DEFAULT_PROVIDER_MODELS.openai,
     retiredModels: RETIRED_MODELS.openai,
     defaultBaseUrl: DEFAULT_BASE_URLS.openai,
     requiresApiKey: true,
@@ -40,7 +36,7 @@ export const PROVIDER_CATALOG = {
     id: "anthropic",
     kind: "llm",
     label: "Anthropic (Claude)",
-    defaultModels: ["claude-haiku-5-5"],
+    defaultModels: DEFAULT_PROVIDER_MODELS.anthropic,
     retiredModels: RETIRED_MODELS.anthropic,
     defaultBaseUrl: DEFAULT_BASE_URLS.anthropic,
     requiresApiKey: true,
@@ -52,7 +48,7 @@ export const PROVIDER_CATALOG = {
     id: "gemini",
     kind: "llm",
     label: "Google Gemini",
-    defaultModels: ["gemini-3.5-flash-lite"],
+    defaultModels: DEFAULT_PROVIDER_MODELS.gemini,
     retiredModels: RETIRED_MODELS.gemini,
     defaultBaseUrl: DEFAULT_BASE_URLS.gemini,
     requiresApiKey: true,
@@ -64,7 +60,7 @@ export const PROVIDER_CATALOG = {
     id: "local-decision",
     kind: "decision",
     label: "Local Decision Classifier",
-    defaultModels: ["heuristic-v1"],
+    defaultModels: DEFAULT_PROVIDER_MODELS["local-decision"],
     requiresApiKey: false,
     supportsBaseUrl: false,
     supportsGateway: false,
@@ -73,7 +69,7 @@ export const PROVIDER_CATALOG = {
 };
 
 export function getProvider(name = "cloudflare") {
-  const key = String(name || "cloudflare").toLowerCase();
+  const key = String(name || "cloudflare").trim().toLowerCase();
   if (!Object.prototype.hasOwnProperty.call(PROVIDER_CATALOG, key)) {
     throw new Error(`Unknown AI provider: ${name}`);
   }

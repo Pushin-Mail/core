@@ -12,6 +12,8 @@ export const settingsClientScript = `
   let aiSavedBaseUrl = '';
   let aiKeyDrafts = {};
   let aiForeignCredentials = false;
+  let aiProviderDirty = false;
+  let aiModelsDirty = false;
 
   const el = (id) => document.getElementById(id);
   const getToken = () => el('adminToken').value.trim();
@@ -108,13 +110,35 @@ export const settingsClientScript = `
       .map((m) => ({ from: m, to: retired[m.replace(/^models\\//, '')] }));
   };
 
+  const updateModelsHint = () => {
+    const hintEl = el('aiModelsHint');
+    if (!hintEl) return;
+    const selected = providerCatalog.find((p) => p.id === el('aiProvider').value);
+    const raw = el('aiModels').value.trim();
+    const envModels = metaState?.envAiModels || '';
+    const recommended = (selected?.defaultModels || []).join(',');
+    if (raw) {
+      hintEl.textContent = 'Using custom model list. Clear this field to follow recommended models' + (recommended ? ' (' + recommended + ').' : '.');
+      el('aiModels').placeholder = recommended ? 'Recommended: ' + recommended : 'Leave blank to use recommended models';
+    } else if (envModels) {
+      hintEl.textContent = 'Using AI_MODELS: ' + envModels;
+      el('aiModels').placeholder = 'AI_MODELS: ' + envModels;
+    } else {
+      hintEl.textContent = recommended ? 'Using recommended models: ' + recommended : '';
+      el('aiModels').placeholder = recommended ? 'Recommended: ' + recommended : 'Leave blank to use recommended models';
+    }
+  };
+
   const updateRetiredNote = () => {
     const swaps = retiredModelSwaps();
     el('aiRetiredNote').classList.toggle('hidden', swaps.length === 0);
     el('aiRetiredText').textContent = swaps.map((s) => s.from + ' is retired or being retired. Switch to ' + s.to + '.').join(' ');
     el('aiRetiredSwitch').onclick = () => {
       const replacements = new Map(retiredModelSwaps().map((s) => [s.from, s.to]));
-      el('aiModels').value = el('aiModels').value.split(',').map((m) => replacements.get(m.trim()) || m.trim()).join(',');
+      const next = el('aiModels').value.split(',').map((m) => replacements.get(m.trim()) || m.trim()).filter(Boolean);
+      el('aiModels').value = Array.from(new Set(next)).join(',');
+      aiModelsDirty = true;
+      updateModelsHint();
       updateRetiredNote();
       markDirty();
     };
@@ -145,10 +169,16 @@ export const settingsClientScript = `
     el('aiBaseUrl').value = s.aiBaseUrl || '';
     el('aiApiKey').value = aiSavedKey;
     aiForeignCredentials = false;
+    aiProviderDirty = false;
+    aiModelsDirty = false;
     renderProviderOptions(s.aiProvider || 'cloudflare');
     const provider = el('aiProvider').value;
     const selected = providerCatalog.find((p) => p.id === provider);
     const notes = [];
+    if (metaState?.aiProviderError) {
+      notes.push(metaState.aiProviderError);
+      el('aiConfigSection').open = true;
+    }
     aiForeignCredentials = Boolean(selected?.requiresApiKey && aiKeyOwner && aiKeyOwner !== provider);
     if (aiForeignCredentials) {
       el('aiApiKey').value = '';
@@ -213,11 +243,13 @@ export const settingsClientScript = `
     }
     el('aiBaseUrl').value = preset.baseUrl;
     el('aiModels').value = preset.model;
+    aiModelsDirty = true;
     if (aiSavedKey && aiSavedOwner === 'openai' && !el('aiApiKey').value && comparableUrl(preset.baseUrl) === comparableUrl(aiSavedBaseUrl)) {
       el('aiApiKey').value = aiSavedKey;
       noteAiKeyInput();
     }
     showAiNote(notes);
+    updateModelsHint();
     updateRetiredNote();
     markDirty();
   };
@@ -256,15 +288,21 @@ export const settingsClientScript = `
       }
     }
     if (autoSwitchDefaults && selected) {
+      aiProviderDirty = true;
+      if (metaState) metaState.aiProviderError = '';
       const currentModels = el('aiModels').value.trim();
       const prevProvider = providerCatalog.find((p) => p.id === lastProviderId);
       const isKnownPreset = OPENAI_HOST_PRESETS.some((p) => p.model === currentModels);
       const isDefaultModel = !currentModels || isKnownPreset || currentModels === (prevProvider?.defaultModels || []).join(',') || providerCatalog.some((p) => (p.defaultModels || []).join(',') === currentModels);
-      if (isDefaultModel && selected.defaultModels) el('aiModels').value = selected.defaultModels.join(',');
+      if (isDefaultModel) {
+        el('aiModels').value = '';
+        aiModelsDirty = true;
+      }
       switchAiCredentials(selected);
       updateRetiredNote();
       lastProviderId = nextId;
     }
+    updateModelsHint();
   };
 
   const renderProviderOptions = (current) => {
@@ -424,8 +462,8 @@ export const settingsClientScript = `
 
   const buildSettingsPayload = () => ({
     urgencyPrompt: el('urgencyPrompt').value,
-    aiProvider: el('aiProvider').value,
-    aiModels: el('aiModels').value,
+    ...(aiProviderDirty ? { aiProvider: el('aiProvider').value } : {}),
+    ...(aiModelsDirty ? { aiModels: el('aiModels').value.trim() } : {}),
     aiGatewayId: el('aiGatewayId').value,
     ...buildAiCredentialFields(),
     aiTemperature: Number(el('aiTemperature').value),
@@ -484,6 +522,11 @@ export const settingsClientScript = `
       }
       showResult('updateActionResult', 'Update credentials saved.', true);
     }
+    if (res.data?._meta && 'aiProviderError' in res.data._meta) {
+      metaState.aiProviderError = res.data._meta.aiProviderError || '';
+    }
+    aiProviderDirty = false;
+    aiModelsDirty = false;
     isDirty = false;
     setSaveStatus('All changes saved ✓', 'ok');
     showResult('testResults', 'All settings saved successfully', true);
@@ -571,12 +614,14 @@ export const settingsClientScript = `
   });
 
   el('aiApiKey').oninput = () => { noteAiKeyInput(); markDirty(); };
-  el('aiModels').oninput = () => { updateRetiredNote(); markDirty(); };
+  el('aiModels').oninput = () => { aiModelsDirty = true; updateModelsHint(); updateRetiredNote(); markDirty(); };
   el('aiProvider').onchange = () => { updateProviderFields(true); markDirty(); };
   el('useDefaultModels').onclick = () => {
     const p = providerCatalog.find((item) => item.id === el('aiProvider').value);
-    if (p?.defaultModels) el('aiModels').value = p.defaultModels.join(',');
+    el('aiModels').value = '';
+    aiModelsDirty = true;
     if (p?.defaultBaseUrl && !el('aiBaseUrl').value) el('aiBaseUrl').value = p.defaultBaseUrl;
+    updateModelsHint();
     updateRetiredNote();
     markDirty();
   };
@@ -636,7 +681,13 @@ export const settingsClientScript = `
       try {
         const parsed = JSON.parse(String(reader.result || '{}'));
         const res = await apiCall('/settings/import', { method: 'POST', body: JSON.stringify(parsed) });
-        if (res.ok) { populateSettings(res.data.settings); showResult('testResults', 'Settings imported successfully.', true); }
+        if (res.ok) {
+          if (res.data._meta && 'aiProviderError' in res.data._meta) {
+            metaState.aiProviderError = res.data._meta.aiProviderError || '';
+          }
+          populateSettings(res.data.settings);
+          showResult('testResults', 'Settings imported successfully.', true);
+        }
         else showResult('testResults', 'Import failed: ' + (res.data.error || res.status), false);
       } catch { showResult('testResults', 'Import failed: Invalid JSON file.', false); }
       el('importFileInput').value = '';
@@ -645,7 +696,13 @@ export const settingsClientScript = `
   };
   el('resetSettings').onclick = () => withButtonLoading(el('resetSettings'), 'Resetting...', async () => {
     const res = await apiCall('/settings/reset', { method: 'POST', body: JSON.stringify({ keepTargets: true }) });
-    if (res.ok) { populateSettings(res.data.settings); showResult('testResults', 'Reset rules & prompt to defaults (targets kept)', true); }
+    if (res.ok) {
+      if (res.data._meta && 'aiProviderError' in res.data._meta) {
+        metaState.aiProviderError = res.data._meta.aiProviderError || '';
+      }
+      populateSettings(res.data.settings);
+      showResult('testResults', 'Reset rules & prompt to defaults (targets kept)', true);
+    }
   });
 
   const onAreaMutation = (e) => {

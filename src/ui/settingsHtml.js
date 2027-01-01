@@ -427,8 +427,9 @@ export const settingsHtml = `<!DOCTYPE html>
           <div class="preset-pills" id="openaiPresets"></div>
         </div>
         <label>Models (comma-separated fallback order):</label>
-        <input type="text" id="aiModels">
-        <button type="button" class="secondary small" id="useDefaultModels">Use Provider Default Models</button>
+        <input type="text" id="aiModels" placeholder="Leave blank to use recommended models">
+        <div class="hint" id="aiModelsHint"></div>
+        <button type="button" class="secondary small" id="useDefaultModels">Use Recommended Models</button>
         <div id="gatewayWrap">
           <label>AI Gateway ID (optional — <a href="https://dash.cloudflare.com/?to=/:account/ai/ai-gateway" target="_blank" rel="noopener noreferrer">Cloudflare AI Gateway</a>):</label>
           <input type="text" id="aiGatewayId" placeholder="Optional — leave blank for direct Workers AI">
