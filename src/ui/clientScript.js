@@ -161,9 +161,12 @@ export const settingsClientScript = `
   };
 
   const reconcileSavedKey = (sent, saved) => {
-    if (!sent.aiApiKey || !saved || saved.aiApiKey) return;
+    if (!sent.aiApiKey || !saved) return;
+    aiSavedKey = saved.aiApiKey || '';
+    aiSavedOwner = saved.aiApiKeyProvider || '';
+    aiSavedBaseUrl = saved.aiBaseUrl || 'https://api.openai.com/v1';
+    if (aiSavedKey) return;
     el('aiApiKey').value = '';
-    aiSavedKey = '';
     aiKeyDrafts = {};
     noteAiKeyInput();
     showAiNote(['The saved API key belongs to another host, so it was removed. Enter a key for the current base URL if it needs one.']);

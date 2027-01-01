@@ -1,10 +1,14 @@
 import { parseModelJson, withAiTimeout } from "./utils.js";
 import { isOpenAIReasoningModel } from "./models.js";
-import { isKeylessBaseUrl, openAIKeyOrigin, resolveOpenAIBaseUrl } from "./hosts.js";
+import { UNKNOWN_KEY_ORIGIN, isKeylessBaseUrl, openAIKeyOrigin, resolveOpenAIBaseUrl } from "./hosts.js";
 
 export async function invokeOpenAI(env, model, prompt, options = {}) {
   const baseUrl = resolveOpenAIBaseUrl(env, options.baseUrl).replace(/\/$/, "");
-  const ownsEnvKey = openAIKeyOrigin(env, baseUrl) === openAIKeyOrigin(env, "");
+  const origin = openAIKeyOrigin(env, baseUrl);
+  if (origin === UNKNOWN_KEY_ORIGIN) {
+    throw new Error("OpenAI-compatible base URL must be a valid http:// or https:// address. Update it in Settings -> AI Configuration.");
+  }
+  const ownsEnvKey = origin === openAIKeyOrigin(env, "");
   const apiKey = options.apiKey || (ownsEnvKey && env?.OPENAI_API_KEY) || "";
 
   if (!apiKey && !isKeylessBaseUrl(baseUrl)) {

@@ -150,7 +150,7 @@ function normalizeStoredSettings(env, stored, baseDefaults) {
     ...stored,
     aiProvider,
     aiApiKeyProvider,
-    aiApiKeyOrigin: derivedOrigin && String(stored.aiApiKeyOrigin || derivedOrigin),
+    aiApiKeyOrigin: derivedOrigin ? String(stored.aiApiKeyOrigin || derivedOrigin) : "",
     aiModels: stored.aiModels || envModels || DEFAULT_SETTINGS.aiModels,
     aiGatewayId: stored.aiGatewayId !== undefined ? stored.aiGatewayId : (envGateway || DEFAULT_SETTINGS.aiGatewayId),
     maxBodyLength: Number(stored.maxBodyLength) > 0 ? Number(stored.maxBodyLength) : DEFAULT_SETTINGS.maxBodyLength,

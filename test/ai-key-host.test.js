@@ -160,11 +160,22 @@ test("public hosts need a key wherever localhost, ollama or a private address ap
     "https://ollama.com/v1", "https://ollama.example.com/v1", "https://localhost.example.com/v1", "https://127.0.0.1.example.com/v1",
     "https://10.0.0.4.example.com/v1", "https://api.example.com/localhost/v1", "https://api.example.com/ollama", "https://localhost@api.example.com/v1",
     "https://api.example.com/v1?h=127.0.0.1", "http://172.15.0.1/v1", "http://172.32.0.1/v1", "http://192.169.1.1/v1", "http://11.0.0.1/v1",
-    "http://[2001:db8::1]/v1", "http://[fc::1]/v1", "https://fd12.example.com/v1", "localhost:11434/v1", "not a url"
+    "http://[2001:db8::1]/v1", "http://[fc::1]/v1", "https://fd12.example.com/v1"
   ]) {
     await assert.rejects(() => invokeOpenAI({}, "m", "p", { baseUrl }), /API key is required/, baseUrl);
   }
   assert.equal(calls.length, 0);
+});
+
+test("an unusable base URL sends nothing and a blank one falls back to OPENAI_BASE_URL", async () => {
+  const calls = captureFetch();
+  const env = { OPENAI_API_KEY: "sk-env", OPENAI_BASE_URL: GROQ };
+  for (const baseUrl of ["localhost:11434/v1", "not a url", "ftp://localhost/v1"]) {
+    await assert.rejects(() => invokeOpenAI({ OPENAI_API_KEY: "sk-env", OPENAI_BASE_URL: "also bad" }, "m", "p", { baseUrl }), /valid http/, baseUrl);
+  }
+  assert.equal(calls.length, 0);
+  await invokeOpenAI(env, "m", "p", { baseUrl: "   " });
+  assert.deepEqual(calls, [{ url: `${GROQ}/chat/completions`, auth: "Bearer sk-env" }]);
 });
 
 test("a key saved for a local host is still sent to it", async () => {

@@ -250,3 +250,15 @@ test("a key the server dropped on save is cleared from the form so the next save
   assert.equal(ui.buildAiCredentialFields().aiBaseUrl, "https://proxy.example/v1");
   assert.match(ui.el("aiSwitchNote").textContent, /enter a key/i);
 });
+
+test("a key replaced by a save is the one cleared when the host preset changes", () => {
+  const ui = createUi();
+  ui.load(savedOpenAI);
+  ui.renderOpenAIPresets();
+  ui.el("aiBaseUrl").value = "https://proxy.example/v1";
+  ui.type("sk-proxy");
+  const sent = ui.buildAiCredentialFields();
+  ui.reconcileSavedKey(sent, { ...savedOpenAI, ...sent });
+  ui.el("openaiPresets").children[0].onclick();
+  assert.equal(ui.el("aiApiKey").value, "");
+});

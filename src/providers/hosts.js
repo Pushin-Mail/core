@@ -25,7 +25,7 @@ export function isKeylessBaseUrl(url) {
 }
 
 export function resolveOpenAIBaseUrl(env, baseUrl) {
-  return String(baseUrl || env?.OPENAI_BASE_URL || DEFAULT_BASE_URLS.openai);
+  return String(baseUrl || "").trim() || String(env?.OPENAI_BASE_URL || "").trim() || DEFAULT_BASE_URLS.openai;
 }
 
 export function openAIKeyOrigin(env, baseUrl) {
