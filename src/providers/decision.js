@@ -1,12 +1,100 @@
-import { projectProfileForDecisionModel } from "../core/prompt-profile.js";
+import { DEFAULT_PROMPT_PROFILE, projectProfileForDecisionModel } from "../core/prompt-profile.js";
+import { parseFiniteNumber } from "../core/envelope.js";
 import { getErrorMessage } from "../core/errors.js";
 
-const DEFAULT_URGENT_TERMS = ["urgent", "critical", "outage", "down", "security", "breach", "locked", "deadline", "approval", "asap", "emergency", "p0", "sev1"];
+const DEFAULT_URGENT_TERM_GROUPS = [
+  ["urgent", "urgently"],
+  ["critical", "critically"],
+  ["outage", "outages"],
+  ["security"],
+  ["breach", "breaches", "breached"],
+  ["locked"],
+  ["deadline", "deadlines"],
+  ["approval", "approvals"],
+  ["asap"],
+  ["emergency", "emergencies"],
+  ["p0"],
+  ["sev1"]
+];
+const CRITICAL_SECURITY_TERMS = ["outage", "outages", "security", "breach", "breaches", "breached"];
 const DEFAULT_NOISE_TERMS = ["unsubscribe", "newsletter", "sale", "discount", "promo", "receipt", "shipping", "digest", "linkedin", "reddit"];
+const SIGNAL_URGENT_TERMS = ["mentions_me", "reply_to_me"];
+const BUILTIN_CATEGORIES_BY_ID = new Map(DEFAULT_PROMPT_PROFILE.categories.map((cat) => [cat.id, cat]));
+const GENERIC_DECISION_LABELS = new Set([
+  "URGENT",
+  "NOT_URGENT",
+  "NON_URGENT",
+  "LABEL_0",
+  "LABEL_1",
+  "POSITIVE",
+  "NEGATIVE",
+  "TRUE",
+  "FALSE"
+]);
+
+const escapeRegExp = (term) => term.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+const toWordMatchers = (terms) => terms.map((term) => new RegExp(`\\b${escapeRegExp(term)}\\b`, "i"));
+const URGENT_MATCHERS = DEFAULT_URGENT_TERM_GROUPS.map((group) => new RegExp(`\\b(?:${group.map(escapeRegExp).join("|")})\\b`, "i"));
+const CRITICAL_SECURITY_MATCHERS = toWordMatchers(CRITICAL_SECURITY_TERMS);
+const NOISE_MATCHERS = toWordMatchers(DEFAULT_NOISE_TERMS);
+const SIGNAL_URGENT_MATCHERS = toWordMatchers(SIGNAL_URGENT_TERMS);
+const DOWN_MATCHER = /\bdown\b/i;
 
 function clampUnit(value) {
   const num = Number(value);
   return Number.isFinite(num) ? Math.max(0, Math.min(1, num)) : 0;
+}
+
+function isBuiltinCategory(cat) {
+  const builtin = BUILTIN_CATEGORIES_BY_ID.get(cat.id);
+  if (!builtin) return false;
+  if (cat.label !== builtin.label) return false;
+  if (cat.promptGuidance && cat.promptGuidance !== builtin.promptGuidance) return false;
+  if (builtin.priority === 0) {
+    return cat.priority === 0 || cat.notify === "never";
+  }
+  return cat.priority >= 2 || cat.priority === 0 || cat.notify === "never";
+}
+
+function hasCustomCategories(projected) {
+  if (!projected || !Array.isArray(projected.categories) || projected.categories.length === 0) {
+    return true;
+  }
+  return projected.categories.some((cat) => !isBuiltinCategory(cat));
+}
+
+function isGenericDecisionLabel(label) {
+  const normalized = String(label || "").trim().toUpperCase().replace(/[-\s]+/g, "_");
+  return GENERIC_DECISION_LABELS.has(normalized);
+}
+
+function isKnownDecisionLabel(decision, profile) {
+  if (!decision || typeof decision !== "object") return false;
+  const projected = projectProfileForDecisionModel(profile);
+  const categoryId = typeof decision.category_id === "string" ? decision.category_id.trim() : "";
+  if (categoryId && !projected.labels.includes(categoryId)) return false;
+  const label = typeof decision.label === "string" ? decision.label.trim() : "";
+  if (!label) return false;
+  if (projected.labels.includes(label)) return true;
+  return isGenericDecisionLabel(label);
+}
+
+export function getDecisionEscalationReason(decision, profile, lowThreshold, highThreshold, escalatedSet) {
+  const score = parseFiniteNumber(decision?.score ?? decision?.confidence);
+  if (!decision || score === null) return "invalid_decision_output";
+  const categoryId = typeof decision.category_id === "string" && decision.category_id.trim()
+    ? decision.category_id.trim()
+    : null;
+  if (categoryId && escalatedSet.has(categoryId)) return `escalated_category:${categoryId}`;
+  const label = typeof decision.label === "string" ? decision.label.trim() : "";
+  if (label !== "AMBIGUOUS" && !isKnownDecisionLabel(decision, profile)) {
+    return label ? `unknown_category:${label}` : "unknown_category";
+  }
+  if (score <= lowThreshold || score >= highThreshold) {
+    if (label === "AMBIGUOUS") return "unknown_category:AMBIGUOUS";
+    return null;
+  }
+  return "uncertain_confidence";
 }
 
 function buildResultFromScores(label, score, scoresByCategory, profile, threshold) {
@@ -48,6 +136,7 @@ export function normalizeDecisionOutput(rawOutput, profile = null, options = {})
       if (item?.label) scores[item.label] = clampUnit(item.score);
       if (Number(item?.score ?? 0) > Number(top?.score ?? 0)) top = item;
     }
+    if (!String(top?.label || "").trim()) return null;
     return buildResultFromScores(top?.label, top?.score, scores, profile, threshold);
   }
 
@@ -60,19 +149,23 @@ export function normalizeDecisionOutput(rawOutput, profile = null, options = {})
       const s = clampUnit(val);
       if (s > bestScore) { bestScore = s; bestLabel = cat; }
     }
+    if (!String(bestLabel).trim()) return null;
     const effectiveScore = rawOutput.score !== undefined ? rawOutput.score : Math.max(0, bestScore);
     return buildResultFromScores(bestLabel, effectiveScore, rawOutput.scoresByCategory, profile, threshold);
   }
 
   if (rawOutput.label !== undefined && rawOutput.score !== undefined) {
+    if (!String(rawOutput.label || "").trim()) return null;
     return buildResultFromScores(rawOutput.label, rawOutput.score, null, profile, threshold);
   }
 
   if (typeof rawOutput.is_urgent === "boolean") {
     const score = clampUnit(rawOutput.confidence ?? rawOutput.score ?? (rawOutput.is_urgent ? 0.9 : 0.1));
+    const categoryId = typeof rawOutput.category_id === "string" ? rawOutput.category_id.trim() : "";
+    const preservedLabel = typeof rawOutput.label === "string" ? rawOutput.label.trim() : "";
     return {
       ...rawOutput,
-      label: rawOutput.category_id || (rawOutput.is_urgent ? "URGENT" : "NOT_URGENT"),
+      label: categoryId || preservedLabel || (rawOutput.is_urgent ? "URGENT" : "NOT_URGENT"),
       score,
       confidence: score,
       summary: typeof rawOutput.summary === "string" ? rawOutput.summary : ""
@@ -81,27 +174,33 @@ export function normalizeDecisionOutput(rawOutput, profile = null, options = {})
   return null;
 }
 
-function heuristicClassify(text) {
-  const lower = String(text || "").toLowerCase();
+function heuristicClassify(text, projected) {
+  if (projected && hasCustomCategories(projected)) {
+    return { label: "AMBIGUOUS", score: 0.5, scoresByCategory: {} };
+  }
+  const value = String(text || "");
   let urgentHits = 0;
   let noiseHits = 0;
-  for (const term of DEFAULT_URGENT_TERMS) if (lower.includes(term)) urgentHits++;
-  for (const term of DEFAULT_NOISE_TERMS) if (lower.includes(term)) noiseHits++;
-  if (lower.includes("mentions_me") || lower.includes("reply_to_me")) urgentHits++;
+  for (const matcher of URGENT_MATCHERS) if (matcher.test(value)) urgentHits++;
+  for (const matcher of NOISE_MATCHERS) if (matcher.test(value)) noiseHits++;
+  if (SIGNAL_URGENT_MATCHERS.some((matcher) => matcher.test(value))) urgentHits++;
   if (urgentHits === 0 && noiseHits === 0) return { label: "AMBIGUOUS", score: 0.5, scoresByCategory: {} };
   if (noiseHits > 0 && urgentHits === 0) {
+    if (DOWN_MATCHER.test(value)) {
+      return { label: "AMBIGUOUS", score: 0.5, scoresByCategory: {} };
+    }
     const score = Math.max(0.05, 0.28 - Math.min(noiseHits - 1, 3) * 0.06);
     return { label: "newsletter_noise", score, scoresByCategory: { newsletter_noise: 1 - score } };
   }
   const score = Math.min(0.96, 0.72 + Math.min(urgentHits, 4) * 0.07 - Math.min(noiseHits, 2) * 0.15);
-  const label = lower.includes("outage") || lower.includes("security") || lower.includes("breach") || lower.includes("down")
+  const label = CRITICAL_SECURITY_MATCHERS.some((matcher) => matcher.test(value))
     ? "critical_security"
     : "work_blocker";
   return { label, score, scoresByCategory: { [label]: score } };
 }
 
 export function createLocalDecisionProvider(options = {}) {
-  const classify = typeof options.classify === "function" ? options.classify : (input) => heuristicClassify(input);
+  const classify = typeof options.classify === "function" ? options.classify : (input, projected) => heuristicClassify(input, projected);
   const threshold = Number.isFinite(Number(options.threshold)) ? Number(options.threshold) : 0.5;
   const defaultProfile = options.profile || null;
 
@@ -137,25 +236,24 @@ export function createModelCascade(options = {}) {
     let escalationReason;
     try {
       const decisionInput = callOptions.rawText !== undefined ? callOptions.rawText : prompt;
-      const rawDecision = await decisionInvoker(env, callOptions.decisionModel || "heuristic-v1", decisionInput, { profile, ...callOptions });
-      decision = normalizeDecisionOutput(rawDecision, profile, { threshold: highThreshold });
-      if (!decision) escalationReason = "invalid_decision_output";
-      else if (decision.category_id && escalatedSet.has(decision.category_id)) escalationReason = `escalated_category:${decision.category_id}`;
-      else if (decision.score <= lowThreshold) {
-        return {
-          ...decision,
-          is_urgent: false,
-          priority: 0,
-          _cascade: { stage: "decision", escalated: false, decisionScore: decision.score, decisionLabel: decision.label }
-        };
-      } else if (decision.score >= highThreshold) {
+      const activeProfile = callOptions.profile !== undefined ? callOptions.profile : profile;
+      const rawDecision = await decisionInvoker(env, callOptions.decisionModel || "heuristic-v1", decisionInput, { ...callOptions, profile: activeProfile });
+      decision = normalizeDecisionOutput(rawDecision, activeProfile, { threshold: highThreshold });
+      escalationReason = getDecisionEscalationReason(decision, activeProfile, lowThreshold, highThreshold, escalatedSet);
+      if (!escalationReason && decision) {
+        if (decision.score <= lowThreshold) {
+          return {
+            ...decision,
+            is_urgent: false,
+            priority: 0,
+            _cascade: { stage: "decision", escalated: false, decisionScore: decision.score, decisionLabel: decision.label }
+          };
+        }
         return {
           ...decision,
           is_urgent: Boolean(decision.is_urgent),
           _cascade: { stage: "decision", escalated: false, decisionScore: decision.score, decisionLabel: decision.label }
         };
-      } else {
-        escalationReason = "uncertain_confidence";
       }
     } catch (err) {
       escalationReason = `decision_error:${getErrorMessage(err)}`;
