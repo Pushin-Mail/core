@@ -2,7 +2,7 @@ import { test, afterEach } from "node:test";
 import assert from "node:assert/strict";
 import { setImmediate } from "node:timers";
 import { invokeOpenAI, invokeAnthropic, invokeGemini } from "../src/providers/index.js";
-import { runScheduledEmailSync, syncEmailSource } from "../src/core/email-sync.js";
+import { isSyncInFlight, runScheduledEmailSync, syncEmailSource } from "../src/core/email-sync.js";
 import { listEmailSources, updateEmailSourceMetadata, upsertEmailSource } from "../src/core/email-sources.js";
 import { createMemoryStore } from "../src/core/store.js";
 import { createNodeConnectorSupervisor } from "../src/runtimes/node-connector-supervisor.js";
@@ -107,6 +107,9 @@ test("a local OPENAI_BASE_URL gets the local limit and an explicit timeout still
   t.mock.timers.tick(CLOUD_LIMIT_MS);
   await settle();
   assert.equal(fromEnv.settled, false);
+  t.mock.timers.tick(LOCAL_LIMIT_MS - CLOUD_LIMIT_MS - 5000);
+  await settle();
+  assert.match(fromEnv.error?.message || "", /timed out after 300000ms/);
 });
 
 async function mailboxEnv() {
@@ -189,12 +192,54 @@ test("scheduled polls on Node skip a mailbox that is already syncing, and a manu
   const forced = runScheduledEmailSync(env, { connector, force: true });
   await settle();
   assert.equal(pending.length, 2);
-  for (const finish of pending) finish();
-  await Promise.all([running, forced]);
+  pending[1]();
+  await forced;
+  assert.equal((await runScheduledEmailSync(env, { connector })).skipped, 1);
+  pending[0]();
+  await running;
 
   const after = runScheduledEmailSync(env, { connector });
   await settle();
   assert.equal(pending.length, 3);
   pending[2]();
   assert.equal((await after).synced, 1);
+});
+
+test("a slow sync that keeps making progress stays in flight past 15 minutes", async (t) => {
+  const env = await mailboxEnv();
+  const [source] = await listEmailSources(env, tenant);
+  let now = Date.now();
+  t.mock.method(Date, "now", () => now);
+  const waiting = [];
+  const connector = {
+    syncNew: async () => ({ envelopes: [1, 2, 3].map((n) => ({ messageId: `<${n}@x>` })) }),
+    disconnect: async () => {}
+  };
+  const running = syncEmailSource(source, env, {
+    tenant, connector, triageFn: () => new Promise((resolve) => { waiting.push(() => resolve({ _meta: { source: "ai" } })); })
+  });
+  const finishNext = async () => {
+    await settle();
+    now += IN_FLIGHT_LIMIT_MS - 60_000;
+    assert.equal(isSyncInFlight(tenant, "box"), true);
+    waiting.shift()();
+    await settle();
+  };
+  await finishNext();
+  await finishNext();
+  await finishNext();
+  assert.equal((await running).newCount, 3);
+  assert.equal(isSyncInFlight(tenant, "box"), false);
+});
+
+test("serverless polls do not hold off for a running sync", async () => {
+  const env = { ...(await mailboxEnv()), UPDATE_RUNTIME: "cloudflare" };
+  const { connector, pending } = slowConnector();
+  const first = runScheduledEmailSync(env, { connector });
+  await settle();
+  const second = runScheduledEmailSync(env, { connector });
+  await settle();
+  assert.equal(pending.length, 2);
+  for (const finish of pending) finish();
+  assert.deepEqual((await Promise.all([first, second])).map((r) => r.synced), [1, 1]);
 });

@@ -355,22 +355,24 @@ async function sendReconnectAlert(env, source, message, tenant, deps) {
 const syncKey = (tenant, sourceId) => tenantScopeKey(tenant, "sync", sourceId);
 
 export function isSyncInFlight(tenant, sourceId) {
-  const running = inFlightSyncs.get(syncKey(tenant, sourceId));
-  return Boolean(running && Date.now() - running.startedAt < SYNC_IN_FLIGHT_LIMIT_MS);
+  const running = inFlightSyncs.get(syncKey(tenant, sourceId)) || [];
+  return [...running].some((sync) => Date.now() - sync.activeAt < SYNC_IN_FLIGHT_LIMIT_MS);
 }
 
 export async function syncEmailSource(inputSource, env, deps = {}) {
   const key = syncKey(deps.tenant, inputSource.id);
-  const running = { startedAt: Date.now() };
-  inFlightSyncs.set(key, running);
+  const sync = { activeAt: Date.now() };
+  const running = inFlightSyncs.get(key) || new Set();
+  inFlightSyncs.set(key, running.add(sync));
   try {
-    return await runSourceSync(inputSource, env, deps);
+    return await runSourceSync(inputSource, env, deps, sync);
   } finally {
-    if (inFlightSyncs.get(key) === running) inFlightSyncs.delete(key);
+    running.delete(sync);
+    if (running.size === 0) inFlightSyncs.delete(key);
   }
 }
 
-async function runSourceSync(inputSource, env, deps) {
+async function runSourceSync(inputSource, env, deps, sync) {
   const tenant = resolveTenantContext(deps.tenant);
   const stored = deps.keepConnected ? (await listEmailSources(env, tenant)).find((item) => item.id === inputSource.id) : null;
   const source = stored || inputSource;
@@ -411,6 +413,7 @@ async function runSourceSync(inputSource, env, deps) {
     let retryableFailure = false;
     let consecutiveOutages = 0;
     for (const envelope of envelopes) {
+      sync.activeAt = Date.now();
       const tagged = { ...envelope, accountId: source.id };
       const scope = dedupeStore && tagged.messageId ? { tenant, accountId: source.id, messageId: tagged.messageId } : null;
       let claimedByDispatch = false;
