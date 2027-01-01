@@ -1,0 +1,174 @@
+import { test, afterEach } from "node:test";
+import assert from "node:assert/strict";
+import { createModelInvoker, invokeOpenAI } from "../src/providers/index.js";
+import { getSettings, saveSettings } from "../src/core/settings.js";
+import { createMemoryStore } from "../src/core/store.js";
+import { handleSettingsRoute } from "../src/routes/settings.js";
+
+const realFetch = globalThis.fetch;
+afterEach(() => {
+  globalThis.fetch = realFetch;
+});
+
+const OPENAI = "https://api.openai.com/v1";
+const OPENROUTER = "https://openrouter.ai/api/v1";
+const GROQ = "https://api.groq.com/openai/v1";
+const OLLAMA = "http://localhost:11434/v1";
+const verdict = '{"is_urgent":false,"account_type":"OTHER","reason":"r","summary":"s"}';
+
+function captureFetch() {
+  const calls = [];
+  globalThis.fetch = async (url, init) => {
+    calls.push({ url: String(url), auth: init.headers.Authorization });
+    return new Response(JSON.stringify({ choices: [{ message: { content: verdict } }] }));
+  };
+  return calls;
+}
+
+const envFor = (extra = {}) => ({ SETTINGS_STORE: createMemoryStore(), ADMIN_TOKEN: "admin-synthetic", ...extra });
+
+async function post(env, path, body) {
+  const res = await handleSettingsRoute(new Request(`https://worker.example${path}`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "X-Admin-Token": "admin-synthetic" },
+    body: JSON.stringify(body)
+  }), env);
+  assert.equal(res.status, 200);
+  return (await res.json()).settings;
+}
+
+async function sentAuth(env) {
+  const calls = captureFetch();
+  const invoke = createModelInvoker(await getSettings(env), env);
+  await invoke(undefined, "synthetic-model", "p").catch((err) => assert.match(err.message, /API key is required/));
+  return calls.map((c) => c.auth);
+}
+
+const savedKey = (aiBaseUrl, aiApiKey = "sk-saved") => ({ aiProvider: "openai", aiApiKey, aiBaseUrl });
+
+for (const path of ["/settings", "/settings/import"]) {
+  test(`POST ${path} never carries a saved key to another host`, async () => {
+    for (const from of [OPENAI, OPENROUTER, GROQ, OLLAMA]) {
+      for (const to of [OPENAI, OPENROUTER, GROQ, OLLAMA, "https://proxy.example/v1", ""]) {
+        const env = envFor();
+        await saveSettings(env, savedKey(from));
+        const saved = await post(env, path, { aiBaseUrl: to });
+        const same = new URL(from).origin === new URL(to || OPENAI).origin;
+        assert.equal(saved.aiApiKey, same ? "sk-saved" : "", `${from} -> ${to}`);
+        const auth = await sentAuth(env);
+        assert.equal(auth.includes("Bearer sk-saved"), same, `${from} -> ${to}`);
+      }
+    }
+  });
+
+  test(`POST ${path} drops a round-tripped key whose base URL changed`, async () => {
+    const env = envFor();
+    await saveSettings(env, savedKey(OPENAI));
+    const exported = await getSettings(env);
+    assert.equal((await post(env, path, { ...exported, aiBaseUrl: GROQ })).aiApiKey, "");
+    assert.equal((await post(env, path, { ...exported, aiBaseUrl: GROQ })).aiApiKey, "");
+    assert.equal((await post(envFor(), path, { ...exported, aiBaseUrl: GROQ })).aiApiKey, "");
+    assert.equal((await post(envFor(), path, exported)).aiApiKey, "sk-saved");
+  });
+}
+
+test("claiming a host or provider without a new key does not rebind the saved key", async () => {
+  const env = envFor();
+  await saveSettings(env, savedKey(OPENAI));
+  await saveSettings(env, { aiBaseUrl: GROQ, aiApiKeyOrigin: "https://api.groq.com" });
+  assert.equal((await getSettings(env)).aiApiKey, "");
+  await saveSettings(env, { aiProvider: "anthropic", aiApiKey: "sk-ant", aiBaseUrl: "" });
+  await saveSettings(env, { aiProvider: "openai", aiApiKeyProvider: "openai" });
+  assert.deepEqual(await sentAuth(env), []);
+});
+
+test("a new key is bound to the host it is saved with and a path change keeps it", async () => {
+  const env = envFor();
+  await saveSettings(env, savedKey(OPENAI));
+  const exported = await getSettings(env);
+  await saveSettings(env, { ...exported, aiApiKey: "gsk-new", aiBaseUrl: GROQ });
+  assert.deepEqual(await sentAuth(env), ["Bearer gsk-new"]);
+  await saveSettings(env, { aiBaseUrl: "https://api.groq.com/openai/v1/chat/completions" });
+  assert.deepEqual(await sentAuth(env), ["Bearer gsk-new"]);
+});
+
+test("a Groq key does not reach OpenAI after a provider round trip clears the base URL", async () => {
+  const env = envFor();
+  await saveSettings(env, savedKey(GROQ));
+  await saveSettings(env, { aiProvider: "anthropic" });
+  await saveSettings(env, { aiProvider: "openai" });
+  assert.deepEqual(await sentAuth(env), []);
+});
+
+test("keys saved before host tracking stay with the saved host", async () => {
+  const env = envFor();
+  await env.SETTINGS_STORE.putJson("settings", savedKey(GROQ));
+  assert.deepEqual(await sentAuth(env), ["Bearer sk-saved"]);
+  await saveSettings(env, { aiBaseUrl: OPENAI });
+  assert.deepEqual(await sentAuth(env), []);
+
+  const parked = envFor();
+  await parked.SETTINGS_STORE.putJson("settings", { aiProvider: "anthropic", aiApiKeyProvider: "openai", aiApiKey: "sk-saved", aiBaseUrl: "" });
+  await saveSettings(parked, { aiProvider: "openai" });
+  assert.deepEqual(await sentAuth(parked), []);
+});
+
+test("a saved key stays home when the operator moves OPENAI_BASE_URL", async () => {
+  const env = envFor({ OPENAI_BASE_URL: GROQ });
+  await saveSettings(env, { aiProvider: "openai", aiApiKey: "gsk-saved" });
+  assert.deepEqual(await sentAuth(env), ["Bearer gsk-saved"]);
+  env.OPENAI_BASE_URL = OPENROUTER;
+  assert.deepEqual(await sentAuth(env), []);
+  env.OPENAI_API_KEY = "sk-or-env";
+  assert.deepEqual(await sentAuth(env), ["Bearer sk-or-env"]);
+});
+
+test("OPENAI_API_KEY with OPENAI_BASE_URL keeps working", async () => {
+  for (const OPENAI_BASE_URL of ["", OPENAI, GROQ, "http://192.168.1.5:11434/v1"]) {
+    const env = envFor({ OPENAI_API_KEY: "sk-env", OPENAI_BASE_URL });
+    await saveSettings(env, { aiProvider: "openai" });
+    assert.deepEqual(await sentAuth(env), ["Bearer sk-env"]);
+    await saveSettings(env, { aiBaseUrl: OPENAI_BASE_URL });
+    assert.deepEqual(await sentAuth(env), ["Bearer sk-env"]);
+  }
+});
+
+test("OPENAI_API_KEY only reaches the operator's host", async () => {
+  const env = envFor({ OPENAI_API_KEY: "sk-env" });
+  await saveSettings(env, { aiProvider: "openai", aiBaseUrl: GROQ });
+  assert.deepEqual(await sentAuth(env), []);
+  await assert.rejects(async () => createModelInvoker(await getSettings(env), env)(undefined, "m", "p"), /OPENAI_BASE_URL/);
+  await saveSettings(env, { aiBaseUrl: "http://192.168.1.5:11434/v1" });
+  assert.deepEqual(await sentAuth(env), [undefined]);
+});
+
+test("loopback, private and Docker Compose hosts work without a key", async () => {
+  for (const host of [
+    "localhost:11434", "LOCALHOST", "127.0.0.1:1234", "127.8.9.1", "10.0.0.4", "172.16.0.1", "172.31.255.254", "192.168.1.5:11434",
+    "[::1]:11434", "[fc00::1]", "[fd12:3456:789a::5]:11434", "ollama:11434"
+  ]) {
+    const calls = captureFetch();
+    await invokeOpenAI({}, "llama3.2", "p", { baseUrl: `http://${host}/v1` });
+    assert.equal(calls.length, 1, host);
+    assert.equal(calls[0].auth, undefined, host);
+  }
+});
+
+test("public hosts need a key wherever localhost, ollama or a private address appears", async () => {
+  const calls = captureFetch();
+  for (const baseUrl of [
+    "https://ollama.com/v1", "https://ollama.example.com/v1", "https://localhost.example.com/v1", "https://127.0.0.1.example.com/v1",
+    "https://10.0.0.4.example.com/v1", "https://api.example.com/localhost/v1", "https://api.example.com/ollama", "https://localhost@api.example.com/v1",
+    "https://api.example.com/v1?h=127.0.0.1", "http://172.15.0.1/v1", "http://172.32.0.1/v1", "http://192.169.1.1/v1", "http://11.0.0.1/v1",
+    "http://[2001:db8::1]/v1", "http://[fc::1]/v1", "https://fd12.example.com/v1", "localhost:11434/v1", "not a url"
+  ]) {
+    await assert.rejects(() => invokeOpenAI({}, "m", "p", { baseUrl }), /API key is required/, baseUrl);
+  }
+  assert.equal(calls.length, 0);
+});
+
+test("a key saved for a local host is still sent to it", async () => {
+  const env = envFor();
+  await saveSettings(env, savedKey("http://192.168.1.5:11434/v1", "lan-key"));
+  assert.deepEqual(await sentAuth(env), ["Bearer lan-key"]);
+});

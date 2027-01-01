@@ -4,6 +4,7 @@ import { invokeAnthropic } from "./anthropic.js";
 import { invokeGemini } from "./gemini.js";
 import { createLocalDecisionProvider, normalizeDecisionOutput, createModelCascade } from "./decision.js";
 import { DEFAULT_BASE_URLS, RETIRED_MODELS, isForeignDefaultBaseUrl } from "./models.js";
+import { openAIKeyOrigin } from "./hosts.js";
 
 const defaultDecisionProvider = createLocalDecisionProvider();
 
@@ -102,10 +103,12 @@ export function createModelInvoker(settings = {}, env = {}) {
   };
 
   return (runtimeEnv, model, prompt) => {
+    const activeEnv = runtimeEnv || env;
     if (isForeignDefaultBaseUrl(provider.id, options.baseUrl)) {
       throw new Error(`Base URL ${options.baseUrl} belongs to another provider, not ${provider.label}. Update it in Settings -> AI Configuration.`);
     }
-    return provider.invoke(runtimeEnv || env, model, prompt, options);
+    const keyLeftHost = provider.id === "openai" && settings.aiApiKeyOrigin && settings.aiApiKeyOrigin !== openAIKeyOrigin(activeEnv, options.baseUrl);
+    return provider.invoke(activeEnv, model, prompt, keyLeftHost ? { ...options, apiKey: "" } : options);
   };
 }
 

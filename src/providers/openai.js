@@ -1,13 +1,17 @@
 import { parseModelJson, withAiTimeout } from "./utils.js";
 import { isOpenAIReasoningModel } from "./models.js";
+import { isKeylessBaseUrl, openAIKeyOrigin, resolveOpenAIBaseUrl } from "./hosts.js";
 
 export async function invokeOpenAI(env, model, prompt, options = {}) {
-  const baseUrl = (options.baseUrl || env?.OPENAI_BASE_URL || "https://api.openai.com/v1").replace(/\/$/, "");
-  const apiKey = options.apiKey || env?.OPENAI_API_KEY || "";
-  const isLocal = baseUrl.includes("localhost") || baseUrl.includes("127.0.0.1") || baseUrl.includes("ollama");
+  const baseUrl = resolveOpenAIBaseUrl(env, options.baseUrl).replace(/\/$/, "");
+  const ownsEnvKey = openAIKeyOrigin(env, baseUrl) === openAIKeyOrigin(env, "");
+  const apiKey = options.apiKey || (ownsEnvKey && env?.OPENAI_API_KEY) || "";
 
-  if (!apiKey && !isLocal) {
-    throw new Error("OpenAI-compatible API key is required");
+  if (!apiKey && !isKeylessBaseUrl(baseUrl)) {
+    const hint = env?.OPENAI_API_KEY && !ownsEnvKey
+      ? " OPENAI_API_KEY is only sent to the OPENAI_BASE_URL host (api.openai.com when unset); set OPENAI_BASE_URL to this host or save a key for it in Settings."
+      : " Save a key for this host in Settings -> AI Configuration.";
+    throw new Error(`OpenAI-compatible API key is required.${hint}`);
   }
 
   const headers = {
