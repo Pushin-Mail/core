@@ -1,4 +1,4 @@
-import { parseModelJson } from "./utils.js";
+import { parseModelJson, withAiTimeout } from "./utils.js";
 import { isOpenAIReasoningModel } from "./models.js";
 
 export async function invokeOpenAI(env, model, prompt, options = {}) {
@@ -29,33 +29,38 @@ export async function invokeOpenAI(env, model, prompt, options = {}) {
   }
 
   const endpoint = baseUrl.endsWith("/chat/completions") ? baseUrl : `${baseUrl}/chat/completions`;
-  let res = await fetch(endpoint, {
-    method: "POST",
-    headers,
-    body: JSON.stringify({ ...baseBody, response_format: { type: "json_object" } })
-  });
+  return withAiTimeout(options.timeoutMs, async (signal) => {
+    let res = await fetch(endpoint, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ ...baseBody, response_format: { type: "json_object" } }),
+      signal
+    });
 
-  if (!res.ok && res.status === 400) {
-    const errText = await res.text();
-    if (errText.includes("response_format")) {
-      res = await fetch(endpoint, {
-        method: "POST",
-        headers,
-        body: JSON.stringify(baseBody)
-      });
-    } else {
-      throw new Error(`OpenAI-compatible error (${res.status}): ${errText}`);
+    if (!res.ok && res.status === 400) {
+      const errText = await res.text();
+      if (signal.aborted) throw new Error("Request aborted");
+      if (errText.includes("response_format")) {
+        res = await fetch(endpoint, {
+          method: "POST",
+          headers,
+          body: JSON.stringify(baseBody),
+          signal
+        });
+      } else {
+        throw new Error(`OpenAI-compatible error (${res.status}): ${errText}`);
+      }
     }
-  }
 
-  if (!res.ok) {
-    throw new Error(`OpenAI-compatible error (${res.status}): ${await res.text()}`);
-  }
+    if (!res.ok) {
+      throw new Error(`OpenAI-compatible error (${res.status}): ${await res.text()}`);
+    }
 
-  const data = await res.json();
-  const content = data?.choices?.[0]?.message?.content;
-  if (!content) {
-    throw new Error("Empty response from OpenAI-compatible provider");
-  }
-  return parseModelJson(content);
+    const data = await res.json();
+    const content = data?.choices?.[0]?.message?.content;
+    if (!content) {
+      throw new Error("Empty response from OpenAI-compatible provider");
+    }
+    return parseModelJson(content);
+  });
 }

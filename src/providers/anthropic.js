@@ -1,4 +1,4 @@
-import { parseModelJson } from "./utils.js";
+import { parseModelJson, withAiTimeout } from "./utils.js";
 import { isLegacyClaudeModel } from "./models.js";
 
 export async function invokeAnthropic(env, model, prompt, options = {}) {
@@ -15,28 +15,31 @@ export async function invokeAnthropic(env, model, prompt, options = {}) {
       temperature: Number.isFinite(Number(options.temperature)) ? Number(options.temperature) : 0.1
     }
     : { max_tokens: Number(options.maxTokens) || 4096, output_config: { effort: "low" } };
-  const res = await fetch(endpoint, {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      "x-api-key": apiKey,
-      "anthropic-version": "2023-06-01"
-    },
-    body: JSON.stringify({
-      model,
-      ...tuning,
-      messages: [{ role: "user", content: prompt }]
-    })
+  return withAiTimeout(options.timeoutMs, async (signal) => {
+    const res = await fetch(endpoint, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "x-api-key": apiKey,
+        "anthropic-version": "2023-06-01"
+      },
+      body: JSON.stringify({
+        model,
+        ...tuning,
+        messages: [{ role: "user", content: prompt }]
+      }),
+      signal
+    });
+
+    if (!res.ok) {
+      throw new Error(`Anthropic error (${res.status}): ${await res.text()}`);
+    }
+
+    const data = await res.json();
+    const textBlock = data?.content?.find((b) => b.type === "text")?.text;
+    if (!textBlock) {
+      throw new Error("Empty response from Anthropic provider");
+    }
+    return parseModelJson(textBlock);
   });
-
-  if (!res.ok) {
-    throw new Error(`Anthropic error (${res.status}): ${await res.text()}`);
-  }
-
-  const data = await res.json();
-  const textBlock = data?.content?.find((b) => b.type === "text")?.text;
-  if (!textBlock) {
-    throw new Error("Empty response from Anthropic provider");
-  }
-  return parseModelJson(textBlock);
 }
