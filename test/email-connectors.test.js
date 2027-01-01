@@ -287,6 +287,468 @@ test("Zoho Mail connector bootstraps cursor, avoids empty-poll writes, fetches r
   await assert.rejects(() => zoho.syncNew(), (err) => err.code === "auth_expired" && err.statusCode === 401);
 });
 
+function createZohoMockHarness({ folders, selectedFolders, messagesByFolder, onViewRequest, failPage, viewResponse, foldersResponse, baseCursorStore }) {
+  let writes = 0;
+  const baseStore = baseCursorStore || createMemorySyncCursorStore();
+  const cursorStore = {
+    getCursor: (s) => baseStore.getCursor(s),
+    setCursor: async (s, c) => { writes++; return baseStore.setCursor(s, c); },
+    deleteCursor: (s) => baseStore.deleteCursor(s)
+  };
+  const viewCalls = [];
+  const folderList = folders || [{ folderId: "f1", folderName: "Inbox", folderType: "Inbox" }];
+  const fetchImpl = async (url) => {
+    const parsed = new URL(String(url));
+    if (parsed.pathname.endsWith("/accounts")) {
+      return new Response(JSON.stringify({ data: [{ accountId: "z1" }] }));
+    }
+    if (parsed.pathname.endsWith("/folders")) {
+      if (foldersResponse) {
+        const custom = foldersResponse({ messagesByFolder });
+        if (custom) return custom;
+      }
+      return new Response(JSON.stringify({ data: folderList }));
+    }
+    if (parsed.pathname.endsWith("/content")) {
+      const parts = parsed.pathname.split("/");
+      const msgId = parts[parts.length - 2] || "";
+      return new Response(JSON.stringify({ data: { content: `Body ${msgId}` } }));
+    }
+    if (parsed.pathname.endsWith("/messages/view")) {
+      const folderId = parsed.searchParams.get("folderId") || "f1";
+      const start = Number(parsed.searchParams.get("start") || 1);
+      const limit = Number(parsed.searchParams.get("limit") || 10);
+      viewCalls.push({ folderId, start, limit });
+      if (onViewRequest) onViewRequest({ folderId, start, limit, callIndex: viewCalls.length });
+      if (failPage && failPage({ folderId, start, limit, callIndex: viewCalls.length })) {
+        return new Response(JSON.stringify({ status: { description: "Temporary error" } }), { status: 500 });
+      }
+      if (viewResponse) {
+        const custom = viewResponse({ folderId, start, limit, callIndex: viewCalls.length, messagesByFolder });
+        if (custom) return custom;
+      }
+      const list = messagesByFolder[folderId] || [];
+      const offset = Math.max(0, start - 1);
+      return new Response(JSON.stringify({ data: list.slice(offset, offset + limit) }));
+    }
+    return new Response(JSON.stringify({ data: [] }));
+  };
+  const zoho = createZohoConnector({
+    tokenManager: mockTokenManager,
+    region: "com",
+    cursorStore,
+    folders: selectedFolders || folderList.map((f) => f.folderName),
+    fetch: fetchImpl
+  });
+  const scope = { provider: "zoho", accountId: "default" };
+  return {
+    zoho,
+    viewCalls,
+    get writes() { return writes; },
+    setCursor: (cursor) => baseStore.setCursor(scope, cursor),
+    getCursor: () => baseStore.getCursor(scope)
+  };
+}
+
+function makeZohoMsg(id, receivedTime, folderId = "f1") {
+  return {
+    messageId: String(id),
+    folderId,
+    receivedTime: String(receivedTime),
+    fromAddress: `sender-${id}@example.com`,
+    subject: `Subject ${id}`,
+    summary: `Summary ${id}`
+  };
+}
+
+test("Zoho Mail connector syncs 40 new messages in one folder without skipping", async () => {
+  const newMsgs = Array.from({ length: 40 }, (_, i) => makeZohoMsg(101 + i, 2001 + i));
+  const allMsgs = [...newMsgs.slice().reverse(), makeZohoMsg(100, 1000)];
+  const h = createZohoMockHarness({ messagesByFolder: { f1: allMsgs } });
+  await h.setCursor({ receivedTime: 1000, messageId: "100" });
+
+  const first = await h.zoho.syncNew();
+  assert.deepEqual(first.envelopes.map((e) => e.messageId), newMsgs.map((m) => m.messageId));
+  const saved = await h.getCursor();
+  assert.equal(saved.receivedTime, 2040);
+  assert.equal(saved.messageId, "140");
+  assert.equal(h.writes, 1);
+
+  const empty = await h.zoho.syncNew();
+  assert.equal(empty.envelopes.length, 0);
+  assert.equal(h.writes, 1);
+});
+
+test("Zoho Mail connector paginates >40 messages in bounded oldest-first batches", async () => {
+  const newMsgs = Array.from({ length: 65 }, (_, i) => makeZohoMsg(201 + i, 2001 + i));
+  const allMsgs = [...newMsgs.slice().reverse(), makeZohoMsg(100, 1000)];
+  const h = createZohoMockHarness({ messagesByFolder: { f1: allMsgs } });
+  await h.setCursor({ receivedTime: 1000, messageId: "100" });
+
+  const sync1 = await h.zoho.syncNew();
+  assert.deepEqual(h.viewCalls.slice(0, 2), [
+    { folderId: "f1", start: 1, limit: 50 },
+    { folderId: "f1", start: 46, limit: 200 }
+  ]);
+  const ids1 = sync1.envelopes.map((e) => e.messageId);
+  assert.deepEqual(ids1, newMsgs.slice(0, 40).map((m) => m.messageId));
+  const cursor1 = await h.getCursor();
+  assert.equal(cursor1.receivedTime, 2040);
+  assert.equal(cursor1.messageId, "240");
+
+  const sync2 = await h.zoho.syncNew();
+  const ids2 = sync2.envelopes.map((e) => e.messageId);
+  assert.deepEqual(ids2, newMsgs.slice(40).map((m) => m.messageId));
+  const cursor2 = await h.getCursor();
+  assert.equal(cursor2.receivedTime, 2065);
+  assert.equal(cursor2.messageId, "265");
+  assert.equal(h.writes, 2);
+
+  const combined = [...ids1, ...ids2];
+  assert.equal(combined.length, 65);
+  assert.equal(new Set(combined).size, 65);
+  assert.deepEqual(combined, newMsgs.map((m) => m.messageId));
+
+  const sync3 = await h.zoho.syncNew();
+  assert.deepEqual(sync3.envelopes, []);
+  assert.equal(h.writes, 2);
+});
+
+test("Zoho Mail connector breaks same-millisecond ties numerically across batch boundaries", async () => {
+  const newMsgs = Array.from({ length: 45 }, (_, i) => makeZohoMsg(1 + i, 2000));
+  const allMsgs = newMsgs.slice().reverse();
+  const h = createZohoMockHarness({ messagesByFolder: { f1: allMsgs } });
+  await h.setCursor({ receivedTime: 2000, messageId: "" });
+
+  const sync1 = await h.zoho.syncNew();
+  assert.deepEqual(sync1.envelopes.map((e) => e.messageId), newMsgs.slice(0, 40).map((m) => m.messageId));
+  const cursor1 = await h.getCursor();
+  assert.equal(cursor1.receivedTime, 2000);
+  assert.equal(cursor1.messageId, "40");
+
+  const sync2 = await h.zoho.syncNew();
+  assert.deepEqual(sync2.envelopes.map((e) => e.messageId), newMsgs.slice(40).map((m) => m.messageId));
+  const cursor2 = await h.getCursor();
+  assert.equal(cursor2.receivedTime, 2000);
+  assert.equal(cursor2.messageId, "45");
+});
+
+test("Zoho Mail connector merges and sorts multi-folder backlogs before slicing", async () => {
+  const inboxMsgs = Array.from({ length: 30 }, (_, i) => makeZohoMsg(3001 + i, 3001 + i, "inbox"));
+  const alertMsgs = Array.from({ length: 30 }, (_, i) => makeZohoMsg(2501 + i, 2501 + i, "alerts"));
+  const h = createZohoMockHarness({
+    folders: [
+      { folderId: "inbox", folderName: "INBOX", folderType: "Inbox" },
+      { folderId: "alerts", folderName: "Alerts", folderType: "Custom" }
+    ],
+    messagesByFolder: {
+      inbox: [...inboxMsgs.slice().reverse(), makeZohoMsg(100, 1000, "inbox")],
+      alerts: [...alertMsgs.slice().reverse(), makeZohoMsg(99, 1000, "alerts")]
+    }
+  });
+  await h.setCursor({ receivedTime: 2000, messageId: "100" });
+
+  const sync1 = await h.zoho.syncNew();
+  assert.deepEqual(
+    sync1.envelopes.map((e) => e.messageId),
+    [...alertMsgs.map((m) => m.messageId), ...inboxMsgs.slice(0, 10).map((m) => m.messageId)]
+  );
+  const cursor1 = await h.getCursor();
+  assert.equal(cursor1.receivedTime, 3010);
+  assert.equal(cursor1.messageId, "3010");
+
+  const sync2 = await h.zoho.syncNew();
+  assert.deepEqual(sync2.envelopes.map((e) => e.messageId), inboxMsgs.slice(10).map((m) => m.messageId));
+  const cursor2 = await h.getCursor();
+  assert.equal(cursor2.receivedTime, 3030);
+  assert.equal(cursor2.messageId, "3030");
+});
+
+test("Zoho Mail connector leaves cursor untouched when pagination fails mid-sync", async () => {
+  const newMsgs = Array.from({ length: 65 }, (_, i) => makeZohoMsg(201 + i, 2001 + i));
+  const allMsgs = [...newMsgs.slice().reverse(), makeZohoMsg(100, 1000)];
+  const h = createZohoMockHarness({
+    messagesByFolder: { f1: allMsgs },
+    failPage: ({ start }) => start > 1
+  });
+  await h.setCursor({ receivedTime: 1000, messageId: "100" });
+
+  await assert.rejects(() => h.zoho.syncNew(), /Zoho Mail API failed \(500\)/);
+  assert.equal(h.writes, 0);
+  const saved = await h.getCursor();
+  assert.equal(saved.receivedTime, 1000);
+  assert.equal(saved.messageId, "100");
+});
+
+test("Zoho Mail connector throws without advancing cursor when pagination depth is exhausted", async () => {
+  const newMsgs = Array.from({ length: 5000 }, (_, i) => makeZohoMsg(1000 + i, 5000 + i));
+  const allMsgs = newMsgs.slice().reverse();
+  const h = createZohoMockHarness({ messagesByFolder: { f1: allMsgs } });
+  await h.setCursor({ receivedTime: 1000, messageId: "1" });
+
+  await assert.rejects(
+    () => h.zoho.syncNew(),
+    (err) => /25-page sync limit.*remove this mailbox and connect it again.*unsynced mail is skipped/i.test(err.message) && !/unread|reconnect/i.test(err.message)
+  );
+  assert.equal(h.viewCalls.length, 25);
+  assert.equal(h.writes, 0);
+  const saved = await h.getCursor();
+  assert.equal(saved.receivedTime, 1000);
+  assert.equal(saved.messageId, "1");
+});
+
+test("Zoho Mail connector stops on first page when cursor sits behind >50 older messages", async () => {
+  const newMsgs = Array.from({ length: 10 }, (_, i) => makeZohoMsg(201 + i, 2001 + i));
+  const oldMsgs = Array.from({ length: 60 }, (_, i) => makeZohoMsg(1 + i, 501 + i));
+  const allMsgs = [...newMsgs.slice().reverse(), ...oldMsgs.slice().reverse()];
+  const h = createZohoMockHarness({ messagesByFolder: { f1: allMsgs } });
+  await h.setCursor({ receivedTime: 1000, messageId: "100" });
+
+  const res = await h.zoho.syncNew();
+  assert.equal(h.viewCalls.length, 1);
+  assert.deepEqual(res.envelopes.map((e) => e.messageId), newMsgs.map((m) => m.messageId));
+});
+
+test("Zoho Mail connector handles exact 50-message folder without older mail via overlap tail page", async () => {
+  const newMsgs = Array.from({ length: 50 }, (_, i) => makeZohoMsg(101 + i, 2001 + i));
+  const allMsgs = newMsgs.slice().reverse();
+  const h = createZohoMockHarness({ messagesByFolder: { f1: allMsgs } });
+  await h.setCursor({ receivedTime: 1000, messageId: "100" });
+
+  const sync1 = await h.zoho.syncNew();
+  assert.deepEqual(h.viewCalls, [
+    { folderId: "f1", start: 1, limit: 50 },
+    { folderId: "f1", start: 46, limit: 200 }
+  ]);
+  assert.deepEqual(sync1.envelopes.map((e) => e.messageId), newMsgs.slice(0, 40).map((m) => m.messageId));
+  const sync2 = await h.zoho.syncNew();
+  assert.deepEqual(sync2.envelopes.map((e) => e.messageId), newMsgs.slice(40).map((m) => m.messageId));
+});
+
+test("Zoho Mail connector rejects truncated 200 body or non-array data without advancing cursor", async () => {
+  const newMsgs = Array.from({ length: 120 }, (_, i) => makeZohoMsg(101 + i, 2001 + i));
+  const allMsgs = [...newMsgs.slice().reverse(), makeZohoMsg(100, 1000)];
+  const cases = [
+    { body: () => new Response('{"status":{"code":200},"data":[', { status: 200 }), expectedStatus: 502 },
+    { body: () => new Response(JSON.stringify({ status: { code: 200 } }), { status: 200 }), expectedStatus: 502 },
+    { body: () => new Response(JSON.stringify({ status: { code: 500, description: "backend" } }), { status: 200 }), expectedStatus: 500 }
+  ];
+  for (const { body, expectedStatus } of cases) {
+    const h = createZohoMockHarness({
+      messagesByFolder: { f1: allMsgs },
+      viewResponse: ({ callIndex }) => (callIndex === 2 ? body() : null)
+    });
+    await h.setCursor({ receivedTime: 1000, messageId: "100" });
+    await assert.rejects(
+      () => h.zoho.syncNew(),
+      (err) => /Zoho Mail API failed/.test(err.message) && err.statusCode === expectedStatus
+    );
+    assert.equal(h.writes, 0);
+    const saved = await h.getCursor();
+    assert.equal(saved.receivedTime, 1000);
+    assert.equal(saved.messageId, "100");
+  }
+});
+
+test("Zoho Mail connector rejects stalled pagination when API ignores start", async () => {
+  const newMsgs = Array.from({ length: 500 }, (_, i) => makeZohoMsg(101 + i, 2001 + i));
+  const allMsgs = [...newMsgs.slice().reverse(), makeZohoMsg(100, 1000)];
+  const h = createZohoMockHarness({
+    messagesByFolder: { f1: allMsgs },
+    viewResponse: ({ limit }) => new Response(JSON.stringify({ status: { code: 200 }, data: allMsgs.slice(0, limit) }))
+  });
+  await h.setCursor({ receivedTime: 1000, messageId: "100" });
+
+  await assert.rejects(() => h.zoho.syncNew(), /stalled/);
+  assert.equal(h.writes, 0);
+  const saved = await h.getCursor();
+  assert.equal(saved.receivedTime, 1000);
+  assert.equal(saved.messageId, "100");
+});
+
+test("Zoho Mail connector absorbs small concurrent deletions and fails closed on large shifts", async () => {
+  const smallMsgs = Array.from({ length: 85 }, (_, i) => makeZohoMsg(101 + i, 2001 + i));
+  const smallList = [...smallMsgs.slice().reverse(), makeZohoMsg(100, 1000)];
+  const smallHarness = createZohoMockHarness({
+    messagesByFolder: { f1: smallList },
+    onViewRequest: ({ callIndex }) => {
+      if (callIndex === 2) smallList.splice(0, 2);
+    }
+  });
+  await smallHarness.setCursor({ receivedTime: 1000, messageId: "100" });
+  const surviving = smallMsgs.slice(0, 83).map((m) => m.messageId);
+  const out1 = await smallHarness.zoho.syncNew();
+  const out2 = await smallHarness.zoho.syncNew();
+  const out3 = await smallHarness.zoho.syncNew();
+  assert.deepEqual([...out1.envelopes, ...out2.envelopes, ...out3.envelopes].map((e) => e.messageId), surviving);
+
+  const largeMsgs = Array.from({ length: 85 }, (_, i) => makeZohoMsg(101 + i, 2001 + i));
+  const largeList = [...largeMsgs.slice().reverse(), makeZohoMsg(100, 1000)];
+  const largeHarness = createZohoMockHarness({
+    messagesByFolder: { f1: largeList },
+    onViewRequest: ({ callIndex }) => {
+      if (callIndex === 2) largeList.splice(0, 8);
+    }
+  });
+  await largeHarness.setCursor({ receivedTime: 1000, messageId: "100" });
+  await assert.rejects(() => largeHarness.zoho.syncNew(), /shifted/);
+  assert.equal(largeHarness.writes, 0);
+  const saved = await largeHarness.getCursor();
+  assert.equal(saved.receivedTime, 1000);
+  assert.equal(saved.messageId, "100");
+});
+
+test("Zoho Mail connector ignores sentDateInGMT when receivedTime is missing", async () => {
+  const newMsgs = Array.from({ length: 70 }, (_, i) => makeZohoMsg(101 + i, 2001 + i));
+  const skewedStale = { messageId: "900", folderId: "f1", sentDateInGMT: "500", fromAddress: "a@example.com", subject: "Skew stale" };
+  const skewedFuture = { messageId: "901", folderId: "f1", sentDateInGMT: "99999", fromAddress: "a@example.com", subject: "Skew future" };
+  const allMsgs = [skewedFuture, ...newMsgs.slice(40).reverse(), skewedStale, ...newMsgs.slice(0, 40).reverse(), makeZohoMsg(100, 1000)];
+  const h = createZohoMockHarness({ messagesByFolder: { f1: allMsgs } });
+  await h.setCursor({ receivedTime: 1000, messageId: "100" });
+
+  const sync1 = await h.zoho.syncNew();
+  assert.deepEqual(sync1.envelopes.map((e) => e.messageId), newMsgs.slice(0, 40).map((m) => m.messageId));
+  const cursor1 = await h.getCursor();
+  assert.equal(cursor1.receivedTime, 2040);
+  assert.equal(cursor1.messageId, "140");
+
+  const sync2 = await h.zoho.syncNew();
+  assert.deepEqual(sync2.envelopes.map((e) => e.messageId), newMsgs.slice(40).map((m) => m.messageId));
+  const cursor2 = await h.getCursor();
+  assert.equal(cursor2.receivedTime, 2070);
+  assert.equal(cursor2.messageId, "170");
+});
+
+test("Zoho Mail connector rejects malformed /folders 200 response on multi-folder source without advancing cursor", async () => {
+  const cases = [
+    () => new Response('{"status":{"code":200},"data":[', { status: 200 }),
+    () => new Response(JSON.stringify({ status: { code: 200 } }), { status: 200 })
+  ];
+  for (const badFolders of cases) {
+    const h = createZohoMockHarness({
+      folders: [
+        { folderId: "inbox", folderName: "INBOX", folderType: "Inbox" },
+        { folderId: "alerts", folderName: "Alerts", folderType: "Custom" }
+      ],
+      messagesByFolder: {
+        inbox: [makeZohoMsg(20, 20, "inbox")],
+        alerts: [makeZohoMsg(15, 15, "alerts")]
+      },
+      foldersResponse: () => badFolders()
+    });
+    await h.setCursor({ receivedTime: 10, messageId: "10" });
+    await assert.rejects(
+      () => h.zoho.syncNew(),
+      (err) => /Zoho Mail API failed/.test(err.message) && err.statusCode === 502
+    );
+    assert.equal(h.writes, 0);
+    const saved = await h.getCursor();
+    assert.equal(saved.receivedTime, 10);
+    assert.equal(saved.messageId, "10");
+  }
+});
+
+test("Zoho Mail connector uses per-folder cursors so concurrent arrivals across folders are not skipped", async () => {
+  const inboxList = [makeZohoMsg(10, 10, "inbox")];
+  const alertsList = [];
+  let injected = false;
+  const h = createZohoMockHarness({
+    folders: [
+      { folderId: "inbox", folderName: "INBOX", folderType: "Inbox" },
+      { folderId: "alerts", folderName: "Alerts", folderType: "Custom" }
+    ],
+    messagesByFolder: { inbox: inboxList, alerts: alertsList },
+    onViewRequest: ({ folderId }) => {
+      if (!injected && folderId === "alerts") {
+        injected = true;
+        inboxList.unshift(makeZohoMsg(30, 30, "inbox"));
+        alertsList.unshift(makeZohoMsg(31, 31, "alerts"));
+      }
+    }
+  });
+  await h.setCursor({ receivedTime: 10, messageId: "10" });
+
+  const sync1 = await h.zoho.syncNew();
+  assert.deepEqual(sync1.envelopes.map((e) => e.messageId), ["31"]);
+  const cursor1 = await h.getCursor();
+  assert.deepEqual(cursor1.folders.inbox, { receivedTime: 10, messageId: "10" });
+  assert.deepEqual(cursor1.folders.alerts, { receivedTime: 31, messageId: "31" });
+  assert.equal(h.writes, 1);
+
+  const sync2 = await h.zoho.syncNew();
+  assert.deepEqual(sync2.envelopes.map((e) => e.messageId), ["30"]);
+  const cursor2 = await h.getCursor();
+  assert.deepEqual(cursor2.folders.inbox, { receivedTime: 30, messageId: "30" });
+  assert.deepEqual(cursor2.folders.alerts, { receivedTime: 31, messageId: "31" });
+  assert.equal(h.writes, 2);
+
+  const sync3 = await h.zoho.syncNew();
+  assert.deepEqual(sync3.envelopes, []);
+  assert.equal(h.writes, 2);
+});
+
+test("Zoho Mail connector bootstraps every target folder independently so busy secondary folders do not flood", async () => {
+  const inboxMsgs = [makeZohoMsg(1, 100, "inbox")];
+  const alertMsgs = Array.from({ length: 60 }, (_, i) => makeZohoMsg(11 + i, 5001 + i, "alerts")).reverse();
+  const h = createZohoMockHarness({
+    folders: [
+      { folderId: "inbox", folderName: "INBOX", folderType: "Inbox" },
+      { folderId: "alerts", folderName: "Alerts", folderType: "Custom" }
+    ],
+    messagesByFolder: { inbox: inboxMsgs, alerts: alertMsgs }
+  });
+
+  const boot = await h.zoho.bootstrapCursor();
+  assert.deepEqual(boot.folders.inbox, { receivedTime: 100, messageId: "1" });
+  assert.deepEqual(boot.folders.alerts, { receivedTime: 5060, messageId: "70" });
+  assert.equal(boot.receivedTime, 5060);
+  assert.equal(h.writes, 1);
+
+  const empty = await h.zoho.syncNew();
+  assert.deepEqual(empty.envelopes, []);
+  assert.equal(h.writes, 1);
+
+  inboxMsgs.unshift(makeZohoMsg(200, 200, "inbox"));
+  alertMsgs.unshift(makeZohoMsg(6000, 6000, "alerts"));
+  const next = await h.zoho.syncNew();
+  assert.deepEqual(next.envelopes.map((e) => e.messageId), ["200", "6000"]);
+  const saved = await h.getCursor();
+  assert.deepEqual(saved.folders.inbox, { receivedTime: 200, messageId: "200" });
+  assert.deepEqual(saved.folders.alerts, { receivedTime: 6000, messageId: "6000" });
+});
+
+test("Zoho Mail connector prunes removed folders from saved cursors", async () => {
+  const sharedStore = createMemorySyncCursorStore();
+  const folders = [
+    { folderId: "inbox", folderName: "INBOX", folderType: "Inbox" },
+    { folderId: "alerts", folderName: "Alerts", folderType: "Custom" }
+  ];
+  const inboxMsgs = [makeZohoMsg(1000, 1000, "inbox")];
+  const alertsMsgs = [makeZohoMsg(5000, 5000, "alerts")];
+  const twoFolder = createZohoMockHarness({
+    folders,
+    messagesByFolder: { inbox: inboxMsgs, alerts: alertsMsgs },
+    baseCursorStore: sharedStore
+  });
+  await twoFolder.zoho.bootstrapCursor();
+  const boot = await twoFolder.getCursor();
+  assert.deepEqual(Object.keys(boot.folders).sort(), ["alerts", "inbox"]);
+
+  inboxMsgs.unshift(makeZohoMsg(1500, 1500, "inbox"));
+  const oneFolder = createZohoMockHarness({
+    folders,
+    selectedFolders: ["INBOX"],
+    messagesByFolder: { inbox: inboxMsgs, alerts: alertsMsgs },
+    baseCursorStore: sharedStore
+  });
+  const synced = await oneFolder.zoho.syncNew();
+  assert.deepEqual(synced.envelopes.map((e) => e.messageId), ["1500"]);
+  const after = await oneFolder.getCursor();
+  assert.equal(after.folders, undefined);
+  assert.equal(after.receivedTime, 1500);
+  assert.equal(after.messageId, "1500");
+});
+
 test("Gmail, MS Graph, and JMAP avoid cursor writes on empty polls", async () => {
   const wrapCounter = () => {
     const base = createMemorySyncCursorStore();
