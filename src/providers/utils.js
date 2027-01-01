@@ -1,8 +1,13 @@
-export const DEFAULT_AI_TIMEOUT_MS = 60_000;
+import { isKeylessBaseUrl } from "./hosts.js";
 
-export function resolveAiTimeoutMs(timeoutMs) {
+export const DEFAULT_AI_TIMEOUT_MS = 60_000;
+export const LOCAL_AI_TIMEOUT_MS = 300_000;
+
+export function resolveAiTimeoutMs(timeoutMs, baseUrl = "") {
   const parsed = Number(timeoutMs);
-  return Number.isFinite(parsed) && parsed > 0 ? parsed : DEFAULT_AI_TIMEOUT_MS;
+  return Number.isFinite(parsed) && parsed > 0
+    ? parsed
+    : isKeylessBaseUrl(baseUrl) ? LOCAL_AI_TIMEOUT_MS : DEFAULT_AI_TIMEOUT_MS;
 }
 
 function createAiTimeoutError(timeoutMs) {

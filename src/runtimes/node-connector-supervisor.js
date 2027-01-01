@@ -1,5 +1,5 @@
 import { listActiveEmailSourceTenants, listEmailSources } from "../core/email-sources.js";
-import { createConnectorForSource, isSyncBlocked, syncEmailSource } from "../core/email-sync.js";
+import { createConnectorForSource, isSyncBlocked, isSyncInFlight, syncEmailSource } from "../core/email-sync.js";
 
 function sleep(ms, signal) {
   return new Promise((resolve) => {
@@ -137,6 +137,7 @@ export function createNodeConnectorSupervisor(env, options = {}) {
         const signature = JSON.stringify([source.updatedAt, source.paused, source.status]);
         const existing = workers.get(key);
         if (existing && existing.signature === signature) continue;
+        if (isSyncInFlight(tenant, source.id)) continue;
         if (existing) stopWorker(key);
         startWorker(tenant, source);
       }
