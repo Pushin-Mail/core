@@ -160,6 +160,18 @@ export const settingsClientScript = `
     updateRetiredNote();
   };
 
+  const reconcileSavedKey = (sent, saved) => {
+    if (!sent.aiApiKey || !saved) return;
+    aiSavedKey = saved.aiApiKey || '';
+    aiSavedOwner = saved.aiApiKeyProvider || '';
+    aiSavedBaseUrl = saved.aiBaseUrl || 'https://api.openai.com/v1';
+    if (aiSavedKey) return;
+    el('aiApiKey').value = '';
+    aiKeyDrafts = {};
+    noteAiKeyInput();
+    showAiNote(['The saved API key belongs to another host, so it was removed. Enter a key for the current base URL if it needs one.']);
+  };
+
   const switchAiCredentials = (selected) => {
     const notes = [];
     if (selected.requiresApiKey) {
@@ -453,12 +465,14 @@ export const settingsClientScript = `
       showResult('testResults', 'Error: ' + NTFY_PRIVATE_SERVER_ERROR, false);
       return false;
     }
-    const res = await apiCall('/settings', { method: 'POST', body: JSON.stringify(buildSettingsPayload()) });
+    const payload = buildSettingsPayload();
+    const res = await apiCall('/settings', { method: 'POST', body: JSON.stringify(payload) });
     if (!res.ok) {
       setSaveStatus('Save failed: ' + (res.data.error || res.status), 'err');
       showResult('testResults', 'Error: ' + (res.data.error || res.status), false);
       return false;
     }
+    reconcileSavedKey(payload, res.data.settings);
     if (typeof hasUnsavedUpdateCredentials === 'function' && hasUnsavedUpdateCredentials()) {
       const credRes = await saveUpdateCredentialsRequest();
       if (!credRes.ok) {

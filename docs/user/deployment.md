@@ -115,8 +115,8 @@ Configure variables via `wrangler.jsonc` (`vars`), `.dev.vars` (local), host env
 | `AI_PROVIDER` | Fallback provider when saved `aiProvider` is empty (fresh store defaults to `cloudflare`) | `cloudflare` |
 | `AI_MODELS` | Comma-separated model fallback order (`cloudflare/auto` requires AI Gateway Unified Billing credits) | `@cf/meta/llama-3.3-70b-instruct-fp8-fast,@cf/google/gemma-4-26b-a4b-it,@cf/meta/llama-3.1-8b-instruct,cloudflare/auto` |
 | `AI_GATEWAY_ID` | Optional Cloudflare AI Gateway ID (blank runs direct Workers AI) | `""` |
-| `OPENAI_API_KEY` | API key for OpenAI-compatible provider | — |
-| `OPENAI_BASE_URL` | Base URL for OpenAI-compatible endpoints (OpenRouter, Groq, Ollama) | `https://api.openai.com/v1` |
+| `OPENAI_API_KEY` | API key for the host in `OPENAI_BASE_URL`. It is never sent to a different host chosen in `/settings`, so for Groq, OpenRouter, or another host set both variables or save the key in `/settings` | — |
+| `OPENAI_BASE_URL` | Base URL for OpenAI-compatible endpoints (OpenRouter, Groq, Ollama). `localhost`, private network addresses, and the Compose host `ollama` need no key | `https://api.openai.com/v1` |
 | `ANTHROPIC_API_KEY` | API key for Anthropic Claude | — |
 | `GEMINI_API_KEY` | API key for Google Gemini | — |
 | `PUSHOVER_APP_TOKEN` | Legacy Pushover app token fallback when no targets are saved | — |

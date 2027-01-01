@@ -146,7 +146,7 @@ function createUi() {
   };
   const body = settingsClientScript.split("bindPipelineTests();")[0];
   const api = new Function("document", "window",
-    `${settingsUiHelpers}\n${body}\nreturn { renderOpenAIPresets, renderProviderOptions, updateProviderFields, buildAiCredentialFields, loadAiFields, noteAiKeyInput, setCatalog: (c) => { providerCatalog = c; } };`
+    `${settingsUiHelpers}\n${body}\nreturn { renderOpenAIPresets, renderProviderOptions, updateProviderFields, buildAiCredentialFields, loadAiFields, noteAiKeyInput, reconcileSavedKey, setCatalog: (c) => { providerCatalog = c; } };`
   )({ getElementById: el, createElement: makeNode, createTextNode: makeNode }, {});
   api.setCatalog(listProviders());
   const load = (settings) => api.loadAiFields(settings);
@@ -238,4 +238,27 @@ test("returning to the saved key's host preset restores the key", () => {
   ui.el("openaiPresets").children[2].onclick();
   ui.el("openaiPresets").children[0].onclick();
   assert.equal(ui.el("aiApiKey").value, "sk-openai");
+});
+
+test("a key the server dropped on save is cleared from the form so the next save cannot resend it", () => {
+  const ui = createUi();
+  ui.load(savedOpenAI);
+  ui.el("aiBaseUrl").value = "https://proxy.example/v1";
+  const sent = ui.buildAiCredentialFields();
+  ui.reconcileSavedKey(sent, { ...savedOpenAI, aiBaseUrl: "https://proxy.example/v1", aiApiKey: "", aiApiKeyProvider: "" });
+  assert.equal(ui.buildAiCredentialFields().aiApiKey, "");
+  assert.equal(ui.buildAiCredentialFields().aiBaseUrl, "https://proxy.example/v1");
+  assert.match(ui.el("aiSwitchNote").textContent, /enter a key/i);
+});
+
+test("a key replaced by a save is the one cleared when the host preset changes", () => {
+  const ui = createUi();
+  ui.load(savedOpenAI);
+  ui.renderOpenAIPresets();
+  ui.el("aiBaseUrl").value = "https://proxy.example/v1";
+  ui.type("sk-proxy");
+  const sent = ui.buildAiCredentialFields();
+  ui.reconcileSavedKey(sent, { ...savedOpenAI, ...sent });
+  ui.el("openaiPresets").children[0].onclick();
+  assert.equal(ui.el("aiApiKey").value, "");
 });

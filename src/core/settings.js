@@ -3,6 +3,7 @@ import { normalizeRuleList } from "./rules.js";
 import { isDefaultTenant, tenantScopeKey } from "./context.js";
 import { applyOrgPolicyIfPresent } from "./org-policy.js";
 import { isOtherProviderBaseUrl } from "../providers/models.js";
+import { UNKNOWN_KEY_ORIGIN, openAIKeyOrigin } from "../providers/hosts.js";
 
 export const DEFAULT_RULES = {
   alwaysUrgentSenders: [],
@@ -54,6 +55,7 @@ Return ONLY a valid, parseable JSON object (no markdown backticks) with these ex
   aiBaseUrl: "",
   aiApiKey: "",
   aiApiKeyProvider: "",
+  aiApiKeyOrigin: "",
   aiTemperature: 0.1,
   sensitivity: "balanced",
   maxBodyLength: 2000,
@@ -129,15 +131,26 @@ function buildBaseDefaults(env) {
 const isPlainObject = (value) => Boolean(value && typeof value === "object" && !Array.isArray(value));
 const filterTargets = (list) => list.filter(isPlainObject);
 
+const isOpenAI = (provider) => String(provider || "").toLowerCase() === "openai";
+
+function originForSavedKey(env, settings) {
+  if (!settings.aiApiKey || !isOpenAI(settings.aiApiKeyProvider)) return "";
+  return isOpenAI(settings.aiProvider) ? openAIKeyOrigin(env, settings.aiBaseUrl) : UNKNOWN_KEY_ORIGIN;
+}
+
 function normalizeStoredSettings(env, stored, baseDefaults) {
   const envModels = typeof env?.AI_MODELS === "string" && env.AI_MODELS.trim() ? env.AI_MODELS.trim() : null;
   const envGateway = typeof env?.AI_GATEWAY_ID === "string" && env.AI_GATEWAY_ID.trim() ? env.AI_GATEWAY_ID.trim() : null;
   if (!isPlainObject(stored)) return baseDefaults;
+  const aiProvider = typeof stored.aiProvider === "string" && stored.aiProvider ? stored.aiProvider : (env?.AI_PROVIDER || DEFAULT_SETTINGS.aiProvider);
+  const aiApiKeyProvider = stored.aiApiKey ? String(stored.aiApiKeyProvider || stored.aiProvider || env?.AI_PROVIDER || "") : "";
+  const derivedOrigin = originForSavedKey(env, { ...stored, aiProvider, aiApiKeyProvider });
   return {
     ...DEFAULT_SETTINGS,
     ...stored,
-    aiProvider: typeof stored.aiProvider === "string" && stored.aiProvider ? stored.aiProvider : (env?.AI_PROVIDER || DEFAULT_SETTINGS.aiProvider),
-    aiApiKeyProvider: stored.aiApiKey ? String(stored.aiApiKeyProvider || stored.aiProvider || env?.AI_PROVIDER || "") : "",
+    aiProvider,
+    aiApiKeyProvider,
+    aiApiKeyOrigin: derivedOrigin ? String(stored.aiApiKeyOrigin || derivedOrigin) : "",
     aiModels: stored.aiModels || envModels || DEFAULT_SETTINGS.aiModels,
     aiGatewayId: stored.aiGatewayId !== undefined ? stored.aiGatewayId : (envGateway || DEFAULT_SETTINGS.aiGatewayId),
     maxBodyLength: Number(stored.maxBodyLength) > 0 ? Number(stored.maxBodyLength) : DEFAULT_SETTINGS.maxBodyLength,
@@ -163,12 +176,27 @@ export async function getSettings(env, tenant) {
   return applyOrgPolicyIfPresent(env, tenant, baseDefaults, normalized);
 }
 
+const replacesKey = (existing, incoming) => incoming.aiApiKey !== undefined && incoming.aiApiKey !== existing.aiApiKey;
+
 function resolveKeyOwner(existing, incoming, merged) {
   if (!merged.aiApiKey) return "";
-  const replaced = incoming.aiApiKey !== undefined && incoming.aiApiKey !== existing.aiApiKey;
+  const replaced = replacesKey(existing, incoming);
   const claimed = typeof incoming.aiApiKeyProvider === "string" ? incoming.aiApiKeyProvider : "";
   if (claimed && !(replaced && claimed === existing.aiApiKeyProvider)) return claimed;
   return replaced ? merged.aiProvider : existing.aiApiKeyProvider || merged.aiProvider;
+}
+
+function resolveKeyOrigin(env, existing, incoming, merged) {
+  const current = originForSavedKey(env, merged);
+  if (!current) return "";
+  if (!replacesKey(existing, incoming)) return existing.aiApiKeyOrigin || UNKNOWN_KEY_ORIGIN;
+  const claimed = typeof incoming.aiApiKeyOrigin === "string" ? incoming.aiApiKeyOrigin : "";
+  return claimed && claimed !== existing.aiApiKeyOrigin ? claimed : current;
+}
+
+function dropKeySavedForAnotherHost(env, settings) {
+  if (!isOpenAI(settings.aiProvider) || settings.aiApiKeyOrigin === originForSavedKey(env, settings)) return settings;
+  return { ...settings, aiApiKey: "", aiApiKeyProvider: "", aiApiKeyOrigin: "" };
 }
 
 export async function saveSettings(env, incoming, tenant) {
@@ -193,9 +221,11 @@ export async function saveSettings(env, incoming, tenant) {
   if (incoming.aiBaseUrl === undefined && merged.aiProvider !== existing.aiProvider && isOtherProviderBaseUrl(merged.aiProvider, existing.aiBaseUrl)) {
     merged.aiBaseUrl = "";
   }
+  merged.aiApiKeyOrigin = resolveKeyOrigin(env, existing, incoming, merged);
+  const next = dropKeySavedForAnotherHost(env, merged);
 
-  await store.putJson(settingsStorageKey(tenant), merged);
-  return applyOrgPolicyIfPresent(env, tenant, baseDefaults, merged);
+  await store.putJson(settingsStorageKey(tenant), next);
+  return applyOrgPolicyIfPresent(env, tenant, baseDefaults, next);
 }
 
 export async function resetSettings(env, options = {}) {
