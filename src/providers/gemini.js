@@ -1,4 +1,4 @@
-import { parseModelJson, withAiTimeout } from "./utils.js";
+import { parseModelJson, resolveAiTimeoutMs, withAiTimeout } from "./utils.js";
 import { isSamplingFreeGeminiModel } from "./models.js";
 
 export async function invokeGemini(env, model, prompt, options = {}) {
@@ -11,7 +11,7 @@ export async function invokeGemini(env, model, prompt, options = {}) {
   const cleanModel = model.replace(/^models\//, "");
   const endpoint = `${baseUrl}/models/${encodeURIComponent(cleanModel)}:generateContent?key=${encodeURIComponent(apiKey)}`;
 
-  return withAiTimeout(options.timeoutMs, async (signal) => {
+  return withAiTimeout(resolveAiTimeoutMs(options.timeoutMs, baseUrl), async (signal) => {
     const res = await fetch(endpoint, {
       method: "POST",
       headers: { "Content-Type": "application/json" },

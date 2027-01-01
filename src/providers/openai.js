@@ -1,4 +1,4 @@
-import { parseModelJson, withAiTimeout } from "./utils.js";
+import { parseModelJson, resolveAiTimeoutMs, withAiTimeout } from "./utils.js";
 import { isOpenAIReasoningModel } from "./models.js";
 import { UNKNOWN_KEY_ORIGIN, isKeylessBaseUrl, openAIKeyOrigin, resolveOpenAIBaseUrl } from "./hosts.js";
 
@@ -37,7 +37,7 @@ export async function invokeOpenAI(env, model, prompt, options = {}) {
   }
 
   const endpoint = baseUrl.endsWith("/chat/completions") ? baseUrl : `${baseUrl}/chat/completions`;
-  return withAiTimeout(options.timeoutMs, async (signal) => {
+  return withAiTimeout(resolveAiTimeoutMs(options.timeoutMs, baseUrl), async (signal) => {
     let res = await fetch(endpoint, {
       method: "POST",
       headers,

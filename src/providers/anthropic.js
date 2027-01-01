@@ -1,4 +1,4 @@
-import { parseModelJson, withAiTimeout } from "./utils.js";
+import { parseModelJson, resolveAiTimeoutMs, withAiTimeout } from "./utils.js";
 import { isLegacyClaudeModel } from "./models.js";
 
 export async function invokeAnthropic(env, model, prompt, options = {}) {
@@ -15,7 +15,7 @@ export async function invokeAnthropic(env, model, prompt, options = {}) {
       temperature: Number.isFinite(Number(options.temperature)) ? Number(options.temperature) : 0.1
     }
     : { max_tokens: Number(options.maxTokens) || 4096, output_config: { effort: "low" } };
-  return withAiTimeout(options.timeoutMs, async (signal) => {
+  return withAiTimeout(resolveAiTimeoutMs(options.timeoutMs, baseUrl), async (signal) => {
     const res = await fetch(endpoint, {
       method: "POST",
       headers: {

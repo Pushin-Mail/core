@@ -1,4 +1,4 @@
-import { resolveTenantContext } from "./context.js";
+import { resolveTenantContext, tenantScopeKey } from "./context.js";
 import { getErrorMessage } from "./errors.js";
 import { getOrgPolicy, resolveEffectiveSettings } from "./org-policy.js";
 import { normalizeRuleList } from "./rules.js";
@@ -30,7 +30,9 @@ const ONE_DAY_MS = 24 * 60 * 60 * 1000;
 const AI_RETRY_WINDOW_MS = 7 * ONE_DAY_MS;
 const ONE_HOUR_MS = 60 * 60 * 1000;
 const MAX_CONSECUTIVE_AI_FAILURES = 3;
+const SYNC_IN_FLIGHT_LIMIT_MS = 15 * 60 * 1000;
 const DEDUPE_TTL_MS = AI_RETRY_WINDOW_MS + ONE_DAY_MS;
+const inFlightSyncs = new Map();
 const isPlainObject = (value) => Boolean(value && typeof value === "object" && !Array.isArray(value));
 
 const RULE_LIST_KEYS = [
@@ -350,7 +352,25 @@ async function sendReconnectAlert(env, source, message, tenant, deps) {
   }
 }
 
+const syncKey = (tenant, sourceId) => tenantScopeKey(tenant, "sync", sourceId);
+
+export function isSyncInFlight(tenant, sourceId) {
+  const running = inFlightSyncs.get(syncKey(tenant, sourceId));
+  return Boolean(running && Date.now() - running.startedAt < SYNC_IN_FLIGHT_LIMIT_MS);
+}
+
 export async function syncEmailSource(inputSource, env, deps = {}) {
+  const key = syncKey(deps.tenant, inputSource.id);
+  const running = { startedAt: Date.now() };
+  inFlightSyncs.set(key, running);
+  try {
+    return await runSourceSync(inputSource, env, deps);
+  } finally {
+    if (inFlightSyncs.get(key) === running) inFlightSyncs.delete(key);
+  }
+}
+
+async function runSourceSync(inputSource, env, deps) {
   const tenant = resolveTenantContext(deps.tenant);
   const stored = deps.keepConnected ? (await listEmailSources(env, tenant)).find((item) => item.id === inputSource.id) : null;
   const source = stored || inputSource;
@@ -522,6 +542,10 @@ export async function runScheduledEmailSync(env, deps = {}) {
       }
       const interval = Math.max(1, Number(source.pollIntervalMinutes) || 2);
       if (!deps.force && interval > 2 && currentMinute % interval !== 0) {
+        skipped++;
+        return;
+      }
+      if (!deps.force && runtime === "node" && isSyncInFlight(tenant, source.id)) {
         skipped++;
         return;
       }
