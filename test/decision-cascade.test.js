@@ -138,6 +138,32 @@ test("heuristic classifier matches whole words, ignores bare down, and does not 
   assert.equal(urgentWithDown.priority, 2);
   assert.equal(labelCheckLlmCalls, 0);
 
+  for (const item of [
+    { name: "site is down with unsubscribe", subject: "Site is down", bodyText: "Unsubscribe" },
+    { name: "scroll down with unsubscribe", subject: "Your invoice", bodyText: "Scroll down to view it. Unsubscribe" }
+  ]) {
+    let llmCalls = 0;
+    const res = await triageEnvelope(
+      { source: { kind: "email", provider: "email" }, from: "sender@example.com", subject: item.subject, bodyText: item.bodyText },
+      env,
+      { invokeModel: async () => { llmCalls++; return { is_urgent: true, account_type: "WORK", reason: "LLM decided", summary: "Summary" }; } }
+    );
+    assert.equal(res._meta.source, "ai", item.name);
+    assert.equal(res._meta.cascade.escalated, true, item.name);
+    assert.equal(llmCalls, 1, item.name);
+  }
+
+  let plainNewsletterCalls = 0;
+  const plainNewsletter = await triageEnvelope(
+    { source: { kind: "email", provider: "email" }, from: "news@example.com", subject: "Weekly update", bodyText: "Unsubscribe" },
+    env,
+    { invokeModel: async () => { plainNewsletterCalls++; return { is_urgent: false, account_type: "AUTOMATED", reason: "LLM", summary: "s" }; } }
+  );
+  assert.equal(plainNewsletter._meta.source, "decision");
+  assert.equal(plainNewsletter._meta.cascade.escalated, false);
+  assert.equal(plainNewsletter.is_urgent, false);
+  assert.equal(plainNewsletterCalls, 0);
+
   const inflectedCases = [
     { name: "outages with unsubscribe", subject: "Multiple outages detected in production", bodyText: "Unsubscribe", expectedLabel: "critical_security" },
     { name: "urgently with unsubscribe", subject: "We urgently need your reply", bodyText: "Unsubscribe", expectedLabel: "work_blocker" },

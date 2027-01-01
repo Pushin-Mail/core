@@ -38,6 +38,7 @@ const URGENT_MATCHERS = DEFAULT_URGENT_TERM_GROUPS.map((group) => new RegExp(`\\
 const CRITICAL_SECURITY_MATCHERS = toWordMatchers(CRITICAL_SECURITY_TERMS);
 const NOISE_MATCHERS = toWordMatchers(DEFAULT_NOISE_TERMS);
 const SIGNAL_URGENT_MATCHERS = toWordMatchers(SIGNAL_URGENT_TERMS);
+const DOWN_MATCHER = /\bdown\b/i;
 
 function clampUnit(value) {
   const num = Number(value);
@@ -185,6 +186,9 @@ function heuristicClassify(text, projected) {
   if (SIGNAL_URGENT_MATCHERS.some((matcher) => matcher.test(value))) urgentHits++;
   if (urgentHits === 0 && noiseHits === 0) return { label: "AMBIGUOUS", score: 0.5, scoresByCategory: {} };
   if (noiseHits > 0 && urgentHits === 0) {
+    if (DOWN_MATCHER.test(value)) {
+      return { label: "AMBIGUOUS", score: 0.5, scoresByCategory: {} };
+    }
     const score = Math.max(0.05, 0.28 - Math.min(noiseHits - 1, 3) * 0.06);
     return { label: "newsletter_noise", score, scoresByCategory: { newsletter_noise: 1 - score } };
   }
