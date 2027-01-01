@@ -5,6 +5,7 @@ import { listEmailSources, saveSourceCredentials, upsertEmailSource, updateEmail
 import { createDeferrableCursorStore, createStoreBackedSyncCursorStore } from "../src/core/sync-stores.js";
 import { createMemoryStore } from "../src/core/store.js";
 import { createGmailConnector } from "../src/connectors/email/gmail.js";
+import { createZohoConnector } from "../src/connectors/email/zoho.js";
 
 const realFetch = globalThis.fetch;
 afterEach(() => {
@@ -233,6 +234,78 @@ test("gmail never moves its cursor past history it has not read", async () => {
   assert.deepEqual(await fetched(history, false), { count: 40, cursor: "140" });
   assert.deepEqual(await fetched(history.slice(0, 2), true), { count: 2, cursor: "102" });
   assert.deepEqual(await fetched(history.slice(0, 2), false), { count: 2, cursor: "999" });
+});
+
+test("zoho holds its cursor during an AI outage and drains >25 messages without skipping", async () => {
+  const store = createMemoryStore();
+  const env = { SETTINGS_STORE: store };
+  await upsertEmailSource(env, { id: "z1", connectorType: "zoho", label: "Zoho", email: "a@example.com" }, tenant);
+  const persisted = createStoreBackedSyncCursorStore(store);
+  const cursors = createDeferrableCursorStore(persisted);
+  const scope = { tenant, provider: "zoho", accountId: "z1" };
+  await persisted.setCursor(scope, { receivedTime: 1000, messageId: "100" });
+
+  const newMsgs = Array.from({ length: 60 }, (_, i) => ({
+    messageId: String(101 + i),
+    folderId: "f1",
+    receivedTime: 2001 + i,
+    fromAddress: "sender@example.com",
+    subject: `zmsg-${101 + i}`,
+    summary: "b"
+  }));
+  const allMsgs = [
+    ...newMsgs.slice().reverse(),
+    { messageId: "100", folderId: "f1", receivedTime: 1000, fromAddress: "sender@example.com", subject: "old", summary: "b" }
+  ];
+  const zohoFetch = async (url) => {
+    const parsed = new URL(String(url));
+    if (parsed.pathname.endsWith("/accounts")) return new Response(JSON.stringify({ data: [{ accountId: "za1" }] }));
+    if (parsed.pathname.endsWith("/folders")) return new Response(JSON.stringify({ data: [{ folderId: "f1", folderName: "INBOX", folderType: "Inbox" }] }));
+    if (parsed.pathname.endsWith("/content")) return new Response(JSON.stringify({ data: { content: "body" } }));
+    if (parsed.pathname.endsWith("/messages/view")) {
+      const start = Number(parsed.searchParams.get("start") || 1);
+      const limit = Number(parsed.searchParams.get("limit") || 10);
+      const offset = Math.max(0, start - 1);
+      return new Response(JSON.stringify({ data: allMsgs.slice(offset, offset + limit) }));
+    }
+    return new Response(JSON.stringify({ data: [] }));
+  };
+  const connector = Object.assign(
+    createZohoConnector({ tokenManager: { getAccessToken: async () => "t" }, cursorStore: cursors, tenant, accountId: "z1", fetch: zohoFetch }),
+    { cursorStage: cursors }
+  );
+  const runSync = async () => {
+    const [source] = await listEmailSources(env, tenant);
+    return syncEmailSource(source, env, { connector, settings, dispatchNotifications: async () => {} });
+  };
+
+  globalThis.fetch = failWith(503);
+  await runSync();
+  const held = await persisted.getCursor(scope);
+  assert.equal(held.receivedTime, 1000);
+  assert.equal(held.messageId, "100");
+
+  const triagedIds = [];
+  globalThis.fetch = async (_url, init) => {
+    const match = String(init?.body || "").match(/zmsg-(\d+)/);
+    if (match?.[1]) triagedIds.push(match[1]);
+    return answer(good);
+  };
+  const recovered1 = await runSync();
+  assert.equal(recovered1.newCount, 40);
+  const cursor1 = await persisted.getCursor(scope);
+  assert.equal(cursor1.receivedTime, 2040);
+  assert.equal(cursor1.messageId, "140");
+
+  const recovered2 = await runSync();
+  assert.equal(recovered2.newCount, 20);
+  const cursor2 = await persisted.getCursor(scope);
+  assert.equal(cursor2.receivedTime, 2060);
+  assert.equal(cursor2.messageId, "160");
+
+  assert.equal(triagedIds.length, 60);
+  assert.equal(new Set(triagedIds).size, 60);
+  assert.deepEqual(triagedIds, newMsgs.map((m) => m.messageId));
 });
 
 test("a rejected dedupe write does not abort the batch or drop the alert", async () => {
