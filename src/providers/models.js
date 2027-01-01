@@ -11,7 +11,24 @@ export const OPENAI_HOST_PRESETS = [
   { label: "Ollama (Local)", baseUrl: "http://localhost:11434/v1", model: "llama3.2" }
 ];
 
+export const DEFAULT_LLM_PROVIDER = "cloudflare";
+
+export const DEFAULT_PROVIDER_MODELS = {
+  cloudflare: [
+    "@cf/meta/llama-3.3-70b-instruct-fp8-fast",
+    "@cf/google/gemma-4-26b-a4b-it",
+    "cloudflare/auto"
+  ],
+  openai: ["gpt-6-luna"],
+  anthropic: ["claude-haiku-5-5"],
+  gemini: ["gemini-3.5-flash-lite"],
+  "local-decision": ["heuristic-v1"]
+};
+
 export const RETIRED_MODELS = {
+  cloudflare: {
+    "@cf/meta/llama-3.1-8b-instruct": "@cf/google/gemma-4-26b-a4b-it"
+  },
   openai: {
     "gpt-4o-mini": "gpt-6-luna",
     "openai/gpt-4o-mini": "openai/gpt-6-luna",
@@ -25,6 +42,22 @@ export const RETIRED_MODELS = {
     "gemini-2.5-flash": "gemini-3.5-flash-lite"
   }
 };
+
+export function getDefaultModels(provider = DEFAULT_LLM_PROVIDER) {
+  const key = String(provider || DEFAULT_LLM_PROVIDER).trim().toLowerCase();
+  if (!Object.prototype.hasOwnProperty.call(DEFAULT_PROVIDER_MODELS, key)) {
+    throw new Error(`Unknown AI provider: ${provider}`);
+  }
+  return [...DEFAULT_PROVIDER_MODELS[key]];
+}
+
+export function normalizeProviderSetting(value) {
+  if (value === undefined || value === null) return DEFAULT_LLM_PROVIDER;
+  const raw = String(value).trim();
+  if (!raw) return DEFAULT_LLM_PROVIDER;
+  const key = raw.toLowerCase();
+  return Object.prototype.hasOwnProperty.call(DEFAULT_PROVIDER_MODELS, key) ? key : raw;
+}
 
 const comparableUrl = (url) => String(url || "").trim().toLowerCase().replace(/\/+$/, "").replace(/\/(chat\/completions|messages)$/, "");
 

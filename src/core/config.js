@@ -1,11 +1,7 @@
 import { resolveStore } from "./store.js";
+import { DEFAULT_LLM_PROVIDER, DEFAULT_PROVIDER_MODELS, getDefaultModels } from "../providers/models.js";
 
-export const DEFAULT_MODELS = [
-  "@cf/meta/llama-3.3-70b-instruct-fp8-fast",
-  "@cf/google/gemma-4-26b-a4b-it",
-  "@cf/meta/llama-3.1-8b-instruct",
-  "cloudflare/auto"
-];
+export const DEFAULT_MODELS = DEFAULT_PROVIDER_MODELS.cloudflare;
 
 export const VALID_ACCOUNT_TYPES = new Set(["PERSONAL", "WORK", "AUTOMATED", "OTHER"]);
 
@@ -190,5 +186,6 @@ export function getConfiguredModels(env, settings) {
   if (fromSettings.length > 0) return fromSettings;
   const fromEnv = parseModelList(env?.AI_MODELS);
   if (fromEnv.length > 0) return fromEnv;
-  return DEFAULT_MODELS;
+  const provider = settings?.aiProvider || env?.AI_PROVIDER || DEFAULT_LLM_PROVIDER;
+  return getDefaultModels(provider);
 }

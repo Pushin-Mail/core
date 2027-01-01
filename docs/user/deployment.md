@@ -88,7 +88,7 @@ Deploy with `vercel.json`. Provision an [Upstash Redis](https://upstash.com) dat
 
 Deploy `deno.js` with `deno.json` on [Deno Deploy](https://deno.com/deploy). State persists automatically in Deno KV when available.
 
-> **Provider note:** Fresh deployments default their AI provider to Cloudflare Workers AI without reading `AI_PROVIDER`. On Node.js, Docker, Vercel, or Deno, open `/settings` (or seed your store) to select `"openai"` (including OpenRouter, Groq, or local Ollama), `"anthropic"`, or `"gemini"`.
+> **Provider note:** Fresh deployments use `AI_PROVIDER` when set, defaulting to Cloudflare Workers AI when unset, and pick that provider's recommended models unless `AI_MODELS` or a saved model list is set. On Node.js, Docker, Vercel, or Deno, set `AI_PROVIDER` (or open `/settings` to choose `"openai"` including OpenRouter, Groq, or local Ollama, `"anthropic"`, or `"gemini"`). When using OpenRouter, Groq, or Ollama with `AI_PROVIDER=openai` and `OPENAI_BASE_URL`, also set `AI_MODELS` to a model served by that host (the default `gpt-6-luna` targets OpenAI).
 
 ## In-App Updates & Auto-Update
 
@@ -112,8 +112,8 @@ Configure variables via `wrangler.jsonc` (`vars`), `.dev.vars` (local), host env
 |----------|---------|---------|
 | `ADMIN_TOKEN` | Protects `/settings*` and `/test/*` | Auto-generated random token (UUID in store; 48-char hex via `quick-deploy`) |
 | `INGEST_TOKEN` | Protects `POST /inbound/email` and `POST /inbound/message` | Auto-generated random token (UUID in store; 48-char hex via `quick-deploy`) |
-| `AI_PROVIDER` | Fallback provider when saved `aiProvider` is empty (fresh store defaults to `cloudflare`) | `cloudflare` |
-| `AI_MODELS` | Comma-separated model fallback order (`cloudflare/auto` requires AI Gateway Unified Billing credits) | `@cf/meta/llama-3.3-70b-instruct-fp8-fast,@cf/google/gemma-4-26b-a4b-it,@cf/meta/llama-3.1-8b-instruct,cloudflare/auto` |
+| `AI_PROVIDER` | Default AI provider when no provider is saved (unknown values fail when AI is invoked and surface in `/settings`) | `cloudflare` |
+| `AI_MODELS` | Comma-separated model fallback order (`cloudflare/auto` requires AI Gateway Unified Billing credits) | Selected provider's recommended models (Cloudflare: `@cf/meta/llama-3.3-70b-instruct-fp8-fast,@cf/google/gemma-4-26b-a4b-it,cloudflare/auto`) |
 | `AI_GATEWAY_ID` | Optional Cloudflare AI Gateway ID (blank runs direct Workers AI) | `""` |
 | `OPENAI_API_KEY` | API key for the host in `OPENAI_BASE_URL`. It is never sent to a different host chosen in `/settings`, so for Groq, OpenRouter, or another host set both variables or save the key in `/settings` | — |
 | `OPENAI_BASE_URL` | Base URL for OpenAI-compatible endpoints (OpenRouter, Groq, Ollama). `localhost`, private network addresses, and the Compose host `ollama` need no key | `https://api.openai.com/v1` |
@@ -158,7 +158,7 @@ Configure variables via `wrangler.jsonc` (`vars`), `.dev.vars` (local), host env
 | `UPDATE_KEEP_BUNDLES` | Number of recent verified Node.js bundles retained on disk | `3` |
 | `UPDATE_RESTART_MODE` | Node.js restart strategy (`auto`, `exit`, `respawn`, `block`) | `auto` |
 
-**Precedence:** On a fresh store, `AI_MODELS` and `AI_GATEWAY_ID` apply as defaults while `aiProvider` starts as `"cloudflare"`. Once you save configuration in `/settings`, saved values override env defaults (`AI_PROVIDER` applies only when saved `aiProvider` is empty). Conversely, `ADMIN_TOKEN` and `INGEST_TOKEN` set in the environment always override store-persisted tokens — rotate env-pinned tokens through your host secrets (`npx wrangler secret put`) rather than `/settings/rotate-token`.
+**Precedence:** On a fresh store, `AI_PROVIDER`, `AI_MODELS`, and `AI_GATEWAY_ID` apply as defaults (without `AI_PROVIDER`, `aiProvider` starts as `"cloudflare"`). Once you save a provider or model list in `/settings`, saved values override env defaults; an empty `aiModels` follows `AI_MODELS` or the selected provider's recommended models. Conversely, `ADMIN_TOKEN` and `INGEST_TOKEN` set in the environment always override store-persisted tokens — rotate env-pinned tokens through your host secrets (`npx wrangler secret put`) rather than `/settings/rotate-token`.
 
 ## Channel Setup Gotchas
 

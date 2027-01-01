@@ -1,8 +1,9 @@
 import { resolveStore } from "./store.js";
+import { parseModelList } from "./config.js";
 import { normalizeRuleList } from "./rules.js";
 import { isDefaultTenant, tenantScopeKey } from "./context.js";
 import { applyOrgPolicyIfPresent } from "./org-policy.js";
-import { isOtherProviderBaseUrl } from "../providers/models.js";
+import { isOtherProviderBaseUrl, normalizeProviderSetting } from "../providers/models.js";
 import { UNKNOWN_KEY_ORIGIN, openAIKeyOrigin } from "../providers/hosts.js";
 
 export const DEFAULT_RULES = {
@@ -50,7 +51,7 @@ Return ONLY a valid, parseable JSON object (no markdown backticks) with these ex
   "summary": "1-2 sentence concise summary detailing what the sender wants or what happened."
 }`,
   aiProvider: "cloudflare",
-  aiModels: "@cf/meta/llama-3.3-70b-instruct-fp8-fast,@cf/google/gemma-4-26b-a4b-it,@cf/meta/llama-3.1-8b-instruct,cloudflare/auto",
+  aiModels: "",
   aiGatewayId: "",
   aiBaseUrl: "",
   aiApiKey: "",
@@ -117,11 +118,10 @@ function normalizeCascade(raw) {
 }
 
 function buildBaseDefaults(env) {
-  const envModels = typeof env?.AI_MODELS === "string" && env.AI_MODELS.trim() ? env.AI_MODELS.trim() : null;
   const envGateway = typeof env?.AI_GATEWAY_ID === "string" && env.AI_GATEWAY_ID.trim() ? env.AI_GATEWAY_ID.trim() : null;
   return {
     ...DEFAULT_SETTINGS,
-    aiModels: envModels || DEFAULT_SETTINGS.aiModels,
+    aiProvider: normalizeProviderSetting(env?.AI_PROVIDER),
     aiGatewayId: envGateway || DEFAULT_SETTINGS.aiGatewayId,
     cascade: normalizeCascade(),
     rules: mergeRules()
@@ -130,6 +130,7 @@ function buildBaseDefaults(env) {
 
 const isPlainObject = (value) => Boolean(value && typeof value === "object" && !Array.isArray(value));
 const filterTargets = (list) => list.filter(isPlainObject);
+const hasNonEmptyString = (value) => typeof value === "string" && Boolean(value.trim());
 
 const isOpenAI = (provider) => String(provider || "").toLowerCase() === "openai";
 
@@ -139,11 +140,10 @@ function originForSavedKey(env, settings) {
 }
 
 function normalizeStoredSettings(env, stored, baseDefaults) {
-  const envModels = typeof env?.AI_MODELS === "string" && env.AI_MODELS.trim() ? env.AI_MODELS.trim() : null;
   const envGateway = typeof env?.AI_GATEWAY_ID === "string" && env.AI_GATEWAY_ID.trim() ? env.AI_GATEWAY_ID.trim() : null;
   if (!isPlainObject(stored)) return baseDefaults;
-  const aiProvider = typeof stored.aiProvider === "string" && stored.aiProvider ? stored.aiProvider : (env?.AI_PROVIDER || DEFAULT_SETTINGS.aiProvider);
-  const aiApiKeyProvider = stored.aiApiKey ? String(stored.aiApiKeyProvider || stored.aiProvider || env?.AI_PROVIDER || "") : "";
+  const aiProvider = hasNonEmptyString(stored.aiProvider) ? stored.aiProvider.trim() : baseDefaults.aiProvider;
+  const aiApiKeyProvider = stored.aiApiKey ? String(stored.aiApiKeyProvider || stored.aiProvider || baseDefaults.aiProvider || "") : "";
   const derivedOrigin = originForSavedKey(env, { ...stored, aiProvider, aiApiKeyProvider });
   return {
     ...DEFAULT_SETTINGS,
@@ -151,7 +151,7 @@ function normalizeStoredSettings(env, stored, baseDefaults) {
     aiProvider,
     aiApiKeyProvider,
     aiApiKeyOrigin: derivedOrigin ? String(stored.aiApiKeyOrigin || derivedOrigin) : "",
-    aiModels: stored.aiModels || envModels || DEFAULT_SETTINGS.aiModels,
+    aiModels: parseModelList(stored.aiModels).join(","),
     aiGatewayId: stored.aiGatewayId !== undefined ? stored.aiGatewayId : (envGateway || DEFAULT_SETTINGS.aiGatewayId),
     maxBodyLength: Number(stored.maxBodyLength) > 0 ? Number(stored.maxBodyLength) : DEFAULT_SETTINGS.maxBodyLength,
     aiTemperature: Number.isFinite(Number(stored.aiTemperature)) ? Number(stored.aiTemperature) : DEFAULT_SETTINGS.aiTemperature,
@@ -204,12 +204,16 @@ export async function saveSettings(env, incoming, tenant) {
   const store = resolveStore(env);
   if (!store) throw new Error("SETTINGS_KV binding not configured");
 
-  const baseDefaults = buildBaseDefaults(env);
   const rawExisting = await store.getJson(settingsStorageKey(tenant));
+  const hasStoredProvider = isPlainObject(rawExisting) && hasNonEmptyString(rawExisting.aiProvider);
+  const baseDefaults = buildBaseDefaults(env);
   const existing = normalizeStoredSettings(env, rawExisting, baseDefaults);
   const merged = {
     ...existing,
     ...incoming,
+    aiModels: incoming.aiModels !== undefined
+      ? parseModelList(incoming.aiModels).join(",")
+      : existing.aiModels,
     cascade: incoming.cascade !== undefined ? normalizeCascade({ ...existing.cascade, ...incoming.cascade }) : existing.cascade,
     rules: incoming.rules !== undefined ? mergeRules({ ...existing.rules, ...incoming.rules }) : existing.rules,
     notificationTargets: incoming.notificationTargets !== undefined
@@ -217,14 +221,26 @@ export async function saveSettings(env, incoming, tenant) {
       : existing.notificationTargets
   };
 
-  merged.aiApiKeyProvider = resolveKeyOwner(existing, incoming, merged);
+  const effectiveForKey = await applyOrgPolicyIfPresent(env, tenant, baseDefaults, merged);
+  const keyContextProvider = hasNonEmptyString(incoming.aiProvider) ? incoming.aiProvider.trim() : effectiveForKey.aiProvider;
+  const forKeyChecks = { ...merged, aiProvider: keyContextProvider };
+  forKeyChecks.aiApiKeyProvider = resolveKeyOwner(existing, incoming, forKeyChecks);
   if (incoming.aiBaseUrl === undefined && merged.aiProvider !== existing.aiProvider && isOtherProviderBaseUrl(merged.aiProvider, existing.aiBaseUrl)) {
     merged.aiBaseUrl = "";
+    forKeyChecks.aiBaseUrl = "";
   }
-  merged.aiApiKeyOrigin = resolveKeyOrigin(env, existing, incoming, merged);
-  const next = dropKeySavedForAnotherHost(env, merged);
+  forKeyChecks.aiApiKeyOrigin = resolveKeyOrigin(env, existing, incoming, forKeyChecks);
+  const checked = dropKeySavedForAnotherHost(env, forKeyChecks);
+  const next = {
+    ...merged,
+    aiApiKey: checked.aiApiKey,
+    aiApiKeyProvider: checked.aiApiKeyProvider,
+    aiApiKeyOrigin: checked.aiApiKeyOrigin
+  };
 
-  await store.putJson(settingsStorageKey(tenant), next);
+  const keepProvider = hasStoredProvider || incoming.aiProvider !== undefined || hasNonEmptyString(incoming.aiBaseUrl);
+  const toStore = !keepProvider ? { ...next, aiProvider: "" } : next;
+  await store.putJson(settingsStorageKey(tenant), toStore);
   return applyOrgPolicyIfPresent(env, tenant, baseDefaults, next);
 }
 
@@ -237,13 +253,14 @@ export async function resetSettings(env, options = {}) {
   const existing = normalizeStoredSettings(env, rawExisting, baseDefaults);
   const next = {
     ...DEFAULT_SETTINGS,
+    aiProvider: "",
     promptProfile: null,
     cascade: normalizeCascade(),
     rules: mergeRules(),
     notificationTargets: keepTargets ? existing.notificationTargets : []
   };
   await store.putJson(settingsStorageKey(tenant), next);
-  return applyOrgPolicyIfPresent(env, tenant, baseDefaults, next);
+  return applyOrgPolicyIfPresent(env, tenant, baseDefaults, { ...next, aiProvider: baseDefaults.aiProvider });
 }
 
 export async function getNotificationTargets(env, tenant) {
