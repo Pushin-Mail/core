@@ -1,6 +1,6 @@
 # @pushin-mail/core
 
-AI email and multi-source message triage that filters noise with deterministic rules and selectable AI models, then sends urgent mobile push alerts across 12 channels. Runs on Cloudflare Workers, self-hosted Node.js/Docker, Vercel, or Deno Deploy.
+AI email and multi-source message triage that filters noise with deterministic rules and selectable AI models, then sends urgent mobile push alerts across 14 channels. Runs on Cloudflare Workers, self-hosted Node.js/Docker, Vercel, or Deno Deploy.
 
 ## How It Works
 
@@ -8,7 +8,7 @@ AI email and multi-source message triage that filters noise with deterministic r
 2. Deterministic sender, conversation, and keyword pre-rules filter traffic first, and quiet hours suppress non-priority alerts on schedule.
 3. Optional chat burst buffering coalesces rapid messages before triage, and an optional local decision cascade resolves obvious noise or outages before calling an LLM.
 4. Remaining items run through your chosen AI provider (`cloudflare`, `openai`-compatible, `anthropic`, or `gemini`) with sequential model fallback.
-5. Urgent items dispatch concurrently to enabled matching targets (`ntfy`, `pushover`, `telegram`, `bark`, `gotify`, `pushbullet`, `discord`, `slack`, `webhook`, `local-mobile`, `apns`, `fcm`) with optional AI summary or full-body formatting.
+5. Urgent items dispatch concurrently to enabled matching targets (`ntfy`, `pushover`, `telegram`, `bark`, `gotify`, `pushbullet`, `discord`, `slack`, `webhook`, `local-mobile`, `apns`, `fcm`, and the encrypted `unifiedpush` and `mobile-e2ee` channels for a paired phone) with optional AI summary or full-body formatting.
 
 ## Quick Deploy
 

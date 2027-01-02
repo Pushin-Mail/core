@@ -26,7 +26,7 @@ When an optional RBAC `AUTH_PROVIDER` is configured, requests return `401 Unauth
 | `POST` | `/setup/login` | Rejects cross-origin browser headers (`403`). Verifies `{ "token": "..." }` against `ADMIN_TOKEN`, sets `HttpOnly; SameSite=Strict` cookie, and returns `{ "success": true, "redirectUrl": "/settings" }` (`401` on invalid token) |
 | `POST` | `/setup/logout` | Rejects cross-origin browser headers (`403`). Clears `et_admin_token` cookie and returns `{ "success": true }` |
 | `GET` | `/providers` | `{ providers: [...] }` metadata for all registered providers (including `kind: "llm" | "decision"`) |
-| `GET` | `/notifiers` | `{ notifiers: [...] }` channel schemas and field definitions for all 12 notification channels |
+| `GET` | `/notifiers` | `{ notifiers: [...] }` channel schemas and field definitions for all 14 notification channels |
 
 ## Webhook Ingest (`INGEST_TOKEN`)
 
@@ -103,6 +103,21 @@ Each phone gets its own token, sent only as `Authorization: Bearer <token>`. It 
 | `DELETE` | `/mobile/devices/:id` (admin) | Removes the phone, its token, its push endpoint, and its encryption key. Returns `{ "success": true }`, or `404` if the phone is unknown |
 
 On Cloudflare KV, other locations can see a change up to about a minute late. A removed phone's token can keep working there for that long, and two claims at the same moment can both succeed.
+
+## Alert History (`/alerts`)
+
+The newest 200 alerts, newest first. Both routes return JSON with `Cache-Control: no-store` and accept `ADMIN_TOKEN` (`org_admin` or `member` when `AUTH_PROVIDER` is configured) or a claimed phone's token. `INGEST_TOKEN` is rejected.
+
+| Method | Path | Behavior |
+|--------|------|----------|
+| `GET` | `/alerts` | `{ "alerts": [...], "nextCursor": "..." }`. Optional `limit` (1–50, default 50) and `cursor` (the previous page's `nextCursor`, which is `null` on the last page). `body` is cut to 200 characters. Returns `400` for an invalid cursor or limit |
+| `GET` | `/alerts/:id` | One alert with its full stored text, or `404` if it is unknown or no longer kept |
+
+Each alert has `type`, `alertId`, `sentAt`, `sourceKind`, `title`, `subtitle`, `body`, `summary`, `reason`, `accountType`, `priority`, `categoryId`, `quietHoursOverride`, `isUrgent`, `summarized`, `groupKey`, `conversationId`, `collapseId`, `suppressed`, and `suppressedReason` (`not_urgent`, `quiet_hours`, `cooldown`, `hook`, or `null` for an alert that was sent). A skipped message keeps at most 200 characters of its text.
+
+An alert is saved just before it is sent, so it stays in the history even if every channel fails. On Cloudflare KV, a new alert can return `404` from another location for up to about a minute, so retry before giving up.
+
+The `alertHistory` setting chooses what is kept: `auto` (default), `sent`, `all`, or `off`. See [Alert history](./deployment.md#alert-history).
 
 ## Software Updates (`ADMIN_TOKEN` / `org_admin`)
 

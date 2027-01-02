@@ -1,6 +1,7 @@
 export const settingsClientScript = `
   let providerCatalog = [];
   let notifierSchemas = [];
+  let mobileDevices = [];
   let metaState = {};
   let isDirty = false;
   let hasVerified = false;
@@ -692,6 +693,7 @@ export const settingsClientScript = `
     el('includeReason').checked = s.includeReason !== false;
     el('includeAccountType').checked = s.includeAccountType !== false;
     el('notifyOnError').checked = s.notifyOnError !== false;
+    if (el('alertHistory')) el('alertHistory').value = s.alertHistory || 'auto';
     el('defaultPriority').value = s.defaultPriority ?? 1;
     el('defaultSound').value = s.defaultSound || 'siren';
     const rules = s.rules || {};
@@ -734,6 +736,7 @@ export const settingsClientScript = `
     includeReason: el('includeReason').checked,
     includeAccountType: el('includeAccountType').checked,
     notifyOnError: el('notifyOnError').checked,
+    ...(el('alertHistory')?.value ? { alertHistory: el('alertHistory').value } : {}),
     defaultPriority: Number(el('defaultPriority').value),
     defaultSound: el('defaultSound').value,
     preferPromptProfile: typeof resolvePreferPromptProfileForSave === 'function' ? resolvePreferPromptProfileForSave() : el('preferPromptProfile').checked,
@@ -812,7 +815,7 @@ export const settingsClientScript = `
   const loadAll = async (silentOn401 = false) => {
     populateSoundDatalist();
     renderOpenAIPresets();
-    const [provRes, notRes, setRes] = await Promise.all([apiCall('/providers'), apiCall('/notifiers'), apiCall('/settings')]);
+    const [provRes, notRes, setRes, devRes] = await Promise.all([apiCall('/providers'), apiCall('/notifiers'), apiCall('/settings'), apiCall('/mobile/devices')]);
     if (!setRes.ok) {
       if (silentOn401 && setRes.status === 401) { el('authDrawer').classList.remove('hidden'); return false; }
       alert('Error loading settings: ' + (setRes.data.error || setRes.status));
@@ -820,6 +823,7 @@ export const settingsClientScript = `
     }
     providerCatalog = provRes.data.providers || [];
     notifierSchemas = notRes.data.notifiers || [];
+    mobileDevices = devRes.ok ? (devRes.data.devices || []) : [];
     populateSettings(setRes.data);
     return true;
   };

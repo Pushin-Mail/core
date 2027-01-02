@@ -637,6 +637,13 @@ export const settingsHtml = `<!DOCTYPE html>
         <label class="inline-check"><input type="checkbox" id="includeReason"> Include AI reason in notification</label>
         <label class="inline-check"><input type="checkbox" id="includeAccountType"> Include account category in notification</label>
         <label class="inline-check"><input type="checkbox" id="notifyOnError"> Notify enabled targets if triage fails</label>
+        <label for="alertHistory">Alert history (kept on your server for the phone app, newest 200):</label>
+        <select id="alertHistory">
+          <option value="auto">Automatic (default)</option>
+          <option value="sent">Sent alerts only</option>
+          <option value="all">Sent alerts, plus a short preview of skipped messages</option>
+          <option value="off">Off</option>
+        </select>
         <button type="button" id="updatePrompt">Update Prompt Only</button>
         <h3>Categorized Prompt Profile</h3>
         <label class="inline-check"><input type="checkbox" id="preferPromptProfile"> Prefer Categorized Prompt Profile over raw urgency prompt</label>

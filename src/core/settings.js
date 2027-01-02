@@ -1,6 +1,7 @@
 import { resolveStore } from "./store.js";
 import { parseModelList } from "./config.js";
 import { normalizeRuleList } from "./rules.js";
+import { normalizeAlertHistoryMode } from "./alert-history.js";
 import { isDefaultTenant, tenantScopeKey } from "./context.js";
 import { applyOrgPolicyIfPresent, getOrgPolicy } from "./org-policy.js";
 import { detectDefaultProviderSync } from "./ai-detect.js";
@@ -68,6 +69,7 @@ Return ONLY a valid, parseable JSON object (no markdown backticks) with these ex
   sensitivity: "balanced",
   maxBodyLength: 2000,
   notifyOnError: true,
+  alertHistory: "auto",
   summarize: true,
   includeReason: true,
   includeAccountType: true,
@@ -171,6 +173,7 @@ function normalizeStoredSettings(env, stored, baseDefaults) {
     aiAutoSelectModel: stored.aiAutoSelectModel === true,
     defaultPriority: Number.isFinite(Number(stored.defaultPriority)) ? Number(stored.defaultPriority) : DEFAULT_SETTINGS.defaultPriority,
     notifyOnError: stored.notifyOnError !== false,
+    alertHistory: normalizeAlertHistoryMode(stored.alertHistory),
     summarize: stored.summarize !== false,
     includeReason: stored.includeReason !== false,
     includeAccountType: stored.includeAccountType !== false,
@@ -221,6 +224,7 @@ export async function saveSettings(env, incoming, tenant) {
     aiAutoSelectModel: incoming.aiAutoSelectModel !== undefined
       ? incoming.aiAutoSelectModel === true
       : existing.aiAutoSelectModel,
+    alertHistory: normalizeAlertHistoryMode(incoming.alertHistory ?? existing.alertHistory),
     cascade: incoming.cascade !== undefined
       ? reconcileDecisionKeyBinding(
         existing.cascade,
@@ -289,10 +293,11 @@ function shouldSendToTarget(target, payload) {
   return true;
 }
 
-export async function dispatchNotifications(env, payload, options = {}) {
+export async function dispatchNotifications(env, payloadInput, options = {}) {
   const targets = Array.isArray(options.targets)
     ? options.targets
     : await getNotificationTargets(env, options.tenant);
+  const payload = typeof options.beforeSend === "function" ? { ...payloadInput, ...await options.beforeSend() } : payloadInput;
   if (!targets || targets.length === 0) {
     console.log("No notification targets configured");
     return { total: 0, sent: 0, failed: 0, skipped: 0, results: [] };
@@ -307,7 +312,7 @@ export async function dispatchNotifications(env, payload, options = {}) {
   });
 
   const settled = await Promise.allSettled(
-    activeTargets.map((target) => sendToTarget(target, payload))
+    activeTargets.map((target) => sendToTarget(target, payload, { env, tenant: options.tenant }))
   );
 
   let sent = 0;

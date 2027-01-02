@@ -1,3 +1,5 @@
+import { createSqlAlertHistory } from "./alert-history.js";
+
 const VALID_TABLE_NAME = /^[a-zA-Z_][a-zA-Z0-9_]*$/;
 
 function toPostgresParams(sql) {
@@ -13,7 +15,7 @@ function resolveExpiryMs(options, nowMs) {
   return null;
 }
 
-function createDriver(db, dialect) {
+export function createSqlDriver(db, dialect) {
   const formatSql = (sql) => (dialect === "postgres" ? toPostgresParams(sql) : sql);
 
   const runStatement = async (sql, params = []) => {
@@ -32,6 +34,21 @@ function createDriver(db, dialect) {
     if (typeof db.query === "function") {
       return await db.query(formatted, params);
     }
+    throw new Error("createSqlStore: unsupported SQL database driver");
+  };
+
+  const getRows = async (sql, params = []) => {
+    const formatted = formatSql(sql);
+    const toRows = (out) => (Array.isArray(out) ? out : (out?.rows || out?.results || []));
+    if (typeof db.prepare === "function") {
+      const stmt = db.prepare(formatted);
+      if (typeof stmt.bind === "function") {
+        const bound = stmt.bind(...params);
+        if (typeof bound.all === "function") return toRows(await bound.all());
+      }
+      if (typeof stmt.all === "function") return toRows(await stmt.all(...params));
+    }
+    if (typeof db.query === "function") return toRows(await db.query(formatted, params));
     throw new Error("createSqlStore: unsupported SQL database driver");
   };
 
@@ -62,7 +79,7 @@ function createDriver(db, dialect) {
     throw new Error("createSqlStore: unsupported SQL database driver");
   };
 
-  return { runStatement, getRow };
+  return { runStatement, getRow, getRows };
 }
 
 export function createSqlStore(db, options = {}) {
@@ -75,7 +92,7 @@ export function createSqlStore(db, options = {}) {
   }
   const dialect = options.dialect === "postgres" ? "postgres" : "sqlite";
   const now = typeof options.now === "function" ? options.now : () => Date.now();
-  const { runStatement, getRow } = createDriver(db, dialect);
+  const { runStatement, getRow, getRows } = createSqlDriver(db, dialect);
   let schemaReady = false;
   let schemaPromise = null;
 
@@ -113,6 +130,7 @@ export function createSqlStore(db, options = {}) {
   };
 
   return {
+    alertHistory: createSqlAlertHistory({ runStatement, getRows }),
     async getJson(key) {
       const raw = await readValidText(key);
       return raw === null ? null : JSON.parse(raw);

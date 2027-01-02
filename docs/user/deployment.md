@@ -164,11 +164,13 @@ Configure variables via `wrangler.jsonc` (`vars`), `.dev.vars` (local), host env
 
 ## Channel Setup Gotchas
 
-Configure rules, quiet hours, and targets directly in `/settings` (live field definitions are served by `GET /notifiers`). Watch for three common quirks:
+Configure rules, quiet hours, and targets directly in `/settings` (live field definitions are served by `GET /notifiers`). Watch for these common quirks:
 
 - **Discord:** Set the destination channel's notification setting to **All Messages** so webhook posts trigger mobile push alerts ([Discord Webhook guide](https://support.discord.com/hc/en-us/articles/228383668-Intro-to-Webhooks)).
 - **Telegram:** Message your bot (created via [@BotFather](https://t.me/BotFather)) once, then click **Detect Chat ID** in `/settings` (or call `POST /test/telegram/chats`) to populate `chatId`.
 - **ntfy ([ntfy.sh](https://ntfy.sh)):** On `ntfy.sh`, anyone who knows an unreserved topic name can read its alerts and send fake ones, and the server can read them too. For sensitive email, use a [private ntfy server](#private-ntfy-server). Unauthenticated publishes from Cloudflare Workers share egress IPs and can hit `ntfy.sh`'s daily quota (`42908`). Configure a Bearer token, use a self-hosted/alternate `server`, or choose [Pushover](https://pushover.net)/Telegram. When a token or password is set, the server must use `https://` (except on `localhost`); otherwise alerts are not sent.
+
+- **Paired phone (UnifiedPush or built-in connection):** These channels send encrypted alerts to the companion app, so the push server sees only scrambled text, its size, and when it was sent. Pair a phone first ([API](./http-api.md#paired-phones-mobile)), then pick it in `/settings`. Choose **UnifiedPush** when the phone has a UnifiedPush app, or the built-in connection when it registered an ntfy topic. If a test says the push address has expired, open the app on the phone so it can register a new one. Removing a phone stops its alerts.
 
 ### Private ntfy server
 
@@ -195,6 +197,21 @@ Configure rules, quiet hours, and targets directly in `/settings` (live field de
 5. In the ntfy app, sign in to your server as `phone`, subscribe to the topic, then click **Test** in `/settings`.
 
 For prompt alerts on iPhone, also set `upstream-base-url: "https://ntfy.sh"` in `server.yml`. It sends `ntfy.sh` a wake-up signal with a hashed topic and message ID, never the alert text.
+
+## Alert History
+
+Pushin Mail keeps the newest 200 alerts on your server so the companion app can show them and load alerts too long for a push. Sent alerts keep their text up to your maximum body length. Skipped messages, where kept, have at most 200 characters of body text, plus the sender, subject, and reason.
+
+Choose what to keep under **Alert history** in `/settings`:
+
+| Choice | What is kept |
+|--------|--------------|
+| Automatic (default) | Sent alerts and skipped messages. On Cloudflare KV, sent alerts only, because the free plan allows 1,000 writes a day |
+| Sent alerts only | Sent alerts |
+| Sent alerts, plus a short preview of skipped messages | Both, on any storage. On Cloudflare KV this adds a write for every skipped message |
+| Off | Nothing new. Alerts already saved stay stored. Long alerts to a paired phone are shortened to fit |
+
+The text is stored unencrypted in your server's own storage, so protect that storage and its backups. Alert history is not part of a settings export.
 
 ## Monitoring & Backups
 

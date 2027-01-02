@@ -5,6 +5,7 @@ import { handleUpdateRoute } from "./routes/update.js";
 import { handleSourcesRoute } from "./routes/sources.js";
 import { handleTestRoute } from "./routes/diagnostics.js";
 import { handleInboundRoute, handleInboundMessageRoute } from "./routes/inbound.js";
+import { handleAlertsRoute } from "./routes/alerts.js";
 import { handleMobileRoute } from "./routes/mobile.js";
 import { handleLandingPage, handleSetupRoute } from "./routes/setup.js";
 import { jsonResponse, wantsHtml } from "./routes/auth.js";
@@ -26,6 +27,10 @@ export async function handleRequest(request, env) {
 
   if (url.pathname === "/sources" || url.pathname.startsWith("/sources/")) {
     return handleSourcesRoute(request, env);
+  }
+
+  if (url.pathname === "/alerts" || url.pathname.startsWith("/alerts/")) {
+    return handleAlertsRoute(request, env);
   }
 
   if (url.pathname.startsWith("/mobile/")) {

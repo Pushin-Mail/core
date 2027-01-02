@@ -1,4 +1,4 @@
-import { utf8ByteLength } from "../core/notification-format.js";
+import { truncateUtf8Bytes, utf8ByteLength } from "../core/notification-format.js";
 
 export const MAX_MOBILE_ENVELOPE_BYTES = 3800;
 const KEY_BYTES = 32;
@@ -80,8 +80,23 @@ async function sealFrame(frame, device) {
   return JSON.stringify(envelope);
 }
 
-export async function sealMobileAlert(alert, device) {
+async function sealShortenedAlert(alert, device, direct) {
+  const frame = buildAlertFrame(alert);
+  let sealed = direct;
+  for (const field of ["body", "summary", "reason", "subtitle", "title"]) {
+    let excess = utf8ByteLength(sealed) - MAX_MOBILE_ENVELOPE_BYTES;
+    while (excess > 0 && frame[field]) {
+      frame[field] = truncateUtf8Bytes(frame[field], utf8ByteLength(frame[field]) - Math.ceil(excess * 0.75));
+      sealed = await sealFrame(frame, device);
+      excess = utf8ByteLength(sealed) - MAX_MOBILE_ENVELOPE_BYTES;
+    }
+  }
+  return sealed;
+}
+
+export async function sealMobileAlert(alert, device, { canFetch = true } = {}) {
   const direct = await sealFrame(buildAlertFrame(alert), device);
   if (utf8ByteLength(direct) <= MAX_MOBILE_ENVELOPE_BYTES) return { frameType: "alert", body: direct };
+  if (!canFetch) return { frameType: "alert", body: await sealShortenedAlert(alert, device, direct) };
   return { frameType: "wakeup", body: await sealFrame(buildWakeupFrame(alert), device) };
 }

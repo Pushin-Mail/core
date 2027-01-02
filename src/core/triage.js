@@ -4,6 +4,7 @@ import { emailToEnvelope, formatEnvelopeSender, isEnvelopeBatch, normalizeEnvelo
 import { composePrompt, isBoxProfile, normalizePromptProfile, renderLegacyPrompt } from "./prompt-profile.js";
 import { applyCategoryPolicy } from "./prompt-profile-verdict.js";
 import { normalizeHooks, resolveTenantContext, runLifecycleHook, tenantScopeKey } from "./context.js";
+import { createAlertId, recordAlert } from "./alert-history.js";
 import { buildEmailTitle, buildFooterLines, buildMetadataLines, composeBoundedMessage, truncateText } from "./notification-format.js";
 import { collectEnvAiSecrets, isAiUnavailableError, recordAiFailure, reportTriageOutageOutcome } from "./ai-outage.js";
 import { executeModelWithFallback } from "./model-execution.js";
@@ -52,6 +53,7 @@ function formatNotificationPayload(triage, input, settings, shouldSummarize, mat
     sound, priority, accountType: triage.account_type, reason: triage.reason, summary: triage.summary,
     summarized: shouldSummarize, includeReason, includeAccountType, categoryId: triage.category_id,
     triagePriority: triage.priority, groupKey: convId || undefined, conversationId: convId || undefined, sourceKind,
+    collapseId: convId || undefined, isUrgent: Boolean(triage.is_urgent), quietHoursOverride: Boolean(matchedCategory?.quietHoursOverride),
     ...(applyCoreScale ? { priorityScale: "core", priorityLevel: corePriorityToLevel(triage.priority) } : {})
   };
 
@@ -59,7 +61,7 @@ function formatNotificationPayload(triage, input, settings, shouldSummarize, mat
     const sender = formatEnvelopeSender(input.sender);
     const title = shouldSummarize ? (input.subject || "Email Alert").slice(0, 80) : buildEmailTitle({ sender, subject: input.subject }, 120);
     const message = shouldSummarize ? [triage.summary, ...footerLines].join("\n\n") : composeBoundedMessage({ header: buildMetadataLines({ sender, to: input.to }).join("\n"), body: input.bodyText, footer: footerLines.join("\n") });
-    return { title, message, ...common, sender, to: input.to, subject: input.subject, body: input.bodyText, date: input.date };
+    return { title, message, ...common, subtitle: sender, sender, to: input.to, subject: input.subject, body: input.bodyText, date: input.date };
   }
 
   const messages = isBatch ? input.messages : [input];
@@ -72,7 +74,7 @@ function formatNotificationPayload(triage, input, settings, shouldSummarize, mat
   return {
     title: truncateText(convLabel, shouldSummarize ? 80 : 120),
     message: shouldSummarize ? [triage.summary, ...footerLines].join("\n\n") : composeBoundedMessage({ header, body, footer: footerLines.join("\n") }),
-    ...common, sender: formatEnvelopeSender(lastMsg.sender), to: lastMsg.to || "", subject: convLabel, body, date: lastMsg.date || ""
+    ...common, subtitle: formatEnvelopeSender(lastMsg.sender), sender: formatEnvelopeSender(lastMsg.sender), to: lastMsg.to || "", subject: convLabel, body, date: lastMsg.date || ""
   };
 }
 
@@ -186,6 +188,17 @@ async function runDecisionStage(env, settings, input, decisionText, activeProfil
   };
 }
 
+function withAlertIdentity(payload) {
+  const nowMs = Date.now();
+  return { ...payload, alertId: createAlertId(nowMs), sentAt: new Date(nowMs).toISOString() };
+}
+
+function resolveSuppressedReason(result) {
+  if (!result.is_urgent) return "not_urgent";
+  if (result._meta.suppressedByQuietHours) return "quiet_hours";
+  return result._meta.suppressedByCooldown ? "cooldown" : "";
+}
+
 async function dispatchWithHooks(env, options, ctx, input, result, settings, shouldSummarize, matchedCategory, hooks, conversationKey, nowMs, useCorePriority) {
   let payload = formatNotificationPayload(result, input, settings, shouldSummarize, matchedCategory, useCorePriority);
   const targetIds = Array.isArray(matchedCategory?.targetFilter?.targetIds) && matchedCategory.targetFilter.targetIds.length > 0 ? matchedCategory.targetFilter.targetIds : null;
@@ -204,8 +217,18 @@ async function dispatchWithHooks(env, options, ctx, input, result, settings, sho
       if (decision.payload && typeof decision.payload === "object") payload = decision.payload;
     }
   }
-  if (suppressNotify) return;
-  result._meta.dispatch = await options.dispatchNotifications(env, payload, { tenant: ctx.tenant, ...(Array.isArray(targets) ? { targets } : {}) });
+  payload = withAlertIdentity(payload);
+  if (suppressNotify) {
+    await recordAlert(env, ctx.tenant, settings, payload, "hook");
+    return;
+  }
+  let recording = null;
+  const beforeSend = async () => {
+    recording ??= recordAlert(env, ctx.tenant, settings, payload);
+    return { alertStored: await recording };
+  };
+  result._meta.dispatch = await options.dispatchNotifications(env, payload, { tenant: ctx.tenant, beforeSend, ...(Array.isArray(targets) ? { targets } : {}) });
+  if (!recording && result._meta.dispatch?.cancelled !== true) await beforeSend();
   result._meta.dispatched = true;
   const tracker = options.cooldownTracker || options.conversationBuffer;
   if (typeof tracker?.recordAlert === "function" && result._meta.dispatch?.sent !== 0) tracker.recordAlert(conversationKey, result.priority, nowMs);
@@ -379,7 +402,12 @@ export async function triageEnvelope(envelopeOrBatch, env, options = {}) {
     if (result.is_urgent && !result._meta.suppressedByQuietHours && typeof tracker?.shouldSuppressAlert === "function") {
       result._meta.suppressedByCooldown = Boolean(tracker.shouldSuppressAlert(conversationKey, result.priority, nowMs)?.suppressed);
     }
-    if (result.is_urgent && !dryRun && !result._meta.suppressedByQuietHours && !result._meta.suppressedByCooldown && options.dispatchNotifications) {
+    const suppressedReason = resolveSuppressedReason(result);
+    if (suppressedReason && !dryRun && options.dispatchNotifications) {
+      const payload = formatNotificationPayload(result, input, settings, shouldSummarize, matchedCategory);
+      await recordAlert(env, tenant, settings, withAlertIdentity(payload), suppressedReason);
+    }
+    if (!suppressedReason && !dryRun && options.dispatchNotifications) {
       const useCorePriority = Boolean(activeProfile && isBoxProfile(activeProfile) && activeProfile.priorityMode && source !== "rule" && source !== "fallback");
       const dispatchSettings = fallbackMode === "low_priority" ? { ...settings, defaultPriority: -1, defaultSound: "none" } : settings;
       await dispatchWithHooks(env, options, ctx, input, result, dispatchSettings, shouldSummarize, matchedCategory, hooks, conversationKey, nowMs, useCorePriority);

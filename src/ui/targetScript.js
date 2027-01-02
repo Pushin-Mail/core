@@ -1,20 +1,37 @@
 export const settingsTargetScript = `
+  const fillDeviceSelect = (select, value) => {
+    const phones = (typeof mobileDevices !== 'undefined' ? mobileDevices : []).filter((device) => device.status === 'claimed');
+    const addOption = (optionValue, label) => {
+      const option = document.createElement('option');
+      option.value = optionValue;
+      option.textContent = label;
+      select.appendChild(option);
+    };
+    addOption('', phones.length > 0 ? 'Choose a phone' : 'No paired phones yet');
+    phones.forEach((device) => addOption(device.deviceId, device.name || ('Phone ' + device.deviceId.slice(4, 10))));
+    if (value && !phones.some((device) => device.deviceId === value)) addOption(value, 'Phone no longer paired');
+    select.value = value || '';
+  };
+
   const buildFieldInput = (field, value, channelType) => {
     const wrap = document.createElement('div');
     const lbl = document.createElement('label');
     lbl.textContent = field.label + (field.required ? ' *' : '');
-    const inp = document.createElement('input');
-    inp.type = field.type || 'text';
+    const isDevice = field.type === 'mobile-device';
+    const inp = document.createElement(isDevice ? 'select' : 'input');
+    if (!isDevice) inp.type = field.type || 'text';
     inp.placeholder = field.placeholder || '';
     inp.dataset.fieldKey = field.key;
     inp.dataset.required = field.required ? '1' : '0';
     if (channelType === 'pushover' && field.key === 'sound') {
       inp.setAttribute('list', 'soundList');
     }
-    if (value !== undefined && value !== null) {
+    if (isDevice) {
+      fillDeviceSelect(inp, value);
+    } else if (value !== undefined && value !== null) {
       inp.value = typeof value === 'object' ? JSON.stringify(value) : String(value);
     }
-    inp.oninput = () => {
+    inp[isDevice ? 'onchange' : 'oninput'] = () => {
       if (typeof markDirty === 'function') markDirty();
     };
     wrap.appendChild(lbl);

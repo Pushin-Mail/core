@@ -1,3 +1,5 @@
+import { createRedisAlertHistory } from "./alert-history.js";
+
 function resolveTtlSeconds(options) {
   const ttl = Number(options?.expirationTtl);
   if (Number.isFinite(ttl) && ttl > 0) {
@@ -41,6 +43,7 @@ export function createUpstashStore(options = {}) {
   };
 
   return {
+    alertHistory: createRedisAlertHistory(exec, fullKey),
     async getJson(key) {
       const raw = await exec(["GET", fullKey(key)]);
       if (raw === null || raw === undefined) return null;

@@ -4,7 +4,7 @@ Cross-repo contract between `@pushin-mail/core` and `Pushin-Mail-mobile`. For co
 
 ## Status
 
-`conformance/` JSON vectors and [test/conformance.test.js](../../test/conformance.test.js) are implemented in this repository. The push encryption format and the `/mobile/*` pairing routes are implemented; see [http-api.md](../user/http-api.md) for the routes. `GET /alerts` and the `mobile-e2ee` / `unifiedpush` notifiers below are the agreed contract but have not shipped. Localized alert fields and the configuration handoff are also planned.
+`conformance/` JSON vectors and [test/conformance.test.js](../../test/conformance.test.js) are implemented in this repository. The push encryption format, the `/mobile/*` pairing routes, `GET /alerts`, and the `mobile-e2ee` and `unifiedpush` notifiers are implemented; see [http-api.md](../user/http-api.md) for the routes. The `/settings` pairing screen, alert history in Durable Objects, localized alert fields, and the configuration handoff are planned.
 
 ## Cross-repo conformance fixtures (`conformance/`)
 
@@ -20,6 +20,7 @@ Treat UnifiedPush distributors and public relays (such as `ntfy.sh`) as untruste
 - **Cipher:** AES-256-GCM with raw 32-byte per-device key, cryptographically random 12-byte IV per push, UTF-8 AAD `v1:<deviceId>`, and 128-bit auth tag appended to the ciphertext.
 - **Wire envelope JSON:** `{ "v": 1, "alg": "AES-256-GCM", "deviceId": "<id>", "iv": "<base64>", "data": "<base64>" }`.
 - **Direct alert vs. oversized wakeup:** When the serialized wire envelope is `<= 3800` bytes, encrypt the full `type: "alert"` JSON payload (`alertId`, `sentAt`, `sourceKind`, `title`, `subtitle`, `body`, `summary`, `reason`, `accountType`, `priority`, `categoryId`, `quietHoursOverride`, `isUrgent`, `summarized`, `groupKey`, `conversationId`, `collapseId`). Otherwise encrypt a compact `type: "wakeup"` frame (`alertId`, `sentAt`, `priority`, `groupKey`, `conversationId`, `reason: "payload_exceeds_limit"`) so the client fetches the full record via `GET /alerts/:id`.
+- **When the full record is not stored,** core shortens the text to fit and sends a `type: "alert"` frame instead of a wakeup. This covers history turned off, a failed save, test sends, and operational alerts such as a mailbox that needs reconnecting, which are never in the history and use `sourceKind: "notification"`.
 - **Absent values:** Plaintext fields are always present, in the order listed. Missing text is `""`; a missing `categoryId`, `groupKey`, `conversationId`, or `collapseId` is `null`.
 - Exact known-answer ciphertext and negative test vectors live in [conformance/mobile-e2ee.json](../../conformance/mobile-e2ee.json).
 
@@ -27,6 +28,8 @@ Treat UnifiedPush distributors and public relays (such as `ntfy.sh`) as untruste
 
 - **`unifiedpush`** posts to the endpoint the phone registered, which its UnifiedPush distributor supplied.
 - **`mobile-e2ee`** posts the same envelope to an ntfy-compatible topic URL (`https://<server>/<topic>`), for the app's built-in WebSocket connection when no distributor is installed. The phone registers that topic URL as its push endpoint. The topic must be random, because anyone who knows it can subscribe to or send to it.
+
+A private ntfy server can take its access token in the registered URL (`?auth=<value>`), since core sends no other credentials.
 
 A saved notification target names only a `deviceId`. Core looks up the endpoint and key for every send.
 
@@ -59,9 +62,12 @@ An agent can prepare the config bundle defined in [07_i18n-and-agent-interface.m
 
 ## Bounded alert history and KV quota guard
 
-- **Planned routes:** `GET /alerts` (cursor-paginated) and `GET /alerts/:id`, gated by `authorizeRequest()` and scoped to `auth.tenant`.
-- **Retention:** Bounded rolling cap (default `200` items). SQL, SQLite, Upstash Redis, and Durable Object deployments store both urgent and suppressed entries.
-- **Cloudflare KV trap:** KV free tier caps at 1,000 writes/day. KV-only Cloudflare Workers deployments must default `GET /alerts` persistence to **urgent-only** (or opt-in) so suppressed newsletters cannot exhaust daily write quota.
+- **Routes:** `GET /alerts` and `GET /alerts/:id`, scoped to the caller's tenant. A claimed device token can read both.
+- **Retention:** The newest 200 entries per tenant.
+- **What is stored by default:** Sent alerts keep their full text, limited by `maxBodyLength`. SQL, SQLite, Upstash Redis, Deno KV, memory, and file stores also keep suppressed entries with at most 200 characters of the body. The `alertHistory` setting overrides this or turns history off. Turning it off does not erase saved entries.
+- **IDs sort newest first,** so a page cursor is the last ID seen, and alerts that arrive while a client pages never shift or repeat entries.
+- **Fetch after a wakeup:** On Cloudflare KV the entry can be missing from another location for about a minute. Retry a `404` before showing the alert as unavailable.
+- **Cloudflare KV trap:** KV free tier caps at 1,000 writes/day. KV-only Cloudflare Workers deployments store sent alerts only by default, so suppressed newsletters cannot exhaust the daily write quota.
 
 ## Priority scale evolution
 
