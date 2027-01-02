@@ -143,7 +143,7 @@ export const settingsMobileDevicesScript = `
     phoneListRequests += 1;
     const requestNumber = phoneListRequests;
     const res = await requestPhones('/mobile/devices');
-    if (requestNumber < phoneListApplied) return true;
+    if (requestNumber < phoneListApplied) return !phoneListFailed;
     const applied = applyPhoneList(res);
     if (applied) phoneListApplied = requestNumber;
     return applied;
