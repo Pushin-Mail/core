@@ -10,6 +10,7 @@ services:
       ADMIN_TOKEN: "${ADMIN_TOKEN:-}"
       INGEST_TOKEN: "${INGEST_TOKEN:-}"
       SECRET_VAULT_KEY: "${SECRET_VAULT_KEY:-}"
+      PUBLIC_URL: "${PUBLIC_URL:-}"
       AI_PROVIDER: "${AI_PROVIDER:-}"
       AI_MODELS: "${AI_MODELS:-}"
       OPENAI_API_KEY: "${OPENAI_API_KEY:-}"

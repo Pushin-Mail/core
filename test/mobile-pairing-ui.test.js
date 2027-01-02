@@ -254,7 +254,7 @@ test("a failed removal keeps the phone listed and says so", async (t) => {
   await page.pair();
   await page.claim();
   await page.advance(3000);
-  for (const [next, message] of [["offline", /Could not reach the server/], [500, /Could not remove Synthetic phone/], [401, /sign in again/], [403, /HTTPS proxy/]]) {
+  for (const [next, message] of [["offline", /Could not reach the server/], [500, /Could not remove Synthetic phone/], [401, /sign in again/], [403, /HTTPS proxy, set PUBLIC_URL to https:\/\/mail\.example\.com on/]]) {
     failure = next;
     await page.rowButton("Remove").onclick();
     assert.match(page.status(), message);

@@ -207,6 +207,7 @@ export interface RuntimeEnv extends Partial<Cloudflare.Env> {
   UPSTASH_REDIS_PREFIX?: string;
   ADMIN_TOKEN?: string;
   INGEST_TOKEN?: string;
+  PUBLIC_URL?: string;
   PUSHOVER_APP_TOKEN?: string;
   PUSHOVER_USER_KEY?: string;
   AI_PROVIDER?: string;

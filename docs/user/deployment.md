@@ -80,6 +80,20 @@ docker compose up -d
 
 Set `SQLITE_FILE=/data/triage.sqlite` for persistent SQLite storage and `ENABLE_CONVERSATION_BUFFER=true` for persistent chat burst coalescing. Docker Compose reads the [variables below](#environment-variables--secrets) from your shell or a `.env` file beside `docker-compose.yml`, except the ones for other platforms, `DATA_FILE` (Compose uses `SQLITE_FILE`), and the `UPDATE_*` tuning options. To tune updates, add those options to the file's `environment` list. For programmatic Node.js embedding, see [Connectors & SDK](./connectors-and-sdk.md#programmatic-nodejs-server).
 
+#### Running Behind an HTTPS Proxy
+
+If a reverse proxy such as Caddy, nginx, or Traefik handles HTTPS in front of Node.js or Docker, set `PUBLIC_URL` to the address you open in the browser, then restart the server (`docker compose up -d` applies it):
+
+```bash
+PUBLIC_URL=https://mail.example.com
+```
+
+Include the port if it is not the standard one, and leave out any path. Without `PUBLIC_URL`, the server sees plain `http://` requests, so it refuses to sign you in or save changes, and builds sign-in links for mailboxes with the wrong address. It does not read `X-Forwarded-*` headers, because anyone could send them.
+
+Once it is set, sign in and change settings only at that address. Opening the server directly, such as `http://192.168.1.10:8787`, no longer works for that. Scripts that send a token still work at any address. An invalid value is ignored and reported in the server log.
+
+If you installed this version with **Update to Latest**, your `docker-compose.yml` is still the old one. Add `PUBLIC_URL: "${PUBLIC_URL:-}"` to its `environment` list.
+
 ### Vercel (with Upstash Redis)
 
 Deploy with `vercel.json`. Provision an [Upstash Redis](https://upstash.com) database on [Vercel](https://vercel.com) and set `UPSTASH_REDIS_REST_URL`, `UPSTASH_REDIS_REST_TOKEN`, `ADMIN_TOKEN`, `INGEST_TOKEN`, and your LLM provider key (`OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, or `GEMINI_API_KEY`).
@@ -112,6 +126,7 @@ Configure variables via `wrangler.jsonc` (`vars`), `.dev.vars` (local), host env
 |----------|---------|---------|
 | `ADMIN_TOKEN` | Protects `/settings*` and `/test/*` | Auto-generated random token (UUID in store; 48-char hex via `quick-deploy`) |
 | `INGEST_TOKEN` | Protects `POST /inbound/email` and `POST /inbound/message` | Auto-generated random token (UUID in store; 48-char hex via `quick-deploy`) |
+| `PUBLIC_URL` | Node.js/Docker only: the address people open when the server runs [behind an HTTPS proxy](#running-behind-an-https-proxy), such as `https://mail.example.com` | — |
 | `AI_PROVIDER` | Default AI provider when no provider is saved (unknown values fail when AI is invoked and surface in `/settings`) | `cloudflare` |
 | `AI_MODELS` | Comma-separated model fallback order (`cloudflare/auto` requires AI Gateway Unified Billing credits) | Selected provider's recommended models (Cloudflare: `@cf/meta/llama-3.3-70b-instruct-fp8-fast,@cf/google/gemma-4-26b-a4b-it,cloudflare/auto`) |
 | `AI_GATEWAY_ID` | Optional Cloudflare AI Gateway ID (blank runs direct Workers AI) | `""` |
@@ -215,7 +230,7 @@ To remove a phone, click **Remove** next to it. It stops getting alerts and lose
 
 When `AUTH_PROVIDER` is configured, only an `org_admin` can pair or remove phones. A `member` can see the list and add a listed phone as a channel.
 
-If pairing says the server refused the request and your server runs behind an HTTPS proxy, open **Token & Session**, enter your `ADMIN_TOKEN`, click **Load Settings**, and try again.
+If pairing says the server refused the request and your server runs behind an HTTPS proxy, set [`PUBLIC_URL`](#running-behind-an-https-proxy).
 
 ## Alert History
 
