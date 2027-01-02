@@ -62,7 +62,7 @@ function extractStatusCode(err, message) {
 export function isUnusableModelOutput(err) {
   if (err instanceof SyntaxError) return true;
   const msg = getErrorMessage(err);
-  return /^(Empty response|Invalid JSON output|Unsupported response type|Output violated schema|Invalid account_type|Model did not return valid triage JSON)/i.test(msg);
+  return /^(Empty response|Invalid JSON output|Unsupported response type|Output violated schema|Invalid account_type|Malformed System One|Model did not return valid triage JSON)/i.test(msg);
 }
 
 function detectFailureType(err, message, status, provider) {

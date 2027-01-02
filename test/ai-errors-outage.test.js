@@ -572,6 +572,109 @@ test("buffered chat through /inbound/message rate-limits repeated invalid_output
   }
   assert.equal(webhookHits, 1);
   assert.equal((await getAiOutageState(failEnv, tenant))?.alertSentAt, null);
+
+  const mutedStore = createMemoryStore({
+    settings: {
+      aiProvider: "cloudflare",
+      aiModels: "@cf/meta/llama-3.3-70b-instruct-fp8-fast",
+      notifyOnError: false,
+      notificationTargets: [{ id: "t1", type: "webhook", url: "https://hook.example/alert", enabled: true }]
+    }
+  });
+  let mutedHits = 0;
+  globalThis.fetch = async () => { mutedHits++; return new Response("ok", { status: 200 }); };
+  const DoMutedClass = createDurableObjectBufferClass({ bufferConfig: { maxBatchSize: 1 } });
+  const mutedEnv = {
+    INGEST_TOKEN: "ing-tok",
+    SETTINGS_STORE: mutedStore,
+    AI: { run: async () => { throw new TypeError("fetch failed: ECONNREFUSED"); } }
+  };
+  mutedEnv.CONVERSATION_BUFFER_DO = createMockDoNamespace(DoMutedClass, mutedEnv);
+  assert.equal((await sendBufferedInbound(mutedEnv, "muted 1", "mu-1")).status, 500);
+  assert.equal((await sendBufferedInbound(mutedEnv, "muted 2", "mu-2")).status, 500);
+  assert.equal(mutedHits, 0);
+});
+
+test("outage tracking retries KV write after 1s rate limit, serializes simultaneous calls, and skips cleared DO state", async () => {
+  const mem = createMemoryStore();
+  const lastWriteMs = new Map();
+  let rejectedWrites = 0;
+  const kvStore = {
+    ...mem,
+    putJson: async (key, value, opts) => {
+      const nowMs = Date.now();
+      const prev = lastWriteMs.get(key) ?? -Infinity;
+      if (nowMs - prev < 1000) {
+        rejectedWrites++;
+        throw new Error("429 Too Many Requests: KV write limit");
+      }
+      lastWriteMs.set(key, nowMs);
+      return mem.putJson(key, value, opts);
+    }
+  };
+  const env = { SETTINGS_STORE: kvStore };
+  const settings = { aiProvider: "openai", notifyOnError: true };
+  const aiErr = Object.assign(new Error("503 down"), { code: "ai_unavailable", provider: "openai" });
+  const alerts = [];
+  const start = Date.now();
+  const fastDispatch = async (_e, payload) => {
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    alerts.push(payload);
+    return { total: 1, sent: 1, failed: 0, skipped: 0, results: [] };
+  };
+  for (let elapsed = 0; elapsed <= 6 * 60 * 60 * 1000; elapsed += 5 * 60 * 1000) {
+    await recordAiFailure(env, aiErr, settings, { tenant, now: start + elapsed, dispatchNotifications: fastDispatch });
+  }
+  assert.equal(rejectedWrites, 1);
+  assert.equal(alerts.length, 1);
+  assert.ok((await getAiOutageState(env, tenant))?.alertSentAt);
+
+  const raceAlerts = [];
+  const raceEnv = { SETTINGS_STORE: createMemoryStore() };
+  const trackDispatch = async (_e, payload) => {
+    await new Promise((resolve) => setTimeout(resolve, 40));
+    raceAlerts.push(payload);
+    return { total: 1, sent: 1, failed: 0, skipped: 0, results: [] };
+  };
+  await Promise.all([
+    recordAiFailure(raceEnv, aiErr, settings, { tenant, dispatchNotifications: trackDispatch }),
+    recordAiFailure(raceEnv, aiErr, settings, { tenant, dispatchNotifications: trackDispatch })
+  ]);
+  assert.equal(raceAlerts.length, 1);
+
+  const clearedData = new Map();
+  const clearedState = {
+    storage: {
+      get: async (k) => clearedData.get(k),
+      put: async (k, v) => clearedData.set(k, v),
+      delete: async (k) => clearedData.delete(k),
+      setAlarm: async () => {},
+      deleteAlarm: async () => {}
+    }
+  };
+  const badOutErr = Object.assign(new Error("Malformed System One response"), {
+    code: "ai_unavailable",
+    provider: "cloudflare",
+    aiFailure: classifyAiError(new Error("Malformed System One response: missing answers"), { provider: "cloudflare" })
+  });
+  assert.equal(badOutErr.aiFailure.type, "invalid_output");
+  assert.equal(badOutErr.aiFailure.providerWide, false);
+  const ClearDo = createDurableObjectBufferClass({
+    triageFn: async () => { throw badOutErr; },
+    dispatchNotifications: async () => {
+      clearedData.delete("conv");
+      return { total: 1, sent: 1, failed: 0, skipped: 0, results: [] };
+    }
+  });
+  const clearInstance = new ClearDo(clearedState, { SETTINGS_STORE: createMemoryStore() });
+  clearedData.set("conv", {
+    tenant, accountId: "a1", source: { kind: "chat", provider: "slack" },
+    conversation: { id: "c-clear", type: "group", name: "Ops" },
+    pending: [{ messageId: "m-clear", bodyText: "hi", source: { kind: "chat", provider: "slack" } }],
+    context: [], recentArrivalTimes: [], firstPendingAt: Date.now(), nextFlushAt: null, lastAlertedAt: null, lastAlertPriority: null
+  });
+  await assert.rejects(() => clearInstance.flushPending("alarm"));
+  assert.equal(clearedData.get("conv"), undefined);
 });
 
 test("redact runs before truncation, tightens numeric/billing classification, and retries undelivered outage alerts", async () => {

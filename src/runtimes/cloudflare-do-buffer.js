@@ -143,9 +143,11 @@ export function createDurableObjectBufferClass(deps = {}) {
           const outcome = await reportDoFailure(this.env, dispatchFn, latest, latest.conversation?.name || "chat", reason, err, currentMs);
           handled = Boolean(outcome?.handled);
           if (outcome?.sent && !outcome?.state && isAiUnavailable) {
-            const afterAlert = (await this.loadConv()) || latest;
-            afterAlert.aiMessageAlertSentAt = new Date(currentMs).toISOString();
-            await this.saveConv(afterAlert);
+            const afterAlert = await this.loadConv();
+            if (afterAlert) {
+              afterAlert.aiMessageAlertSentAt = new Date(currentMs).toISOString();
+              await this.saveConv(afterAlert);
+            }
           }
         } catch (alertErr) {
           console.error("DO failure alert failed:", alertErr);
