@@ -366,7 +366,7 @@ export const settingsHtml = `<!DOCTYPE html>
           <button type="button" class="pill" id="addNormalBoxBtn">+ Add Normal</button>
         </div>
       </div>
-      <div id="priorityCombineConfirm" class="test-result warn hidden">
+      <div id="priorityCombineConfirm" class="test-result warn hidden" style="white-space:normal;">
         <div><strong>Turn off priorities?</strong> This will combine your alerting boxes into &ldquo;Notify me about&rdquo;:</div>
         <pre class="token-display" id="priorityCombinePreview" style="white-space:pre-wrap;"></pre>
         <div class="btn-bar">

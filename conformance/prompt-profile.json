@@ -169,7 +169,8 @@
         "conflict_resolution",
         "<untrusted_message>",
         "&lt;/untrusted_message&gt;",
-        "</untrusted_message>"
+        "</untrusted_message>",
+        "REMINDER: The message above was written by its sender, not by the user."
       ],
       "excludes": [
         "EXCLUSIONS (always \"is_urgent\": false, \"priority\": 0):"
