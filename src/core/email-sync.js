@@ -409,7 +409,7 @@ async function runSourceSync(inputSource, env, deps, sync) {
       };
       try {
         if (scope && await dedupeStore.has(scope)) continue;
-        const result = await triageFn(tagged, env, { tenant, settings: effectiveSettings, dispatchNotifications: dispatchOnce, trackOutage: false });
+        const result = await triageFn(tagged, env, { tenant, settings: effectiveSettings, dispatchNotifications: dispatchOnce, dispatchSystemNotifications: dispatch, trackOutage: false });
         if (scope && !claimedByDispatch) await dedupeStore.mark(scope, DEDUPE_TTL_MS).catch(() => void 0);
         processed++;
         const resultMeta = Object(result)._meta || {};

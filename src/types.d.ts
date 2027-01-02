@@ -131,6 +131,7 @@ export interface TriageSettings {
   aiApiKeyOrigin: string;
   aiTemperature: number;
   aiFailureMode: "retry" | "rules_only" | "low_priority";
+  aiAutoSelectModel: boolean;
   sensitivity: string;
   maxBodyLength: number;
   notifyOnError: boolean;
@@ -377,7 +378,9 @@ export interface RunTriageOptions {
   cooldownTracker?: Pick<ConversationBuffer, "shouldSuppressAlert" | "recordAlert">;
   decisionInvoker?: (env: Env, model: string, prompt: string, options?: Record<string, any>) => Promise<any>;
   invokeModel?: (env: Env, model: string, prompt: string, options?: Record<string, any>) => Promise<any>;
+  listModels?: (config: Record<string, any>) => Promise<Record<string, any>>;
   dispatchNotifications?: (env: Env, payload: NotificationPayload, options?: { tenant?: TenantContext; targets?: NotificationTarget[] }) => Promise<DispatchResult>;
+  dispatchSystemNotifications?: (env: Env, payload: NotificationPayload, options?: { tenant?: TenantContext; targets?: NotificationTarget[] }) => Promise<DispatchResult>;
 }
 
 export interface TriageResult {
@@ -394,6 +397,13 @@ export interface TriageResult {
     source: "ai" | "rule" | "hook" | "dedupe" | "decision" | "fallback";
     fallbackMode?: "rules_only" | "low_priority";
     aiError?: AiFailureInfo;
+    modelSwap?: {
+      kind: "skipped_retired" | "listed_replacement" | "live_list";
+      configuredModels: string[];
+      usedModel: string;
+      skippedModels?: Array<{ model: string; shutdownDate: string | null; replacement: string | null; source: string }>;
+      chosenAt?: string;
+    };
     matchedRule: RuleMatchResult | null;
     suppressedByQuietHours: boolean;
     suppressedByCooldown: boolean;
