@@ -1,4 +1,5 @@
 import { buildEmailTitle, buildFooterLines, buildMetadataLines, composeBoundedMessage } from "../core/notification-format.js";
+import { corePriorityToLevel, hasExplicitPriority, isCorePriorityPayload, mapCorePriorityForChannel } from "./priority.js";
 
 function parseHeaders(headers) {
   if (!headers) return {};
@@ -28,10 +29,20 @@ export async function sendWebhook(target, payloadInput) {
     })
     : "");
   const headers = parseHeaders(target.headers);
+  const isCorePriority = isCorePriorityPayload(payloadInput);
+  const resolvedPriority = hasExplicitPriority(target.priority)
+    ? target.priority
+    : (isCorePriority
+      ? mapCorePriorityForChannel("webhook", payloadInput.triagePriority ?? priority)
+      : (priority !== undefined ? priority : 0));
   const payload = {
     title: resolvedTitle,
     message: resolvedMessage,
-    priority: target.priority ?? (priority !== undefined ? priority : 0),
+    priority: resolvedPriority,
+    ...(isCorePriority ? {
+      priority_scale: "core",
+      priority_level: payloadInput.priorityLevel || corePriorityToLevel(payloadInput.triagePriority ?? priority)
+    } : {}),
     account_type: accountType || undefined,
     reason: reason || undefined,
     summary: summary || undefined,

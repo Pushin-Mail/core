@@ -7,6 +7,7 @@ import { normalizeHooks, resolveTenantContext, runLifecycleHook, tenantScopeKey 
 import { buildEmailTitle, buildFooterLines, buildMetadataLines, composeBoundedMessage, truncateText } from "./notification-format.js";
 import { getErrorMessage } from "./errors.js";
 import { collectEnvAiSecrets, recordAiFailure, recordAiRecovery } from "./ai-outage.js";
+import { corePriorityToLevel, mapCorePriorityForChannel } from "../notifiers/priority.js";
 import { getDecisionEscalationReason, normalizeDecisionOutput } from "../providers/decision.js";
 import { classifyAiError, isUnusableModelOutput, redactAiSecrets } from "../providers/errors.js";
 
@@ -126,7 +127,7 @@ function applyCategoryPolicy(payload, profile, settings) {
   };
 }
 
-function formatNotificationPayload(triage, input, settings, shouldSummarize, matchedCategory) {
+function formatNotificationPayload(triage, input, settings, shouldSummarize, matchedCategory, useCorePriority = false) {
   const includeReason = settings?.includeReason !== false;
   const includeAccountType = settings?.includeAccountType !== false;
   const footerLines = buildFooterLines({ reason: triage.reason, accountType: triage.account_type, includeReason, includeAccountType });
@@ -137,11 +138,17 @@ function formatNotificationPayload(triage, input, settings, shouldSummarize, mat
   const sound = filter?.sound || settings?.defaultSound || "siren";
   const filterPriority = parseFiniteNumber(filter?.priority);
   const settingsPriority = parseFiniteNumber(settings?.defaultPriority);
-  const priority = filterPriority !== null ? filterPriority : (settingsPriority !== null ? settingsPriority : 1);
+  const applyCoreScale = Boolean(useCorePriority && filterPriority === null);
+  const priority = filterPriority !== null
+    ? filterPriority
+    : (applyCoreScale
+      ? mapCorePriorityForChannel("pushover", triage.priority)
+      : (settingsPriority !== null ? settingsPriority : 1));
   const common = {
     sound, priority, accountType: triage.account_type, reason: triage.reason, summary: triage.summary,
     summarized: shouldSummarize, includeReason, includeAccountType, categoryId: triage.category_id,
-    triagePriority: triage.priority, groupKey: convId || undefined, conversationId: convId || undefined, sourceKind
+    triagePriority: triage.priority, groupKey: convId || undefined, conversationId: convId || undefined, sourceKind,
+    ...(applyCoreScale ? { priorityScale: "core", priorityLevel: corePriorityToLevel(triage.priority) } : {})
   };
 
   if (!isBatch && sourceKind === "email") {
@@ -300,8 +307,8 @@ async function runModelFallback(env, settings, prompt, useProfile, summarizeEnab
   });
 }
 
-async function dispatchWithHooks(env, options, ctx, input, result, settings, shouldSummarize, matchedCategory, hooks, conversationKey, nowMs) {
-  let payload = formatNotificationPayload(result, input, settings, shouldSummarize, matchedCategory);
+async function dispatchWithHooks(env, options, ctx, input, result, settings, shouldSummarize, matchedCategory, hooks, conversationKey, nowMs, useCorePriority) {
+  let payload = formatNotificationPayload(result, input, settings, shouldSummarize, matchedCategory, useCorePriority);
   const targetIds = Array.isArray(matchedCategory?.targetFilter?.targetIds) && matchedCategory.targetFilter.targetIds.length > 0 ? matchedCategory.targetFilter.targetIds : null;
   const hasBeforeNotify = hooks.some((h) => typeof h.beforeNotify === "function");
   let targets = targetIds || hasBeforeNotify ? await getNotificationTargets(env, ctx.tenant) : undefined;
@@ -364,6 +371,7 @@ export async function triageEnvelope(envelopeOrBatch, env, options = {}) {
     let source = "ai";
     let matchedRule = null;
     let matchedCategory = null;
+    let activeProfile = null;
     let unmatched;
     let fallbackMode = "";
     let aiError = null;
@@ -375,7 +383,7 @@ export async function triageEnvelope(envelopeOrBatch, env, options = {}) {
       triage = { is_urgent: ruleVerdict.is_urgent, account_type: ruleVerdict.account_type, reason: ruleVerdict.reason, summary: ruleVerdict.summary, priority: ruleVerdict.priority, category_id: null, confidence: 1 };
     } else {
       const useProfile = shouldUsePromptProfile(input, settings);
-      const activeProfile = useProfile ? normalizePromptProfile(settings.promptProfile) : null;
+      activeProfile = useProfile ? normalizePromptProfile(settings.promptProfile) : null;
       let prompt = useProfile ? composePrompt(activeProfile, input, settings) : renderLegacyPrompt(settings.urgencyPrompt, input, settings);
       const hookModel = await runLifecycleHook(hooks, "beforeModel", [ctx, input, prompt]);
       if (typeof hookModel === "string") prompt = hookModel;
@@ -470,8 +478,9 @@ export async function triageEnvelope(envelopeOrBatch, env, options = {}) {
       result._meta.suppressedByCooldown = Boolean(tracker.shouldSuppressAlert(conversationKey, result.priority, nowMs)?.suppressed);
     }
     if (result.is_urgent && !dryRun && !result._meta.suppressedByQuietHours && !result._meta.suppressedByCooldown && options.dispatchNotifications) {
+      const useCorePriority = Boolean(activeProfile && isBoxProfile(activeProfile) && activeProfile.priorityMode && source !== "rule" && source !== "fallback");
       const dispatchSettings = fallbackMode === "low_priority" ? { ...settings, defaultPriority: -1, defaultSound: "none" } : settings;
-      await dispatchWithHooks(env, options, ctx, input, result, dispatchSettings, shouldSummarize, matchedCategory, hooks, conversationKey, nowMs);
+      await dispatchWithHooks(env, options, ctx, input, result, dispatchSettings, shouldSummarize, matchedCategory, hooks, conversationKey, nowMs, useCorePriority);
     }
     const hookAfter = await runLifecycleHook(hooks, "afterTriage", [ctx, input, result]);
     return hookAfter && typeof hookAfter === "object" ? hookAfter : result;

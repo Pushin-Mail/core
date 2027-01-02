@@ -85,6 +85,8 @@ export interface NotificationPayload {
   includeAccountType?: boolean;
   categoryId?: string | null;
   triagePriority?: number;
+  priorityScale?: "core" | "legacy";
+  priorityLevel?: "none" | "normal" | "important" | "critical";
   groupKey?: string;
   conversationId?: string;
   sourceKind?: string;

@@ -344,8 +344,39 @@ export const settingsHtml = `<!DOCTYPE html>
         <label for="boxNotifyMe">Notify me about:</label>
         <textarea class="compact" id="boxNotifyMe" placeholder="Clients who are upset, failed payments, deliveries arriving today"></textarea>
       </div>
+      <div id="priorityBoxesWrap" class="hidden">
+        <div id="boxCriticalWrap" class="hidden">
+          <div class="notification-target-header">
+            <label for="boxCritical" style="margin-top:10px;">Critical (loud):</label>
+            <label class="inline-check" style="margin-top:10px;"><input type="checkbox" id="boxCriticalQuietOverride" checked> Break through quiet hours</label>
+          </div>
+          <textarea class="compact" id="boxCritical" placeholder="Production outages, security lockouts, urgent family calls"></textarea>
+        </div>
+        <div id="boxImportantWrap" class="hidden">
+          <label for="boxImportant">Important (normal alert):</label>
+          <textarea class="compact" id="boxImportant" placeholder="Clients who are upset, failed payments, approvals"></textarea>
+        </div>
+        <div id="boxNormalWrap" class="hidden">
+          <label for="boxNormal">Normal (quiet alert):</label>
+          <textarea class="compact" id="boxNormal" placeholder="Deliveries arriving today, thread replies"></textarea>
+        </div>
+        <div class="btn-bar">
+          <button type="button" class="pill" id="addCriticalBoxBtn">+ Add Critical</button>
+          <button type="button" class="pill" id="addImportantBoxBtn">+ Add Important</button>
+          <button type="button" class="pill" id="addNormalBoxBtn">+ Add Normal</button>
+        </div>
+      </div>
+      <div id="priorityCombineConfirm" class="test-result warn hidden">
+        <div><strong>Turn off priorities?</strong> This will combine your alerting boxes into &ldquo;Notify me about&rdquo;:</div>
+        <pre class="token-display" id="priorityCombinePreview" style="white-space:pre-wrap;"></pre>
+        <div class="btn-bar">
+          <button type="button" class="small" id="priorityCombineConfirmBtn">Combine &amp; turn off priorities</button>
+          <button type="button" class="secondary small" id="priorityCombineCancelBtn">Cancel</button>
+        </div>
+      </div>
       <label for="boxDontNotify">Don&apos;t notify me about:</label>
       <textarea class="compact" id="boxDontNotify" placeholder="Newsletters, sales, LinkedIn"></textarea>
+      <label class="inline-check"><input type="checkbox" id="usePriorityBoxes"> Use priority levels (Critical, Important, Normal)</label>
     </section>
 
     <section class="section" id="targetsSection">

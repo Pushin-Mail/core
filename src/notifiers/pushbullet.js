@@ -1,4 +1,5 @@
 import { buildEmailTitle, buildFooterLines, buildMetadataLines, composeBoundedMessage } from "../core/notification-format.js";
+import { hasExplicitPriority, isCorePriorityPayload, mapCorePriorityForChannel } from "./priority.js";
 
 export async function sendPushbullet(target, payloadInput) {
   if (!target.accessToken) throw new Error("pushbullet: accessToken is required");
@@ -17,9 +18,12 @@ export async function sendPushbullet(target, payloadInput) {
       })
       : (message || "")
   };
-  const effectivePriority = target.priority ?? priority;
-  if (effectivePriority !== undefined && effectivePriority !== "") {
-    payload.priority = effectivePriority;
+  if (hasExplicitPriority(target.priority)) {
+    payload.priority = target.priority;
+  } else if (isCorePriorityPayload(payloadInput)) {
+    payload.priority = mapCorePriorityForChannel("pushbullet", payloadInput.triagePriority ?? priority);
+  } else if (hasExplicitPriority(priority)) {
+    payload.priority = priority;
   }
   if (target.deviceIden) payload.device_iden = target.deviceIden;
   if (target.channelTag) payload.channel_tag = target.channelTag;

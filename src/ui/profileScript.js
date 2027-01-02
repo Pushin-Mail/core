@@ -29,6 +29,29 @@ export const settingsProfileScript = `
     if (advNotice) advNotice.classList.toggle('hidden', plainBoxModeActive);
   };
 
+  const setPriorityBoxVisible = (key, visible) => {
+    const wrap = el('box' + key + 'Wrap');
+    const btn = el('add' + key + 'BoxBtn');
+    if (wrap) wrap.classList.toggle('hidden', !visible);
+    if (btn) btn.classList.toggle('hidden', visible);
+  };
+
+  const syncPriorityModeVisibility = (priorityOn) => {
+    el('plainTwoBoxWrap')?.classList.toggle('hidden', priorityOn);
+    el('priorityBoxesWrap')?.classList.toggle('hidden', !priorityOn);
+    if (priorityOn) {
+      setPriorityBoxVisible('Critical', Boolean(el('boxCritical')?.value.trim()));
+      setPriorityBoxVisible('Important', Boolean(el('boxImportant')?.value.trim()));
+      setPriorityBoxVisible('Normal', Boolean(el('boxNormal')?.value.trim()));
+    }
+  };
+
+  const combinePriorityTexts = () => (
+    [el('boxCritical')?.value || '', el('boxImportant')?.value || '', el('boxNormal')?.value || '']
+      .filter((text) => text.trim())
+      .join('\\n\\n')
+  );
+
   const createCategoryRow = (cat = {}) => {
     const row = document.createElement('div');
     row.className = 'profile-category';
@@ -60,10 +83,19 @@ export const settingsProfileScript = `
     const dontEl = el('boxDontNotify');
     if (!notifyEl || !dontEl) return;
     const isBox = Boolean(profile && profile.mode === 'boxes');
+    const priorityOn = Boolean(isBox && profile.priorityMode);
     const cats = isBox && Array.isArray(profile.categories) ? profile.categories : [];
     const byId = new Map(cats.filter((c) => c && typeof c === 'object').map((c) => [c.id, c]));
+    const criticalCat = byId.get('critical');
     notifyEl.value = isBox ? String(byId.get('notify_me')?.promptGuidance ?? '') : '';
     dontEl.value = isBox ? String(byId.get('dont_notify')?.promptGuidance ?? '') : '';
+    if (el('boxCritical')) el('boxCritical').value = isBox ? String(criticalCat?.promptGuidance ?? '') : '';
+    if (el('boxImportant')) el('boxImportant').value = isBox ? String(byId.get('important')?.promptGuidance ?? '') : '';
+    if (el('boxNormal')) el('boxNormal').value = isBox ? String(byId.get('normal')?.promptGuidance ?? '') : '';
+    if (el('boxCriticalQuietOverride')) el('boxCriticalQuietOverride').checked = criticalCat ? Boolean(criticalCat.quietHoursOverride) : true;
+    if (el('usePriorityBoxes')) el('usePriorityBoxes').checked = priorityOn;
+    el('priorityCombineConfirm')?.classList.add('hidden');
+    syncPriorityModeVisibility(priorityOn);
     plainBoxModeActive = isBox || !profile || !Array.isArray(profile.categories) || profile.categories.length === 0;
     profileWasBoxMode = isBox;
     plainBoxesDirty = false;
@@ -75,21 +107,32 @@ export const settingsProfileScript = `
     const notifyEl = el('boxNotifyMe');
     const dontEl = el('boxDontNotify');
     if (!notifyEl || !dontEl) return null;
-    const notifyText = String(notifyEl.value ?? '');
-    const dontText = String(dontEl.value ?? '');
+    const priorityOn = Boolean(el('usePriorityBoxes')?.checked);
     const categories = [];
-    if (notifyText.trim()) {
-      categories.push({
-        id: 'notify_me',
-        label: 'Notify me about',
-        priority: 2,
-        notify: 'always',
-        enabled: true,
-        quietHoursOverride: false,
-        promptGuidance: notifyText,
-        targetFilter: null
-      });
+    if (priorityOn) {
+      const crit = String(el('boxCritical')?.value ?? '');
+      const imp = String(el('boxImportant')?.value ?? '');
+      const norm = String(el('boxNormal')?.value ?? '');
+      const critQuiet = el('boxCriticalQuietOverride') ? Boolean(el('boxCriticalQuietOverride').checked) : true;
+      if (crit.trim()) categories.push({ id: 'critical', label: 'Critical', priority: 3, notify: 'always', enabled: true, quietHoursOverride: critQuiet, promptGuidance: crit, targetFilter: null });
+      if (imp.trim()) categories.push({ id: 'important', label: 'Important', priority: 2, notify: 'always', enabled: true, quietHoursOverride: false, promptGuidance: imp, targetFilter: null });
+      if (norm.trim()) categories.push({ id: 'normal', label: 'Normal', priority: 1, notify: 'always', enabled: true, quietHoursOverride: false, promptGuidance: norm, targetFilter: null });
+    } else {
+      const notifyText = String(notifyEl.value ?? '');
+      if (notifyText.trim()) {
+        categories.push({
+          id: 'notify_me',
+          label: 'Notify me about',
+          priority: 2,
+          notify: 'always',
+          enabled: true,
+          quietHoursOverride: false,
+          promptGuidance: notifyText,
+          targetFilter: null
+        });
+      }
     }
+    const dontText = String(dontEl.value ?? '');
     if (dontText.trim()) {
       categories.push({
         id: 'dont_notify',
@@ -103,10 +146,10 @@ export const settingsProfileScript = `
       });
     }
     return {
-      id: 'plain_boxes',
-      name: 'Plain-Language Boxes',
+      id: priorityOn ? 'priority_boxes' : 'plain_boxes',
+      name: priorityOn ? 'Priority Boxes' : 'Plain-Language Boxes',
       mode: 'boxes',
-      priorityMode: false,
+      priorityMode: priorityOn,
       categories
     };
   };
@@ -168,10 +211,77 @@ export const settingsProfileScript = `
       }
       updateBoxNotices();
     };
-    const notifyEl = el('boxNotifyMe');
-    const dontEl = el('boxDontNotify');
-    if (notifyEl) notifyEl.addEventListener('input', onBoxInput);
-    if (dontEl) dontEl.addEventListener('input', onBoxInput);
+    ['boxNotifyMe', 'boxDontNotify', 'boxCritical', 'boxImportant', 'boxNormal'].forEach((id) => {
+      const node = el(id);
+      if (node) node.addEventListener('input', onBoxInput);
+    });
+    const critQuietEl = el('boxCriticalQuietOverride');
+    if (critQuietEl) critQuietEl.addEventListener('change', onBoxInput);
+
+    ['Critical', 'Important', 'Normal'].forEach((key) => {
+      const btn = el('add' + key + 'BoxBtn');
+      if (btn) {
+        btn.onclick = () => {
+          setPriorityBoxVisible(key, true);
+          el('box' + key)?.focus?.();
+        };
+      }
+    });
+
+    const toggleEl = el('usePriorityBoxes');
+    if (toggleEl) {
+      toggleEl.addEventListener('change', () => {
+        if (isPopulating) return;
+        if (toggleEl.checked) {
+          const existing = String(el('boxNotifyMe')?.value ?? '');
+          const normalEl = el('boxNormal');
+          if (existing.trim() && normalEl) {
+            const currentNormal = String(normalEl.value ?? '');
+            if (!currentNormal.trim()) normalEl.value = existing;
+            else if (currentNormal !== existing) normalEl.value = currentNormal + '\\n\\n' + existing;
+          }
+          if (el('boxCriticalQuietOverride') && !String(el('boxCritical')?.value ?? '').trim()) {
+            el('boxCriticalQuietOverride').checked = true;
+          }
+          el('priorityCombineConfirm')?.classList.add('hidden');
+          syncPriorityModeVisibility(true);
+          onBoxInput();
+          if (typeof markDirty === 'function') markDirty();
+          return;
+        }
+        const combined = combinePriorityTexts();
+        if (!combined.trim()) {
+          syncPriorityModeVisibility(false);
+          onBoxInput();
+          if (typeof markDirty === 'function') markDirty();
+          return;
+        }
+        toggleEl.checked = true;
+        if (el('priorityCombinePreview')) el('priorityCombinePreview').textContent = combined;
+        el('priorityCombineConfirm')?.classList.remove('hidden');
+      });
+    }
+
+    const confirmBtn = el('priorityCombineConfirmBtn');
+    if (confirmBtn) {
+      confirmBtn.onclick = () => {
+        const combined = combinePriorityTexts();
+        if (el('boxNotifyMe')) el('boxNotifyMe').value = combined;
+        if (el('usePriorityBoxes')) el('usePriorityBoxes').checked = false;
+        el('priorityCombineConfirm')?.classList.add('hidden');
+        syncPriorityModeVisibility(false);
+        onBoxInput();
+        if (typeof markDirty === 'function') markDirty();
+      };
+    }
+
+    const cancelBtn = el('priorityCombineCancelBtn');
+    if (cancelBtn) {
+      cancelBtn.onclick = () => {
+        el('priorityCombineConfirm')?.classList.add('hidden');
+      };
+    }
+
     const useBoxesBtn = el('useBoxesOverCustomPrompt');
     if (useBoxesBtn) {
       useBoxesBtn.onclick = () => {
