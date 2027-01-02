@@ -309,6 +309,8 @@ export interface PromptCategory {
 export interface PromptProfile {
   id?: string;
   name?: string;
+  mode?: "boxes" | "categories";
+  priorityMode?: boolean;
   categories: PromptCategory[];
 }
 
@@ -399,6 +401,7 @@ export interface TriageResult {
     suppressedByCooldown: boolean;
     deduplicated: boolean;
     quietHoursOverride: boolean;
+    unmatched?: boolean;
     categoryId: string | null;
     priority: number;
     dispatched: boolean;

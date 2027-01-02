@@ -329,6 +329,25 @@ export const settingsHtml = `<!DOCTYPE html>
       </div>
     </section>
 
+    <section class="section" id="plainBoxesSection">
+      <h2>What emails should notify you?</h2>
+      <div class="hint">Describe wanted and unwanted emails in plain language. Anything not described in &ldquo;Notify me about&rdquo; counts as &ldquo;Don&apos;t notify me about&rdquo;. Leave &ldquo;Notify me about&rdquo; empty to use the default urgent categories minus anything in &ldquo;Don&apos;t notify me about&rdquo;.</div>
+      <div id="customPromptOverrideWarning" class="test-result warn hidden">
+        Your custom prompt under Advanced is currently overriding these boxes.
+        <button type="button" class="secondary small" id="useBoxesOverCustomPrompt">Use these boxes instead</button>
+      </div>
+      <div id="advancedCategoriesNotice" class="test-result info hidden">
+        You are using custom categories configured under Advanced. Edit them there, or switch to simple boxes.
+        <button type="button" class="secondary small" id="switchToPlainBoxes">Switch to simple boxes</button>
+      </div>
+      <div id="plainTwoBoxWrap">
+        <label for="boxNotifyMe">Notify me about:</label>
+        <textarea class="compact" id="boxNotifyMe" placeholder="Clients who are upset, failed payments, deliveries arriving today"></textarea>
+      </div>
+      <label for="boxDontNotify">Don&apos;t notify me about:</label>
+      <textarea class="compact" id="boxDontNotify" placeholder="Newsletters, sales, LinkedIn"></textarea>
+    </section>
+
     <section class="section" id="targetsSection">
       <h2>Notification Targets</h2>
       <div id="targetsEmpty" class="empty-state hidden">No notification targets added yet. Use a Quick Start pill above or click Add Target.</div>
@@ -519,8 +538,8 @@ export const settingsHtml = `<!DOCTYPE html>
       </div>
     </details>
 
-    <details class="section section-details">
-      <summary>Urgency Prompt &amp; Categorized Profile</summary>
+    <details class="section section-details" id="advancedSettingsDetails">
+      <summary>Advanced: Prompt &amp; Categories</summary>
       <div class="details-body">
         <label>Prompt (supports {{sender}}, {{subject}}, {{body}}, {{to}}, {{date}}):</label>
         <textarea id="urgencyPrompt"></textarea>

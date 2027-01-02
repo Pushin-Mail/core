@@ -1,6 +1,6 @@
 import { getOrInitToken, isSetupPending, rotateToken } from "../core/config.js";
 import { getErrorMessage } from "../core/errors.js";
-import { getSettings, hasStoredAiProvider, saveSettings, resetSettings } from "../core/settings.js";
+import { DEFAULT_SETTINGS, getSettings, hasStoredAiProvider, saveSettings, resetSettings } from "../core/settings.js";
 import { detectEnvAiKeys, detectInitialAiProvider } from "../core/ai-detect.js";
 import { sanitizeSettingsForExport } from "../core/secret-vault.js";
 import { getProvider } from "../providers/index.js";
@@ -109,7 +109,8 @@ export async function handleSettingsRoute(request, env) {
           ollamaGuidance: getOllamaRuntimeGuidance(runtime, settings.aiBaseUrl),
           hasSavedAiProvider: savedProvider,
           envAiKeys: detectEnvAiKeys(env),
-          aiDetection
+          aiDetection,
+          defaultUrgencyPrompt: DEFAULT_SETTINGS.urgencyPrompt
         }
       }, 200, { "Cache-Control": "no-store" });
     }

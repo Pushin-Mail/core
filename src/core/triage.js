@@ -2,7 +2,7 @@ import { getConfiguredModels, VALID_ACCOUNT_TYPES } from "./config.js";
 import { DEFAULT_SETTINGS, getNotificationTargets, getSettings } from "./settings.js";
 import { evaluatePreRules, shouldSuppressForQuietHours } from "./rules.js";
 import { emailToEnvelope, formatEnvelopeSender, isEnvelopeBatch, normalizeEnvelope, parseFiniteNumber } from "./envelope.js";
-import { composePrompt, normalizePromptProfile, renderLegacyPrompt } from "./prompt-profile.js";
+import { composePrompt, getActiveBoxCategories, isBoxProfile, normalizePromptProfile, renderLegacyPrompt } from "./prompt-profile.js";
 import { normalizeHooks, resolveTenantContext, runLifecycleHook, tenantScopeKey } from "./context.js";
 import { buildEmailTitle, buildFooterLines, buildMetadataLines, composeBoundedMessage, truncateText } from "./notification-format.js";
 import { getErrorMessage } from "./errors.js";
@@ -42,12 +42,78 @@ function shouldUsePromptProfile(input, settings) {
   return Boolean((isEnvelopeBatch(input) || input?.source?.kind === "chat") && isDefaultPrompt);
 }
 
+function applyBoxCategoryPolicy(payload, profile, categoryId, confidence) {
+  const { inclusions, exclusion } = getActiveBoxCategories(profile);
+  const inclusionMap = new Map(inclusions.map((c) => [c.id, c]));
+  const matchedBoxes = Array.isArray(payload.matched_boxes)
+    ? payload.matched_boxes.map((id) => String(id || "").trim()).filter(Boolean)
+    : null;
+  const resolution = typeof payload.conflict_resolution === "string"
+    ? payload.conflict_resolution.trim().toLowerCase()
+    : "";
+  const build = (matchedCategory, isUrgent, priority, resolvedId, unmatched) => ({
+    matchedCategory,
+    triage: {
+      is_urgent: isUrgent,
+      account_type: payload.account_type,
+      reason: payload.reason,
+      summary: typeof payload.summary === "string" ? payload.summary : "",
+      priority,
+      category_id: resolvedId,
+      confidence
+    },
+    unmatched
+  });
+
+  if (matchedBoxes !== null) {
+    const matchedInclusions = matchedBoxes
+      .map((id) => inclusionMap.get(id))
+      .filter(Boolean)
+      .sort((a, b) => b.priority - a.priority);
+    const matchedExclusion = Boolean(exclusion && matchedBoxes.includes(exclusion.id));
+    if (matchedInclusions.length > 0 && matchedExclusion) {
+      if (resolution === "exclusion_more_specific") {
+        return build(exclusion, false, 0, exclusion.id, false);
+      }
+      const winner = matchedInclusions[0];
+      return build(winner, true, winner.priority, winner.id, false);
+    }
+    if (matchedInclusions.length > 0) {
+      const winner = matchedInclusions[0];
+      return build(winner, true, winner.priority, winner.id, false);
+    }
+    if (matchedExclusion) {
+      if (resolution === "inclusion_more_specific" && inclusions[0]) {
+        return build(inclusions[0], true, inclusions[0].priority, inclusions[0].id, false);
+      }
+      return build(exclusion, false, 0, exclusion.id, false);
+    }
+    return build(exclusion, false, 0, "dont_notify", true);
+  }
+
+  if (categoryId && inclusionMap.has(categoryId)) {
+    const matched = inclusionMap.get(categoryId);
+    return build(matched, true, matched.priority, matched.id, false);
+  }
+  if (exclusion && categoryId === exclusion.id) {
+    if (resolution !== "exclusion_more_specific" && (payload.is_urgent === true || resolution === "inclusion_more_specific" || resolution === "unclear")) {
+      const winner = inclusions[0] || null;
+      return build(winner, true, winner ? winner.priority : 1, winner ? winner.id : "notify_me", false);
+    }
+    return build(exclusion, false, 0, exclusion.id, false);
+  }
+  return build(exclusion, false, 0, "dont_notify", true);
+}
+
 function applyCategoryPolicy(payload, profile, settings) {
   const settingsPriority = parseFiniteNumber(settings?.defaultPriority);
   const defaultPriority = payload.is_urgent ? (settingsPriority !== null ? settingsPriority : 1) : 0;
   const categoryId = typeof payload.category_id === "string" ? payload.category_id.trim() : "";
   const rawConfidence = parseFiniteNumber(payload.confidence);
   const confidence = rawConfidence !== null ? Math.max(0, Math.min(1, rawConfidence)) : null;
+  if (isBoxProfile(profile)) {
+    return applyBoxCategoryPolicy(payload, profile, categoryId, confidence);
+  }
   const matchedCategory = profile && categoryId ? profile.categories.find((c) => c.enabled && c.id === categoryId) || null : null;
   const rawPriority = parseFiniteNumber(payload.priority);
   let isUrgent = payload.is_urgent;
@@ -116,7 +182,7 @@ async function applyDedupe(input, tenant, dedupeStore, dryRun) {
 }
 
 function buildResult(fields) {
-  const { triage, usedModel, provider, source, matchedRule, matchedCategory, suppressed, suppressedByCooldown, deduplicated, shouldSummarize, errors, startedAt, tenant, cascade, fallbackMode, aiError } = fields;
+  const { triage, usedModel, provider, source, matchedRule, matchedCategory, suppressed, suppressedByCooldown, deduplicated, shouldSummarize, errors, startedAt, tenant, cascade, fallbackMode, aiError, unmatched } = fields;
   const meta = {
     model: usedModel, provider, source, matchedRule,
     suppressedByQuietHours: suppressed, suppressedByCooldown, deduplicated,
@@ -125,6 +191,7 @@ function buildResult(fields) {
     dispatched: false, summarized: shouldSummarize,
     fallbackAttempts: errors.length, durationMs: Date.now() - startedAt, tenant
   };
+  if (unmatched !== undefined) meta.unmatched = Boolean(unmatched);
   if (cascade) meta.cascade = cascade;
   if (fallbackMode) meta.fallbackMode = fallbackMode;
   if (aiError) meta.aiError = aiError;
@@ -297,6 +364,7 @@ export async function triageEnvelope(envelopeOrBatch, env, options = {}) {
     let source = "ai";
     let matchedRule = null;
     let matchedCategory = null;
+    let unmatched;
     let fallbackMode = "";
     let aiError = null;
     const ruleVerdict = evaluatePreRules(input, settings);
@@ -313,19 +381,19 @@ export async function triageEnvelope(envelopeOrBatch, env, options = {}) {
       if (typeof hookModel === "string") prompt = hookModel;
       if (hookModel && typeof hookModel === "object" && typeof hookModel.prompt === "string") prompt = hookModel.prompt;
       if (hookModel && typeof hookModel === "object" && hookModel.verdict) {
-        ({ triage, matchedCategory } = applyCategoryPolicy(hookModel.verdict, activeProfile, settings));
+        ({ triage, matchedCategory, unmatched } = applyCategoryPolicy(hookModel.verdict, activeProfile, settings));
         source = "hook";
         usedModel = hookModel.model || "hook:beforeModel";
       } else {
         const decisionStage = await runDecisionStage(env, settings, extractDecisionText(input), activeProfile, options);
         cascadeMeta = decisionStage.cascadeMeta;
         if (decisionStage.resolved) {
-          ({ triage, matchedCategory, usedModel } = decisionStage.resolved);
+          ({ triage, matchedCategory, usedModel, unmatched } = decisionStage.resolved);
           providerOverride = decisionStage.resolved.provider;
           source = "decision";
         } else {
           try {
-            ({ triage, matchedCategory, usedModel } = await runModelFallback(env, settings, prompt, useProfile, summarizeEnabled, activeProfile, options.invokeModel, errors, input));
+            ({ triage, matchedCategory, usedModel, unmatched } = await runModelFallback(env, settings, prompt, useProfile, summarizeEnabled, activeProfile, options.invokeModel, errors, input));
           } catch (modelErr) {
             const failureMode = settings.aiFailureMode || "retry";
             const isAiUnavailable = Boolean(modelErr && typeof modelErr === "object" && "code" in modelErr && modelErr.code === "ai_unavailable");
@@ -393,7 +461,8 @@ export async function triageEnvelope(envelopeOrBatch, env, options = {}) {
       source, matchedRule, matchedCategory, suppressed: false, suppressedByCooldown: false,
       deduplicated: false, shouldSummarize, errors, startedAt, tenant, cascade: cascadeMeta,
       fallbackMode: fallbackMode || undefined,
-      aiError: aiError || undefined
+      aiError: aiError || undefined,
+      unmatched
     });
     result._meta.suppressedByQuietHours = shouldSuppressForQuietHours(result, settings, nowDate);
     const tracker = options.cooldownTracker || options.conversationBuffer;

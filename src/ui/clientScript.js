@@ -632,8 +632,8 @@ export const settingsClientScript = `
     notifyOnError: el('notifyOnError').checked,
     defaultPriority: Number(el('defaultPriority').value),
     defaultSound: el('defaultSound').value,
-    preferPromptProfile: el('preferPromptProfile').checked,
-    promptProfile: readPromptProfile(),
+    preferPromptProfile: typeof resolvePreferPromptProfileForSave === 'function' ? resolvePreferPromptProfileForSave() : el('preferPromptProfile').checked,
+    promptProfile: typeof resolveProfileForSave === 'function' ? resolveProfileForSave() : readPromptProfile(),
     rules: {
       alwaysUrgentSenders: el('alwaysUrgentSenders').value,
       neverUrgentSenders: el('neverUrgentSenders').value,
@@ -729,6 +729,7 @@ export const settingsClientScript = `
   };
 
   bindPipelineTests();
+  if (typeof bindPlainBoxControls === 'function') bindPlainBoxControls();
   if (typeof bindAiControls === 'function') bindAiControls();
   if (typeof bindUpdateControls === 'function') bindUpdateControls();
   if (typeof bindSourceControls === 'function') bindSourceControls();
@@ -807,8 +808,16 @@ export const settingsClientScript = `
     }
   });
   el('addTarget').onclick = () => addQuickTarget(notifierSchemas[0]?.type || 'ntfy');
-  el('loadDefaultProfile').onclick = () => { renderPromptProfile({ categories: defaultProfileCategories }, true); markDirty(); };
-  el('addCategory').onclick = () => { el('profileCategoriesContainer').appendChild(createCategoryRow({ enabled: true, priority: 2, notify: 'if_urgent' })); markDirty(); };
+  el('loadDefaultProfile').onclick = () => {
+    renderPromptProfile({ categories: defaultProfileCategories }, true);
+    if (typeof plainBoxModeActive !== 'undefined') { plainBoxModeActive = false; advancedCategoriesEdited = true; updateBoxNotices(); }
+    markDirty();
+  };
+  el('addCategory').onclick = () => {
+    el('profileCategoriesContainer').appendChild(createCategoryRow({ enabled: true, priority: 2, notify: 'if_urgent' }));
+    if (typeof plainBoxModeActive !== 'undefined') { plainBoxModeActive = false; advancedCategoriesEdited = true; updateBoxNotices(); }
+    markDirty();
+  };
   el('updatePrompt').onclick = () => withButtonLoading(el('updatePrompt'), 'Updating...', async () => {
     const res = await apiCall('/settings', { method: 'POST', body: JSON.stringify({ urgencyPrompt: el('urgencyPrompt').value }) });
     showResult('testResults', res.ok ? 'Prompt updated successfully' : 'Error: ' + (res.data.error || res.status), res.ok);

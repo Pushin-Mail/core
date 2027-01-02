@@ -6,6 +6,29 @@ export const settingsProfileScript = `
     { id: 'newsletter_noise', label: 'Newsletters, Promos & Routine Noise', priority: 0, notify: 'never', enabled: true, quietHoursOverride: false, promptGuidance: 'Promotions, newsletters, receipts, shipping alerts, social media pings, and routine automated digests.', targetFilter: null }
   ];
 
+  let plainBoxModeActive = true;
+  let profileWasBoxMode = false;
+  let plainBoxesDirty = false;
+  let advancedCategoriesEdited = false;
+
+  const isCustomRawPromptActive = () => {
+    const promptEl = el('urgencyPrompt');
+    if (!promptEl) return false;
+    const current = String(promptEl.value || '');
+    const def = typeof metaState?.defaultUrgencyPrompt === 'string' ? metaState.defaultUrgencyPrompt : '';
+    if (!current.trim()) return false;
+    return def ? current !== def : true;
+  };
+
+  const updateBoxNotices = () => {
+    const overrideWarn = el('customPromptOverrideWarning');
+    const advNotice = el('advancedCategoriesNotice');
+    const preferEl = el('preferPromptProfile');
+    const customOverride = plainBoxModeActive && isCustomRawPromptActive() && !preferEl?.checked;
+    if (overrideWarn) overrideWarn.classList.toggle('hidden', !customOverride);
+    if (advNotice) advNotice.classList.toggle('hidden', plainBoxModeActive);
+  };
+
   const createCategoryRow = (cat = {}) => {
     const row = document.createElement('div');
     row.className = 'profile-category';
@@ -22,8 +45,70 @@ export const settingsProfileScript = `
     row.querySelector('.catLabel').oninput = () => {
       row.querySelector('.catTitle').textContent = row.querySelector('.catLabel').value.trim() || row.querySelector('.catId').value.trim() || 'New Category';
     };
-    row.querySelector('.removeCategory').onclick = () => row.remove();
+    row.querySelector('.removeCategory').onclick = () => {
+      plainBoxModeActive = false;
+      advancedCategoriesEdited = true;
+      row.remove();
+      updateBoxNotices();
+      if (typeof markDirty === 'function') markDirty();
+    };
     return row;
+  };
+
+  const renderPlainBoxes = (profile) => {
+    const notifyEl = el('boxNotifyMe');
+    const dontEl = el('boxDontNotify');
+    if (!notifyEl || !dontEl) return;
+    const isBox = Boolean(profile && profile.mode === 'boxes');
+    const cats = isBox && Array.isArray(profile.categories) ? profile.categories : [];
+    const byId = new Map(cats.filter((c) => c && typeof c === 'object').map((c) => [c.id, c]));
+    notifyEl.value = isBox ? String(byId.get('notify_me')?.promptGuidance ?? '') : '';
+    dontEl.value = isBox ? String(byId.get('dont_notify')?.promptGuidance ?? '') : '';
+    plainBoxModeActive = isBox || !profile || !Array.isArray(profile.categories) || profile.categories.length === 0;
+    profileWasBoxMode = isBox;
+    plainBoxesDirty = false;
+    advancedCategoriesEdited = false;
+    updateBoxNotices();
+  };
+
+  const readPlainBoxesProfile = () => {
+    const notifyEl = el('boxNotifyMe');
+    const dontEl = el('boxDontNotify');
+    if (!notifyEl || !dontEl) return null;
+    const notifyText = String(notifyEl.value ?? '');
+    const dontText = String(dontEl.value ?? '');
+    const categories = [];
+    if (notifyText.trim()) {
+      categories.push({
+        id: 'notify_me',
+        label: 'Notify me about',
+        priority: 2,
+        notify: 'always',
+        enabled: true,
+        quietHoursOverride: false,
+        promptGuidance: notifyText,
+        targetFilter: null
+      });
+    }
+    if (dontText.trim()) {
+      categories.push({
+        id: 'dont_notify',
+        label: "Don't notify me about",
+        priority: 0,
+        notify: 'never',
+        enabled: true,
+        quietHoursOverride: false,
+        promptGuidance: dontText,
+        targetFilter: null
+      });
+    }
+    return {
+      id: 'plain_boxes',
+      name: 'Plain-Language Boxes',
+      mode: 'boxes',
+      priorityMode: false,
+      categories
+    };
   };
 
   const renderPromptProfile = (profile, preferProfile) => {
@@ -32,6 +117,7 @@ export const settingsProfileScript = `
     container.innerHTML = '';
     const cats = Array.isArray(profile?.categories) ? profile.categories : [];
     cats.forEach((cat) => container.appendChild(createCategoryRow(cat)));
+    renderPlainBoxes(profile);
   };
 
   const readPromptProfile = () => {
@@ -51,5 +137,76 @@ export const settingsProfileScript = `
       };
     }).filter((cat) => cat.id);
     return categories.length > 0 ? { id: 'custom', name: 'Custom Triage Profile', categories } : null;
+  };
+
+  const resolveProfileForSave = () => {
+    if (!plainBoxModeActive || advancedCategoriesEdited) return readPromptProfile();
+    const boxProfile = readPlainBoxesProfile();
+    if (!boxProfile) return readPromptProfile();
+    if (boxProfile.categories.length > 0 || profileWasBoxMode || plainBoxesDirty) return boxProfile;
+    return null;
+  };
+
+  const resolvePreferPromptProfileForSave = () => {
+    const checked = Boolean(el('preferPromptProfile')?.checked);
+    if (checked) return true;
+    if (plainBoxModeActive && !isCustomRawPromptActive()) {
+      const boxProfile = readPlainBoxesProfile();
+      if (boxProfile && boxProfile.categories.length > 0) return true;
+    }
+    return false;
+  };
+
+  const bindPlainBoxControls = () => {
+    const onBoxInput = () => {
+      if (isPopulating) return;
+      plainBoxModeActive = true;
+      advancedCategoriesEdited = false;
+      plainBoxesDirty = true;
+      if (!isCustomRawPromptActive() && el('preferPromptProfile')) {
+        el('preferPromptProfile').checked = true;
+      }
+      updateBoxNotices();
+    };
+    const notifyEl = el('boxNotifyMe');
+    const dontEl = el('boxDontNotify');
+    if (notifyEl) notifyEl.addEventListener('input', onBoxInput);
+    if (dontEl) dontEl.addEventListener('input', onBoxInput);
+    const useBoxesBtn = el('useBoxesOverCustomPrompt');
+    if (useBoxesBtn) {
+      useBoxesBtn.onclick = () => {
+        if (el('preferPromptProfile')) el('preferPromptProfile').checked = true;
+        plainBoxModeActive = true;
+        plainBoxesDirty = true;
+        updateBoxNotices();
+        markDirty();
+      };
+    }
+    const switchBtn = el('switchToPlainBoxes');
+    if (switchBtn) {
+      switchBtn.onclick = () => {
+        plainBoxModeActive = true;
+        advancedCategoriesEdited = false;
+        plainBoxesDirty = true;
+        if (el('preferPromptProfile')) el('preferPromptProfile').checked = true;
+        updateBoxNotices();
+        markDirty();
+      };
+    }
+    const promptEl = el('urgencyPrompt');
+    if (promptEl) promptEl.addEventListener('input', updateBoxNotices);
+    const preferEl = el('preferPromptProfile');
+    if (preferEl) preferEl.addEventListener('change', updateBoxNotices);
+    const advContainer = el('profileCategoriesContainer');
+    if (advContainer) {
+      const markAdv = () => {
+        if (isPopulating) return;
+        plainBoxModeActive = false;
+        advancedCategoriesEdited = true;
+        updateBoxNotices();
+      };
+      advContainer.addEventListener('input', markAdv);
+      advContainer.addEventListener('change', markAdv);
+    }
   };
 `;
