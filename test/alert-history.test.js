@@ -268,7 +268,7 @@ test("alert routes page, validate input, and reject ingest tokens on every runti
 });
 
 test("a claimed phone reads only its own tenant's alerts, and an unclaimed pairing reads none", async () => {
-  const verify = async (request) => ({ authenticated: true, tenant: { orgId: request.headers.get("Authorization").slice(7), userId: "u" }, roles: ["member"] });
+  const verify = async (request) => ({ authenticated: true, tenant: { orgId: request.headers.get("Authorization").slice(7), userId: "u" }, roles: ["org_admin"] });
   const env = { SECRET_VAULT_KEY: "synthetic", SETTINGS_STORE: createMemoryStore(), AUTH_PROVIDER: createRbacAuthProvider({ verify }) };
   const pair = async (token, body) => (await handleRequest(new Request("https://mail.example.com/mobile/pair", {
     method: "POST", headers: { Authorization: `Bearer ${token}` }, body: JSON.stringify(body)
