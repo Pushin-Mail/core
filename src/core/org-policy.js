@@ -140,6 +140,14 @@ export async function saveOrgPolicy(env, orgId, policy = {}) {
   return next;
 }
 
+export async function isAiModelsOrgLocked(env, tenant) {
+  const resolved = resolveTenantContext(tenant);
+  if (isDefaultTenant(resolved) || resolved.orgId === "default") return false;
+  const policy = await getOrgPolicy(env, resolved.orgId);
+  const locked = policy?.orgLockedPolicies;
+  return Boolean(locked && typeof locked === "object" && locked.aiModels !== undefined && String(locked.aiModels).trim() !== "");
+}
+
 export async function applyOrgPolicyIfPresent(env, tenant, baseSettings, userSettings) {
   const resolved = resolveTenantContext(tenant);
   if (isDefaultTenant(resolved) || resolved.orgId === "default") {

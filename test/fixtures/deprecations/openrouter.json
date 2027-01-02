@@ -1,0 +1,25 @@
+{
+  "data": [
+    {
+      "id": "openai/gpt-6-luna",
+      "name": "OpenAI: GPT-6 Luna",
+      "expiration_date": null,
+      "pricing": { "prompt": "0.0000001", "completion": "0.0000005" },
+      "architecture": { "modality": "text+image+file->text" }
+    },
+    {
+      "id": "openai/gpt-4o-mini",
+      "name": "OpenAI: GPT-4o-mini",
+      "expiration_date": null,
+      "pricing": { "prompt": "0.00000015", "completion": "0.0000006" },
+      "architecture": { "modality": "text+image+file->text" }
+    },
+    {
+      "id": "google/gemini-3.7-flash",
+      "name": "Google: Gemini 3.7 Flash",
+      "expiration_date": "2027-01-28",
+      "pricing": { "prompt": "0.0000002", "completion": "0.0000008" },
+      "architecture": { "modality": "text+image->text" }
+    }
+  ]
+}

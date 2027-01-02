@@ -7,8 +7,11 @@ import { normalizeHooks, resolveTenantContext, runLifecycleHook, tenantScopeKey 
 import { buildEmailTitle, buildFooterLines, buildMetadataLines, composeBoundedMessage, truncateText } from "./notification-format.js";
 import { getErrorMessage } from "./errors.js";
 import { collectEnvAiSecrets, recordAiFailure, recordAiRecovery } from "./ai-outage.js";
+import { isAiModelsOrgLocked } from "./org-policy.js";
 import { getDecisionEscalationReason, normalizeDecisionOutput } from "../providers/decision.js";
 import { classifyAiError, isUnusableModelOutput, redactAiSecrets } from "../providers/errors.js";
+import { resolveActiveModels, resolveEffectiveBaseUrl } from "../providers/model-lifecycle.js";
+import { clearRememberedModel, getRememberedModel, selectLiveReplacement } from "../providers/live-model-swap.js";
 
 const isValidTriage = (obj, requireSummary = true) => (
   obj !== null && obj !== undefined && typeof obj.is_urgent === "boolean" && typeof obj.account_type === "string"
@@ -116,7 +119,7 @@ async function applyDedupe(input, tenant, dedupeStore, dryRun) {
 }
 
 function buildResult(fields) {
-  const { triage, usedModel, provider, source, matchedRule, matchedCategory, suppressed, suppressedByCooldown, deduplicated, shouldSummarize, errors, startedAt, tenant, cascade, fallbackMode, aiError } = fields;
+  const { triage, usedModel, provider, source, matchedRule, matchedCategory, suppressed, suppressedByCooldown, deduplicated, shouldSummarize, errors, startedAt, tenant, cascade, fallbackMode, aiError, modelSwap } = fields;
   const meta = {
     model: usedModel, provider, source, matchedRule,
     suppressedByQuietHours: suppressed, suppressedByCooldown, deduplicated,
@@ -128,6 +131,7 @@ function buildResult(fields) {
   if (cascade) meta.cascade = cascade;
   if (fallbackMode) meta.fallbackMode = fallbackMode;
   if (aiError) meta.aiError = aiError;
+  if (modelSwap) meta.modelSwap = modelSwap;
   return { ...triage, _meta: meta };
 }
 
@@ -193,7 +197,35 @@ async function runDecisionStage(env, settings, decisionText, activeProfile, opti
   }
 }
 
-async function runModelFallback(env, settings, prompt, useProfile, summarizeEnabled, activeProfile, customInvoker, errors, input) {
+async function tryInvokeModel(invokeModel, env, model, prompt, callOptions, summarizeEnabled, activeProfile, settings, providerId, secrets, errors, aiFailures) {
+  try {
+    const parsed = await invokeModel(env, model, prompt, callOptions);
+    const payload = extractTriagePayload(parsed, summarizeEnabled);
+    if (!payload) throw new Error(`Output violated schema: ${JSON.stringify(parsed)}`);
+    if (!VALID_ACCOUNT_TYPES.has(payload.account_type)) throw new Error(`Invalid account_type: ${payload.account_type}`);
+    return {
+      ok: true,
+      result: { ...applyCategoryPolicy(payload, activeProfile, settings), usedModel: model },
+      classified: null,
+      unusable: false,
+      providerWide: false
+    };
+  } catch (err) {
+    const safeMsg = redactAiSecrets(getErrorMessage(err), secrets);
+    const classified = classifyAiError(err, { provider: providerId, model, secrets });
+    aiFailures.push(classified);
+    errors.push(`${model}: ${safeMsg}`);
+    return {
+      ok: false,
+      result: null,
+      classified,
+      unusable: isUnusableModelOutput(err),
+      providerWide: !/error \((400|413|422)\)/.test(safeMsg)
+    };
+  }
+}
+
+async function runModelFallback(env, settings, prompt, useProfile, summarizeEnabled, activeProfile, customInvoker, errors, input, options = {}) {
   let invokeModel = customInvoker;
   if (!invokeModel) {
     const { createModelInvoker } = await import("../providers/index.js");
@@ -201,27 +233,99 @@ async function runModelFallback(env, settings, prompt, useProfile, summarizeEnab
   }
   const providerId = settings?.aiProvider || env?.AI_PROVIDER || "cloudflare";
   const secrets = collectEnvAiSecrets(env, settings);
+  const nowDate = options.now instanceof Date ? options.now : new Date();
+  const baseUrl = resolveEffectiveBaseUrl(providerId, settings, env);
+  const configuredModels = getConfiguredModels(env, settings);
+  const lifecycle = resolveActiveModels(providerId, configuredModels, { baseUrl, env, now: nowDate });
+  const liveListEnabled = settings?.aiAutoSelectModel === true;
+  const orgLocked = liveListEnabled ? await isAiModelsOrgLocked(env, options.tenant) : false;
+  const allowLiveList = liveListEnabled && !orgLocked;
   const aiFailures = [];
   let retryable = false;
   let providerWide = false;
   const callOptions = { input, profile: activeProfile };
-  for (const model of getConfiguredModels(env, settings)) {
-    try {
-      const parsed = await invokeModel(env, model, prompt, callOptions);
-      const payload = extractTriagePayload(parsed, summarizeEnabled);
-      if (!payload) throw new Error(`Output violated schema: ${JSON.stringify(parsed)}`);
-      if (!VALID_ACCOUNT_TYPES.has(payload.account_type)) throw new Error(`Invalid account_type: ${payload.account_type}`);
-      return { ...applyCategoryPolicy(payload, activeProfile, settings), usedModel: model };
-    } catch (err) {
-      const safeMsg = redactAiSecrets(getErrorMessage(err), secrets);
-      const classified = classifyAiError(err, { provider: providerId, model, secrets });
-      aiFailures.push(classified);
-      errors.push(`${model}: ${safeMsg}`);
-      if (isUnusableModelOutput(err)) continue;
-      retryable = true;
-      providerWide ||= !/error \((400|413|422)\)/.test(safeMsg);
+  const recordAttemptFailure = (attempt) => {
+    if (attempt.unusable) return;
+    retryable = true;
+    providerWide ||= attempt.providerWide;
+  };
+
+  let excludedLive = [];
+  if (allowLiveList && !lifecycle.swapped) {
+    const remembered = await getRememberedModel(env, options.tenant, { provider: providerId, baseUrl, configuredModels, now: nowDate });
+    if (remembered) {
+      const attempt = await tryInvokeModel(invokeModel, env, remembered.chosenModel, prompt, callOptions, summarizeEnabled, activeProfile, settings, providerId, secrets, errors, aiFailures);
+      if (attempt.ok && attempt.result) {
+        return {
+          ...attempt.result,
+          modelSwap: {
+            kind: "live_list",
+            configuredModels,
+            usedModel: remembered.chosenModel,
+            chosenAt: remembered.chosenAt
+          }
+        };
+      }
+      recordAttemptFailure(attempt);
+      if (attempt.classified?.type !== "unknown_model") {
+        const lastFailure = aiFailures.at(-1) || classifyAiError(new Error("All models failed"), { provider: providerId, secrets });
+        throw Object.assign(new Error(`All models failed. Details: ${errors.join(" | ")}`), {
+          code: "ai_unavailable", provider: providerId, retryable, providerWide, aiFailure: lastFailure, aiFailures
+        });
+      }
+      excludedLive.push(remembered.chosenModel);
+      if (!options.dryRun) await clearRememberedModel(env, options.tenant);
     }
   }
+
+  let allNotFound = true;
+  for (const model of lifecycle.models) {
+    const attempt = await tryInvokeModel(invokeModel, env, model, prompt, callOptions, summarizeEnabled, activeProfile, settings, providerId, secrets, errors, aiFailures);
+    if (attempt.ok && attempt.result) {
+      const modelSwap = lifecycle.swapped
+        ? { kind: "listed_replacement", configuredModels, usedModel: model, skippedModels: lifecycle.skippedRetired }
+        : (lifecycle.skippedRetired.length > 0
+          ? { kind: "skipped_retired", configuredModels, usedModel: model, skippedModels: lifecycle.skippedRetired }
+          : undefined);
+      return { ...attempt.result, ...(modelSwap ? { modelSwap } : {}) };
+    }
+    recordAttemptFailure(attempt);
+    if (attempt.classified?.type !== "unknown_model") allNotFound = false;
+  }
+
+  const eligibleForLiveList = allowLiveList && (lifecycle.allRetired ? (lifecycle.models.length === 0 || allNotFound) : (lifecycle.models.length > 0 && allNotFound));
+  if (eligibleForLiveList) {
+    try {
+      const chosen = await selectLiveReplacement({
+        env, settings, tenant: options.tenant, configuredModels, baseUrl,
+        reason: lifecycle.allRetired ? "retired" : "unknown_model",
+        now: nowDate, invokeModel, dispatchNotifications: options.dispatchNotifications,
+        dryRun: Boolean(options.dryRun), excludeModels: [...lifecycle.models, ...excludedLive],
+        listModels: options.listModels, secrets
+      });
+      const attempt = await tryInvokeModel(invokeModel, env, chosen.chosenModel, prompt, callOptions, summarizeEnabled, activeProfile, settings, providerId, secrets, errors, aiFailures);
+      if (attempt.ok && attempt.result) {
+        return {
+          ...attempt.result,
+          modelSwap: {
+            kind: "live_list",
+            configuredModels,
+            usedModel: chosen.chosenModel,
+            chosenAt: chosen.chosenAt
+          }
+        };
+      }
+      recordAttemptFailure(attempt);
+    } catch (liveErr) {
+      const safeLiveMsg = redactAiSecrets(getErrorMessage(liveErr), secrets);
+      const classified = classifyAiError(liveErr, { provider: providerId, secrets });
+      aiFailures.push(classified);
+      errors.push(`live-list: ${safeLiveMsg}`);
+      retryable = true;
+      providerWide ||= classified.providerWide;
+    }
+  }
+
   const lastFailure = aiFailures.at(-1) || classifyAiError(new Error("All models failed"), { provider: providerId, secrets });
   throw Object.assign(new Error(`All models failed. Details: ${errors.join(" | ")}`), {
     code: "ai_unavailable",
@@ -299,6 +403,7 @@ export async function triageEnvelope(envelopeOrBatch, env, options = {}) {
     let matchedCategory = null;
     let fallbackMode = "";
     let aiError = null;
+    let modelSwap = null;
     const ruleVerdict = evaluatePreRules(input, settings);
     if (ruleVerdict) {
       matchedRule = ruleVerdict._ruleMatch;
@@ -325,7 +430,11 @@ export async function triageEnvelope(envelopeOrBatch, env, options = {}) {
           source = "decision";
         } else {
           try {
-            ({ triage, matchedCategory, usedModel } = await runModelFallback(env, settings, prompt, useProfile, summarizeEnabled, activeProfile, options.invokeModel, errors, input));
+            const fallbackResult = await runModelFallback(env, settings, prompt, useProfile, summarizeEnabled, activeProfile, options.invokeModel, errors, input, { tenant, now: nowDate, dryRun, dispatchNotifications: options.dispatchNotifications, listModels: options.listModels });
+            triage = fallbackResult.triage;
+            matchedCategory = fallbackResult.matchedCategory;
+            usedModel = fallbackResult.usedModel;
+            modelSwap = fallbackResult.modelSwap || null;
           } catch (modelErr) {
             const failureMode = settings.aiFailureMode || "retry";
             const isAiUnavailable = Boolean(modelErr && typeof modelErr === "object" && "code" in modelErr && modelErr.code === "ai_unavailable");
@@ -393,7 +502,8 @@ export async function triageEnvelope(envelopeOrBatch, env, options = {}) {
       source, matchedRule, matchedCategory, suppressed: false, suppressedByCooldown: false,
       deduplicated: false, shouldSummarize, errors, startedAt, tenant, cascade: cascadeMeta,
       fallbackMode: fallbackMode || undefined,
-      aiError: aiError || undefined
+      aiError: aiError || undefined,
+      modelSwap: modelSwap || undefined
     });
     result._meta.suppressedByQuietHours = shouldSuppressForQuietHours(result, settings, nowDate);
     const tracker = options.cooldownTracker || options.conversationBuffer;

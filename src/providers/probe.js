@@ -310,16 +310,22 @@ function buildProbeError(config, status, rawText, fallbackErr) {
 function normalizeModelList(rawData, providerId) {
   const items = [];
   const seen = new Set();
-  const push = (id, label) => {
+  const push = (id, label, extra = {}) => {
     const clean = String(id || "").trim();
     if (!clean || seen.has(clean)) return;
     seen.add(clean);
-    items.push({ id: clean, label: String(label || clean).trim() });
+    const meta = {};
+    if (extra.pricing && typeof extra.pricing === "object") meta.pricing = extra.pricing;
+    if (extra.architecture && typeof extra.architecture === "object") meta.architecture = extra.architecture;
+    items.push({ id: clean, label: String(label || clean).trim(), ...meta });
   };
   if (Array.isArray(rawData?.data)) {
     for (const entry of rawData.data) {
       if (!entry || typeof entry !== "object") continue;
-      push(entry.id, entry.display_name || entry.name || entry.id);
+      push(entry.id, entry.display_name || entry.name || entry.id, {
+        pricing: entry.pricing,
+        architecture: entry.architecture
+      });
     }
   } else if (Array.isArray(rawData?.models)) {
     for (const entry of rawData.models) {
@@ -387,10 +393,13 @@ export async function listProviderModels(config, options = {}) {
   }
 
   const timeoutMs = Number(options.timeoutMs) > 0 ? Number(options.timeoutMs) : MODEL_LIST_TIMEOUT_MS;
+  const maxBytes = Number(options.maxBytes) > 0
+    ? Math.min(Number(options.maxBytes), 2_097_152)
+    : MAX_PROBE_RESPONSE_BYTES;
   try {
-    let res = await fetchBoundedText(url, { method: "GET", headers }, { timeoutMs, fetch: options.fetch });
+    let res = await fetchBoundedText(url, { method: "GET", headers }, { timeoutMs, maxBytes, fetch: options.fetch });
     if (!res.ok && fallbackUrl && (res.status === 404 || res.status === 405)) {
-      res = await fetchBoundedText(fallbackUrl, { method: "GET", headers }, { timeoutMs, fetch: options.fetch });
+      res = await fetchBoundedText(fallbackUrl, { method: "GET", headers }, { timeoutMs, maxBytes, fetch: options.fetch });
     }
     if (!res.ok) {
       if (res.status === 404 || res.status === 405 || res.status === 501) {

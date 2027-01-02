@@ -135,6 +135,21 @@ export const settingsClientScript = `
     }
   };
 
+  const updateActiveModelNote = () => {
+    const note = el('aiActiveModelNote');
+    if (!note) return;
+    const status = metaState?.aiModelStatus;
+    const parts = [];
+    if (status?.swap?.summary) {
+      parts.push(status.swap.summary);
+    }
+    if (Array.isArray(status?.upcomingRetirements) && status.upcomingRetirements.length > 0) {
+      parts.push(status.upcomingRetirements.map((r) => r.model + ' retires on ' + r.shutdownDate + (r.replacement ? ' (replacement: ' + r.replacement + ')' : '') + '. No swap happens before that date.').join(' '));
+    }
+    note.textContent = parts.join(' ');
+    note.classList.toggle('hidden', parts.length === 0);
+  };
+
   const updateRetiredNote = () => {
     const swaps = retiredModelSwaps();
     el('aiRetiredNote').classList.toggle('hidden', swaps.length === 0);
@@ -150,6 +165,7 @@ export const settingsClientScript = `
       markDirty();
     };
     if (swaps.length > 0) el('aiConfigSection').open = true;
+    updateActiveModelNote();
   };
 
   const noteAiKeyInput = () => {
@@ -582,6 +598,10 @@ export const settingsClientScript = `
     el('aiGatewayId').value = s.aiGatewayId || '';
     el('aiTemperature').value = s.aiTemperature ?? 0.1;
     if (el('aiFailureMode')) el('aiFailureMode').value = s.aiFailureMode || 'retry';
+    if (el('aiAutoSelectModel')) {
+      el('aiAutoSelectModel').checked = Boolean(s.aiAutoSelectModel);
+      el('aiAutoSelectModel').disabled = metaState?.aiModelStatus?.liveListAllowed === false;
+    }
     el('sensitivity').value = s.sensitivity || 'balanced';
     el('maxBodyLength').value = s.maxBodyLength || 2000;
     el('urgencyPrompt').value = s.urgencyPrompt || '';
@@ -624,6 +644,7 @@ export const settingsClientScript = `
     ...buildAiCredentialFields(),
     aiTemperature: Number(el('aiTemperature').value),
     ...(el('aiFailureMode')?.value ? { aiFailureMode: el('aiFailureMode').value } : {}),
+    ...(el('aiAutoSelectModel') ? { aiAutoSelectModel: Boolean(el('aiAutoSelectModel').checked) } : {}),
     sensitivity: el('sensitivity').value,
     maxBodyLength: Number(el('maxBodyLength').value),
     summarize: el('summarize').checked,
