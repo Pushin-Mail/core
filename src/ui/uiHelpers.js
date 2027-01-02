@@ -194,6 +194,7 @@ export const settingsUiHelpers = `
       try {
         const res = await apiCall('/alerts', { method: 'DELETE' });
         if (res.ok) status.textContent = 'Saved alerts deleted.';
+        else if (res.status === 401) status.textContent = 'Your sign-in has expired. Reload the page and sign in again.';
         else if (res.status === 403) status.textContent = 'Only an administrator can delete saved alerts.';
         else status.textContent = 'Could not delete all saved alerts. Try again.';
       } catch {

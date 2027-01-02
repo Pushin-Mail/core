@@ -80,7 +80,7 @@ export function createKeyedAlertHistory(env, store) {
   const readIds = async (scope) => {
     if (!hasNativeList) return readIndex(scope);
     const keys = await store.listKeys(`${scope}:`);
-    return keys.map((key) => key.slice(scope.length + 1)).sort();
+    return keys.map((key) => key.slice(scope.length + 1)).filter((id) => !id.includes(":")).sort();
   };
 
   return {
@@ -114,7 +114,9 @@ export function createKeyedAlertHistory(env, store) {
     },
     async clear(scope) {
       const removeAll = async () => {
-        await Promise.all((await readIds(scope)).map((id) => store.delete(entryKey(scope, id))));
+        const results = await Promise.allSettled((await readIds(scope)).map((id) => store.delete(entryKey(scope, id))));
+        const failure = results.find((result) => result.status === "rejected");
+        if (failure) throw failure.reason;
         if (!hasNativeList) await store.delete(indexKey(scope));
       };
       await (hasNativeList ? removeAll() : withStoreLock(env, removeAll));

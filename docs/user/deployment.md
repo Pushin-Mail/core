@@ -211,7 +211,7 @@ Choose what to keep under **Alert history** in `/settings`:
 | Sent alerts, plus a short preview of skipped messages | Both, on any storage. On Cloudflare KV this adds a write and a list request for every skipped message. The free plan allows 1,000 of each a day |
 | Off | Nothing new. Alerts already saved stay stored. Long alerts to a paired phone are shortened to fit |
 
-To erase what is already saved, click **Delete Saved Alerts** below that setting. It deletes all your saved alerts from the server and cannot be undone. It does not change the setting, and it does not remove alerts already on your phone. On Cloudflare KV, an alert saved in the last minute can be missed, so click it again if one remains. When `AUTH_PROVIDER` is configured, only an `org_admin` can delete.
+To erase what is already saved, click **Delete Saved Alerts** below that setting. It deletes all your saved alerts from the server and cannot be undone. It does not change the setting, and it does not remove alerts already on your phone. On Cloudflare KV, deleted alerts can stay visible for about a minute and an alert saved in the last minute can be missed, so click it again if one remains. Each deleted alert counts toward the free plan's 1,000 deletes a day. When `AUTH_PROVIDER` is configured, only an `org_admin` can delete.
 
 The text is stored unencrypted in your server's own storage, so protect that storage and its backups. Alert history is not part of a settings export.
 

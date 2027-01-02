@@ -218,6 +218,7 @@ test("the delete button asks first, then reports what happened", async () => {
   const sent = [["/alerts", "DELETE", true]];
   assert.deepEqual(await run(true, () => ({ ok: true })), { calls: sent, status: "Saved alerts deleted." });
   assert.match((await run(true, () => ({ ok: false, status: 403 }))).status, /Only an administrator/);
+  assert.match((await run(true, () => ({ ok: false, status: 401 }))).status, /sign in again/);
   assert.match((await run(true, () => ({ ok: false, status: 500 }))).status, /Could not delete all/);
   assert.match((await run(true, () => { throw new Error("offline"); })).status, /Could not reach/);
 });

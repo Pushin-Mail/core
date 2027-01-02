@@ -171,6 +171,29 @@ for (const [name, withStorage] of Object.entries(STORAGE)) {
     assert.deepEqual((await listAlerts(env, TENANT)).alerts.map((a) => a.title), ["Alert 500"]);
   }));
 
+  test(`${name} never mixes alerts of users whose IDs overlap in storage keys`, () => withStorage(async (env) => {
+    const nested = { orgId: "default", userId: "default:alert" };
+    for (let i = 0; i < 3; i++) await recordAlert(env, nested, {}, payloadAt(i));
+    for (let i = 0; i < ALERT_HISTORY_LIMIT; i++) await recordAlert(env, TENANT, {}, payloadAt(1000 + i));
+    let cursor = "";
+    do {
+      const page = await listAlerts(env, TENANT, { cursor });
+      assert.ok(page.alerts.every((a) => Number(a.title.slice(6)) >= 1000));
+      cursor = page.nextCursor;
+    } while (cursor);
+    await clearAlertHistory(env, TENANT);
+    assert.equal((await listAlerts(env, TENANT)).alerts.length, 0);
+    assert.equal((await listAlerts(env, nested)).alerts.length, 3);
+  }));
+
+  test(`${name} stays consistent when an alert is saved during a delete`, () => withStorage(async (env) => {
+    for (let i = 0; i < 5; i++) await recordAlert(env, TENANT, {}, payloadAt(i));
+    const late = payloadAt(500);
+    await Promise.all([clearAlertHistory(env, TENANT), recordAlert(env, TENANT, {}, late)]);
+    const listed = (await listAlerts(env, TENANT)).alerts.map((a) => a.alertId);
+    assert.deepEqual(listed, await getAlert(env, TENANT, late.alertId) ? [late.alertId] : []);
+  }));
+
   test(`${name} keeps alerts that arrive together`, () => withStorage(async (env) => {
     await Promise.all(Array.from({ length: 12 }, (_, i) => recordAlert(env, TENANT, {}, payloadAt(i))));
     assert.equal((await listAlerts(env, TENANT)).alerts.length, 12);
@@ -323,6 +346,7 @@ test("only an admin can delete saved alerts, and only their own tenant's", async
   await recordAlert(env, { orgId: "a", userId: "u" }, {}, mine);
   await recordAlert(env, { orgId: "b", userId: "u" }, {}, payloadAt(2));
   const pairing = await (await call("POST", "/mobile/pair", "a/adm", {})).json();
+  assert.equal((await call("DELETE", "/alerts", pairing.apiToken)).status, 401);
   const phone = await (await call("POST", "/mobile/pair", pairing.apiToken, { pushEndpoint: "https://push.example.com/up" })).json();
 
   assert.equal((await call("DELETE", "/alerts", "a/mem")).status, 403);
@@ -346,6 +370,9 @@ test("deleting saved alerts rejects other sites and ingest tokens, and works whi
   assert.equal((await listAlerts(env, TENANT)).alerts.length, 1);
   assert.equal((await remove({ Cookie: "et_admin_token=adm", Origin: "https://mail.example.com" })).status, 200);
   assert.equal((await listAlerts(env, TENANT)).alerts.length, 0);
+  assert.equal((await getSettings(env)).alertHistory, "off");
+  const AUTH_PROVIDER = { authenticate: async () => ({ authenticated: true, tenant: TENANT, tokenSource: "cookie" }) };
+  assert.equal((await handleRequest(new Request("https://mail.example.com/alerts", { method: "DELETE" }), { ...env, AUTH_PROVIDER })).status, 403);
 });
 
 test("a delete that fails partway reports the failure and can be repeated", async (t) => {
