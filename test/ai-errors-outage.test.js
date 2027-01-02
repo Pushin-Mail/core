@@ -675,6 +675,41 @@ test("outage tracking retries KV write after 1s rate limit, serializes simultane
   });
   await assert.rejects(() => clearInstance.flushPending("alarm"));
   assert.equal(clearedData.get("conv"), undefined);
+
+  const kvData = new Map();
+  const mockKv = {
+    get: async (k, opts) => {
+      const val = kvData.get(k);
+      if (val === undefined) return null;
+      return opts === "json" || opts?.type === "json" ? JSON.parse(val) : val;
+    },
+    put: async (k, v) => { kvData.set(k, String(v)); },
+    delete: async (k) => { kvData.delete(k); }
+  };
+  const kvEnv = { SETTINGS_KV: mockKv };
+  const kvOutageAlerts = [];
+  const kvRecoveryAlerts = [];
+  const slowOutageDispatch = async (_e, payload) => {
+    await new Promise((resolve) => setTimeout(resolve, 40));
+    kvOutageAlerts.push(payload);
+    return { total: 1, sent: 1, failed: 0, skipped: 0, results: [] };
+  };
+  const slowRecoveryDispatch = async (_e, payload) => {
+    await new Promise((resolve) => setTimeout(resolve, 40));
+    kvRecoveryAlerts.push(payload);
+    return { total: 1, sent: 1, failed: 0, skipped: 0, results: [] };
+  };
+  await Promise.all([
+    recordAiFailure(kvEnv, aiErr, settings, { tenant, dispatchNotifications: slowOutageDispatch }),
+    recordAiFailure(kvEnv, aiErr, settings, { tenant, dispatchNotifications: slowOutageDispatch })
+  ]);
+  assert.equal(kvOutageAlerts.length, 1);
+
+  await Promise.all([
+    recordAiRecovery(kvEnv, "openai", settings, { tenant, dispatchNotifications: slowRecoveryDispatch }),
+    recordAiRecovery(kvEnv, "openai", settings, { tenant, dispatchNotifications: slowRecoveryDispatch })
+  ]);
+  assert.equal(kvRecoveryAlerts.length, 1);
 });
 
 test("redact runs before truncation, tightens numeric/billing classification, and retries undelivered outage alerts", async () => {

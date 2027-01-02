@@ -6,16 +6,44 @@ import { classifyAiError, redactAiSecrets } from "../providers/errors.js";
 export const AI_OUTAGE_KEY = "ai-outage";
 const KV_WRITE_RETRY_MS = 1_100;
 const outageLocks = new WeakMap();
+const stringOutageLocks = new Map();
 
-async function withOutageLock(store, key, fn) {
-  if (!store || (typeof store !== "object" && typeof store !== "function")) {
-    return fn();
+function resolveOutageLockTarget(env) {
+  if (env?.SETTINGS_STORE && (typeof env.SETTINGS_STORE === "object" || typeof env.SETTINGS_STORE === "function")) {
+    return env.SETTINGS_STORE;
   }
-  let byKey = outageLocks.get(store);
+  if (env?.SETTINGS_KV && (typeof env.SETTINGS_KV === "object" || typeof env.SETTINGS_KV === "function")) {
+    return env.SETTINGS_KV;
+  }
+  if (env?.SETTINGS_DB && (typeof env.SETTINGS_DB === "object" || typeof env.SETTINGS_DB === "function")) {
+    return env.SETTINGS_DB;
+  }
+  if (env?.UPSTASH_REDIS_REST_URL) {
+    return `upstash:${String(env.UPSTASH_REDIS_REST_URL)}:${String(env.UPSTASH_REDIS_PREFIX || "")}`;
+  }
+  return env && (typeof env === "object" || typeof env === "function") ? env : null;
+}
+
+function getLockBucket(target) {
+  if (typeof target === "string") {
+    let byKey = stringOutageLocks.get(target);
+    if (!byKey) {
+      byKey = new Map();
+      stringOutageLocks.set(target, byKey);
+    }
+    return { map: byKey, cleanup: () => { if (byKey.size === 0) stringOutageLocks.delete(target); } };
+  }
+  let byKey = outageLocks.get(target);
   if (!byKey) {
     byKey = new Map();
-    outageLocks.set(store, byKey);
+    outageLocks.set(target, byKey);
   }
+  return { map: byKey, cleanup: () => {} };
+}
+
+async function withOutageLock(target, key, fn) {
+  if (!target) return fn();
+  const { map: byKey, cleanup } = getLockBucket(target);
   const previous = byKey.get(key) || Promise.resolve();
   let release = () => {};
   const current = new Promise((resolve) => { release = () => resolve(undefined); });
@@ -28,6 +56,7 @@ async function withOutageLock(store, key, fn) {
     release();
     if (byKey.get(key) === chain) {
       byKey.delete(key);
+      cleanup();
     }
   }
 }
@@ -99,62 +128,62 @@ export function normalizeAiFailure(err, settings, env) {
 export async function recordAiFailure(env, err, settings, options = {}) {
   if (options.dryRun) return { transitioned: false, alerted: false, state: null };
   const store = resolveStore(env);
+  const lockTarget = resolveOutageLockTarget(env);
   const key = outageStorageKey(options.tenant);
-  return withOutageLock(store, key, async () => {
-    const nowMs = typeof options.now === "number" ? options.now : Date.now();
-    const nowIso = new Date(nowMs).toISOString();
-    const failure = normalizeAiFailure(err, settings, env);
-    const providerLabel = getProviderDisplayName(failure.provider);
-    const mode = settings?.aiFailureMode || "retry";
-    const isProviderWide = failure.providerWide !== false;
+  const nowMs = typeof options.now === "number" ? options.now : Date.now();
+  const nowIso = new Date(nowMs).toISOString();
+  const failure = normalizeAiFailure(err, settings, env);
+  const providerLabel = getProviderDisplayName(failure.provider);
+  const mode = settings?.aiFailureMode || "retry";
+  const isProviderWide = failure.providerWide !== false;
 
-    const dispatchFailureAlert = async () => {
-      const dispatch = options.dispatchNotifications;
-      if (settings?.notifyOnError === false || typeof dispatch !== "function") return false;
-      const sourceLabel = options.sourceLabel ? ` from ${options.sourceLabel}` : "";
-      const subjectNote = options.subject ? ` ("${String(options.subject).slice(0, 40)}")` : "";
-      const outcome = modeOutcomeText(mode, Boolean(options.willRetry));
-      const lines = [
-        `${failure.summary}${sourceLabel ? ` (while triaging${sourceLabel}${subjectNote})` : ""}`,
-        outcome,
-        "Check Settings -> AI Configuration."
-      ];
-      if (failure.hint) lines.push(failure.hint);
-      if (failure.detail) lines.push(`Details: ${failure.detail}`);
-      try {
-        const result = await dispatch(env, {
-          title: `AI Provider Error: ${providerLabel}`,
-          message: lines.join("\n"),
-          priority: 1,
-          accountType: "AUTOMATED",
-          groupKey: "ai-provider"
-        }, { tenant: options.tenant });
-        return result === undefined || result === null || result.sent !== 0;
-      } catch (dispatchErr) {
-        console.error("Failed to send AI outage alert:", getErrorMessage(dispatchErr));
-        return false;
-      }
-    };
-
-    if (!isProviderWide) {
-      if (options.skipMessageAlert) {
-        return { transitioned: false, alerted: false, state: null, failure };
-      }
-      const alerted = await dispatchFailureAlert();
-      return { transitioned: false, alerted, state: null, failure };
+  const dispatchFailureAlert = async () => {
+    const dispatch = options.dispatchNotifications;
+    if (settings?.notifyOnError === false || typeof dispatch !== "function") return false;
+    const sourceLabel = options.sourceLabel ? ` from ${options.sourceLabel}` : "";
+    const subjectNote = options.subject ? ` ("${String(options.subject).slice(0, 40)}")` : "";
+    const outcome = modeOutcomeText(mode, Boolean(options.willRetry));
+    const lines = [
+      `${failure.summary}${sourceLabel ? ` (while triaging${sourceLabel}${subjectNote})` : ""}`,
+      outcome,
+      "Check Settings -> AI Configuration."
+    ];
+    if (failure.hint) lines.push(failure.hint);
+    if (failure.detail) lines.push(`Details: ${failure.detail}`);
+    try {
+      const result = await dispatch(env, {
+        title: `AI Provider Error: ${providerLabel}`,
+        message: lines.join("\n"),
+        priority: 1,
+        accountType: "AUTOMATED",
+        groupKey: "ai-provider"
+      }, { tenant: options.tenant });
+      return result === undefined || result === null || result.sent !== 0;
+    } catch (dispatchErr) {
+      console.error("Failed to send AI outage alert:", getErrorMessage(dispatchErr));
+      return false;
     }
+  };
 
+  if (!isProviderWide) {
+    if (options.skipMessageAlert) {
+      return { transitioned: false, alerted: false, state: null, failure };
+    }
+    const alerted = await dispatchFailureAlert();
+    return { transitioned: false, alerted, state: null, failure };
+  }
+
+  const claim = await withOutageLock(lockTarget, key, async () => {
     let existing = null;
     if (store) {
       existing = await store.getJson(key).catch(() => null);
       if (existing && typeof existing === "object" && existing.active === true) {
         const retryDue = !existing.alertSentAt && !(nowMs - Date.parse(existing.lastAlertAttemptAt || "") < 60 * 60 * 1000);
         if (!retryDue) {
-          return { transitioned: false, alerted: false, state: existing, failure };
+          return { shouldDispatch: false, existing, stagedState: null };
         }
       }
     }
-
     const stagedState = {
       active: true,
       provider: failure.provider,
@@ -167,73 +196,85 @@ export async function recordAiFailure(env, err, settings, options = {}) {
       lastAlertAttemptAt: nowIso,
       mode
     };
-
     if (store) {
       await store.putJson(key, stagedState).catch(() => void 0);
     }
+    return { shouldDispatch: true, existing, stagedState };
+  });
 
-    const alerted = await dispatchFailureAlert();
-    const nextState = alerted ? { ...stagedState, alertSentAt: nowIso } : stagedState;
-    if (alerted && store) {
-      const writeIfStillActive = async () => {
-        const latest = await store.getJson(key).catch(() => null);
-        if (latest && typeof latest === "object" && latest.active === true) {
-          await store.putJson(key, nextState);
-        }
-      };
+  if (!claim.shouldDispatch || !claim.stagedState) {
+    return { transitioned: false, alerted: false, state: claim.existing, failure };
+  }
+
+  const alerted = await dispatchFailureAlert();
+  const nextState = alerted ? { ...claim.stagedState, alertSentAt: nowIso } : claim.stagedState;
+  if (alerted && store) {
+    const writeIfStillActive = async () => withOutageLock(lockTarget, key, async () => {
+      const latest = await store.getJson(key).catch(() => null);
+      if (latest && typeof latest === "object" && latest.active === true) {
+        await store.putJson(key, nextState);
+      }
+    });
+    try {
+      await writeIfStillActive();
+    } catch {
+      await delay(KV_WRITE_RETRY_MS);
       try {
         await writeIfStillActive();
       } catch {
-        await delay(KV_WRITE_RETRY_MS);
-        try {
-          await writeIfStillActive();
-        } catch {
-          void 0;
-        }
+        void 0;
       }
     }
+  }
 
-    return { transitioned: !(existing && existing.active === true), alerted, state: nextState, failure };
-  });
+  return { transitioned: !(claim.existing && claim.existing.active === true), alerted, state: nextState, failure };
 }
 
 export async function recordAiRecovery(env, providerId, settings, options = {}) {
   if (options.dryRun) return { transitioned: false, alerted: false };
   const store = resolveStore(env);
   if (!store) return { transitioned: false, alerted: false };
+  const lockTarget = resolveOutageLockTarget(env);
   const key = outageStorageKey(options.tenant);
-  return withOutageLock(store, key, async () => {
+  const preview = await store.getJson(key).catch(() => null);
+  if (!preview || typeof preview !== "object" || preview.active !== true) {
+    return { transitioned: false, alerted: false };
+  }
+
+  const cleared = await withOutageLock(lockTarget, key, async () => {
     const current = await store.getJson(key).catch(() => null);
     if (!current || typeof current !== "object" || current.active !== true) {
-      return { transitioned: false, alerted: false };
+      return null;
     }
-
     if (typeof store.delete === "function") {
       await store.delete(key).catch(() => void 0);
     } else {
       await store.putJson(key, { active: false }).catch(() => void 0);
     }
-
-    let alerted = false;
-    const dispatch = options.dispatchNotifications;
-    if (settings?.notifyOnError !== false && typeof dispatch === "function") {
-      const provider = String(providerId || current.provider || "cloudflare");
-      const providerLabel = getProviderDisplayName(provider);
-      const sinceText = current.startedAt ? ` (down since ${current.startedAt})` : "";
-      try {
-        await dispatch(env, {
-          title: `AI Provider Recovered: ${providerLabel}`,
-          message: `${providerLabel} is working again${sinceText}. Normal AI triage has resumed.`,
-          priority: 0,
-          accountType: "AUTOMATED",
-          groupKey: "ai-provider"
-        }, { tenant: options.tenant });
-        alerted = true;
-      } catch (dispatchErr) {
-        console.error("Failed to send AI recovery alert:", getErrorMessage(dispatchErr));
-      }
-    }
-
-    return { transitioned: true, alerted };
+    return current;
   });
+
+  if (!cleared) return { transitioned: false, alerted: false };
+
+  let alerted = false;
+  const dispatch = options.dispatchNotifications;
+  if (settings?.notifyOnError !== false && typeof dispatch === "function") {
+    const provider = String(providerId || cleared.provider || "cloudflare");
+    const providerLabel = getProviderDisplayName(provider);
+    const sinceText = cleared.startedAt ? ` (down since ${cleared.startedAt})` : "";
+    try {
+      await dispatch(env, {
+        title: `AI Provider Recovered: ${providerLabel}`,
+        message: `${providerLabel} is working again${sinceText}. Normal AI triage has resumed.`,
+        priority: 0,
+        accountType: "AUTOMATED",
+        groupKey: "ai-provider"
+      }, { tenant: options.tenant });
+      alerted = true;
+    } catch (dispatchErr) {
+      console.error("Failed to send AI recovery alert:", getErrorMessage(dispatchErr));
+    }
+  }
+
+  return { transitioned: true, alerted };
 }
