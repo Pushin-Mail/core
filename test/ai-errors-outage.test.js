@@ -445,6 +445,135 @@ test("concurrent outage failures send one alert even with a slow notifier", asyn
   assert.ok((await getAiOutageState(env, tenant))?.alertSentAt);
 });
 
+function createMockDoNamespace(DoClass, env) {
+  const instances = new Map();
+  return {
+    idFromName: (name) => String(name),
+    get: (id) => {
+      if (!instances.has(id)) {
+        const data = new Map();
+        const state = {
+          storage: {
+            get: async (k) => data.get(k),
+            put: async (k, v) => data.set(k, v),
+            delete: async (k) => data.delete(k),
+            setAlarm: async () => {},
+            deleteAlarm: async () => {}
+          }
+        };
+        const instance = new DoClass(state, env);
+        instances.set(id, { instance, data });
+      }
+      return instances.get(id).instance;
+    },
+    getData: (id) => instances.get(String(id))?.data
+  };
+}
+
+async function sendBufferedInbound(env, text, id) {
+  return handleRequest(new Request("https://ex.com/inbound/message", {
+    method: "POST",
+    headers: { "X-Ingest-Token": "ing-tok", "Content-Type": "application/json" },
+    body: JSON.stringify({
+      source: { kind: "chat", provider: "slack" },
+      conversation: { id: "c-outage", type: "dm", name: "Ana" },
+      sender: { id: "u1", displayName: "Ana" },
+      messageId: id,
+      bodyText: text
+    })
+  }), env);
+}
+
+test("buffered chat through /inbound/message sends one outage alert during a provider-wide outage", async () => {
+  const store = createMemoryStore({
+    settings: {
+      aiProvider: "cloudflare",
+      aiModels: "@cf/meta/llama-3.3-70b-instruct-fp8-fast",
+      notifyOnError: true,
+      notificationTargets: [{ id: "t1", type: "webhook", url: "https://hook.example/alert", enabled: true }]
+    }
+  });
+  const sent = [];
+  globalThis.fetch = async (url, init) => {
+    sent.push({ url: String(url), body: JSON.parse(String(init?.body || "{}")) });
+    return new Response("ok", { status: 200 });
+  };
+  const DoClass = createDurableObjectBufferClass({ bufferConfig: { maxBatchSize: 1 } });
+  const env = {
+    INGEST_TOKEN: "ing-tok",
+    SETTINGS_STORE: store,
+    AI: { run: async () => { throw new TypeError("fetch failed: ECONNREFUSED"); } }
+  };
+  env.CONVERSATION_BUFFER_DO = createMockDoNamespace(DoClass, env);
+
+  for (let i = 1; i <= 4; i++) {
+    const res = await sendBufferedInbound(env, `msg ${i}`, `m-${i}`);
+    assert.equal(res.status, 500);
+  }
+  assert.equal(sent.length, 1);
+  assert.match(sent[0].body.title, /AI Provider Error/i);
+  assert.ok(await getAiOutageState(env, tenant));
+});
+
+test("buffered chat through /inbound/message rate-limits repeated invalid_output alerts and keeps 24h stamp only when sent", async () => {
+  const store = createMemoryStore({
+    settings: {
+      aiProvider: "cloudflare",
+      aiModels: "@cf/meta/llama-3.3-70b-instruct-fp8-fast",
+      notifyOnError: true,
+      notificationTargets: [{ id: "t1", type: "webhook", url: "https://hook.example/alert", enabled: true }]
+    }
+  });
+  const sent = [];
+  globalThis.fetch = async (url, init) => {
+    sent.push({ url: String(url), body: JSON.parse(String(init?.body || "{}")) });
+    return new Response("ok", { status: 200 });
+  };
+  const DoClass = createDurableObjectBufferClass({ bufferConfig: { maxBatchSize: 1 } });
+  const env = {
+    INGEST_TOKEN: "ing-tok",
+    SETTINGS_STORE: store,
+    AI: { run: async () => ({ response: "not valid json" }) }
+  };
+  env.CONVERSATION_BUFFER_DO = createMockDoNamespace(DoClass, env);
+
+  for (let i = 1; i <= 4; i++) {
+    const res = await sendBufferedInbound(env, `bad ${i}`, `b-${i}`);
+    assert.equal(res.status, 500);
+  }
+  assert.equal(sent.length, 1);
+  assert.match(sent[0].body.title, /AI Provider Error/i);
+  assert.equal(await getAiOutageState(env, tenant), null);
+
+  const failStore = createMemoryStore({
+    settings: {
+      aiProvider: "cloudflare",
+      aiModels: "@cf/meta/llama-3.3-70b-instruct-fp8-fast",
+      notifyOnError: true,
+      notificationTargets: [{ id: "t1", type: "webhook", url: "https://hook.example/alert", enabled: true }]
+    }
+  });
+  let webhookHits = 0;
+  globalThis.fetch = async () => {
+    webhookHits++;
+    return new Response("down", { status: 500 });
+  };
+  const DoFailClass = createDurableObjectBufferClass({ bufferConfig: { maxBatchSize: 1 } });
+  const failEnv = {
+    INGEST_TOKEN: "ing-tok",
+    SETTINGS_STORE: failStore,
+    AI: { run: async () => { throw new TypeError("fetch failed: ECONNREFUSED"); } }
+  };
+  failEnv.CONVERSATION_BUFFER_DO = createMockDoNamespace(DoFailClass, failEnv);
+
+  for (let i = 1; i <= 3; i++) {
+    const res = await sendBufferedInbound(failEnv, `outage ${i}`, `f-${i}`);
+    assert.equal(res.status, 500);
+  }
+  assert.equal(webhookHits, 1);
+  assert.equal((await getAiOutageState(failEnv, tenant))?.alertSentAt, null);
+});
+
 test("redact runs before truncation, tightens numeric/billing classification, and retries undelivered outage alerts", async () => {
   const secret = "unprefixedLongSecretValueCrossingThe400CharBoundary123456";
   const err = buildProviderHttpError("OpenAI-compatible", 400, `${"x".repeat(385)}${secret}`, [secret]);

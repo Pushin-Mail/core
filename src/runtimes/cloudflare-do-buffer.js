@@ -13,10 +13,10 @@ const DO_MESSAGE_ALERT_WINDOW_MS = 24 * 60 * 60 * 1000;
 
 async function reportDoFailure(env, dispatchFn, conv, sender, subject, err, nowMs) {
   const settings = await getSettings(env, conv.tenant);
-  if (settings.notifyOnError === false) return { alerted: false, transitioned: false };
+  if (settings.notifyOnError === false) return { handled: true, sent: false, state: null };
   if (err && typeof err === "object" && "code" in err && err.code === "ai_unavailable") {
     const skipMessageAlert = nowMs - Date.parse(conv.aiMessageAlertSentAt || "") < DO_MESSAGE_ALERT_WINDOW_MS;
-    return recordAiFailure(env, err, settings, {
+    const outcome = await recordAiFailure(env, err, settings, {
       tenant: conv.tenant,
       now: nowMs,
       sourceLabel: sender,
@@ -25,6 +25,7 @@ async function reportDoFailure(env, dispatchFn, conv, sender, subject, err, nowM
       skipMessageAlert,
       dispatchNotifications: dispatchFn
     });
+    return { handled: true, sent: Boolean(outcome?.alerted), state: outcome?.state ?? null };
   }
   await dispatchFn(env, {
     title: "Email Triage Failed",
@@ -32,7 +33,7 @@ async function reportDoFailure(env, dispatchFn, conv, sender, subject, err, nowM
     sound: "falling",
     priority: 0
   }, { tenant: conv.tenant });
-  return { alerted: true, transitioned: false };
+  return { handled: true, sent: true, state: null };
 }
 
 function emptyDoState(tenant, envelope) {
@@ -136,11 +137,12 @@ export function createDurableObjectBufferClass(deps = {}) {
         mergeAlertMeta(latest, recordedAlert);
         await this.saveConv(latest);
         if (typeof this.state.storage.setAlarm === "function") await this.state.storage.setAlarm(latest.nextFlushAt);
-        let alerted = false;
+        let handled = false;
+        const isAiUnavailable = Boolean(err && typeof err === "object" && "code" in err && err.code === "ai_unavailable");
         try {
           const outcome = await reportDoFailure(this.env, dispatchFn, latest, latest.conversation?.name || "chat", reason, err, currentMs);
-          alerted = Boolean(outcome?.alerted);
-          if (alerted && !outcome?.state && err && typeof err === "object" && "code" in err && err.code === "ai_unavailable") {
+          handled = Boolean(outcome?.handled);
+          if (outcome?.sent && !outcome?.state && isAiUnavailable) {
             const afterAlert = (await this.loadConv()) || latest;
             afterAlert.aiMessageAlertSentAt = new Date(currentMs).toISOString();
             await this.saveConv(afterAlert);
@@ -148,7 +150,7 @@ export function createDurableObjectBufferClass(deps = {}) {
         } catch (alertErr) {
           console.error("DO failure alert failed:", alertErr);
         }
-        throw Object.assign(err instanceof Error ? err : new Error(String(err)), { alerted });
+        throw Object.assign(err instanceof Error ? err : new Error(String(err)), { alerted: handled });
       }
       const latest = (await this.loadConv()) || conv;
       mergeAlertMeta(latest, recordedAlert);
