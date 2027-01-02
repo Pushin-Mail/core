@@ -31,7 +31,17 @@ Treat UnifiedPush distributors and public relays (such as `ntfy.sh`) as untruste
 
 A private ntfy server can take its access token in the registered URL (`?auth=<value>`), since core sends no other credentials.
 
-A saved notification target names only a `deviceId`. Core looks up the endpoint and key for every send.
+A saved notification target names only a `deviceId`. Core looks up the endpoint, connection type, and key for every send.
+
+### The phone reports its connection type
+
+The phone sends `connectionType` with every `pushEndpoint`: `"unifiedpush"` or `"mobile-e2ee"`, the same names as the channels. A wrong channel loses alerts: ntfy answers `507` to a `unifiedpush` request when the topic has had no recent subscriber.
+
+- **The type belongs to one endpoint.** Core keeps it with the endpoint it arrived with. An update without a type makes it unknown, and a type saved for an older endpoint is ignored, so a rollback to a server that does not know the field cannot leave a wrong type behind.
+- **An unusable type is unknown, not an error.** This covers a name core does not recognize, and `mobile-e2ee` with an address that is not an ntfy topic. Rejecting the request would stop a newer app from pairing with an older server.
+- **Unknown means the admin decides.** `/settings` then offers both channels, and the saved channel is used as is. This is how phones that never report a type keep working.
+- **A known type wins over the saved channel.** When the phone switches, its saved target follows it, whichever of the two channels it names. Adding the target is the admin's permission to alert that phone, and the phone already chooses the endpoint, so the type grants it nothing new: it only selects one of two fixed sets of request headers.
+- **Version mismatch.** Servers without this field ignore it. The phone sends the type again only when its address changes, so after such a server is updated, the type of an already paired phone stays unknown until then.
 
 ### Alerts localize on the device
 
@@ -45,7 +55,7 @@ The server does not know the phone's language, so the encrypted payload carries 
 
 - **Routes:** `POST /mobile/pair`, `GET /mobile/devices`, and `DELETE /mobile/devices/:id`, gated through `authorizeRequest()` ([auth.js](../../src/routes/auth.js)) and scoped to `auth.tenant`.
 - **Roles:** With `AUTH_PROVIDER`, creating a pairing and removing a phone need `org_admin`. `member` can list phones, because a member can edit notification targets in `/settings` and the picker there needs the names. Tenant scope includes the user, so an admin pairs and removes phones only in the scope `AUTH_PROVIDER` returns for that admin.
-- **`POST /mobile/pair` has two callers.** An admin call creates a pending pairing. The phone then calls it with that pairing's `apiToken` and its `pushEndpoint` to claim it. The same phone calls again later to replace its endpoint, because UnifiedPush endpoints can change.
+- **`POST /mobile/pair` has two callers.** An admin call creates a pending pairing. The phone then calls it with that pairing's `apiToken`, its `pushEndpoint`, and its `connectionType` to claim it. The same phone calls again later to replace its endpoint and type, because UnifiedPush endpoints can change and the user can switch push apps.
 - **Claiming replaces the token.** The claim response carries a new `apiToken` and the original stops working, so a photo of the QR code gives no API access afterwards. The photo still shows `e2eeKey`, which the claim does not replace: someone who has it and can also read the relay traffic can decrypt alerts. Remove the phone and pair again if the code was exposed.
 - **If the claim response is lost,** neither token is usable by the phone. Start a new pairing.
 - **Device token scope:** Claim or update its own pairing, and read `/alerts` once claimed. Nothing else, including `/settings`.

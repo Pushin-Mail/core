@@ -70,6 +70,36 @@ for (const type of ["unifiedpush", "mobile-e2ee"]) {
   });
 }
 
+test("after a phone switches its connection, a saved channel follows it in both directions", async () => {
+  const env = createEnv();
+  const pairing = await createMobilePairing(env, { serverUrl: "https://mail.example.com" }, "default");
+  const device = async (token) => authenticateDeviceToken(env, token);
+  const { apiToken } = await registerMobileDevice(env, await device(pairing.apiToken), { pushEndpoint: TOPIC_URL, connectionType: "mobile-e2ee" });
+  const connections = {
+    unifiedpush: { pushEndpoint: "https://push.example.com/app/synthetic", headers: ["Content-Encoding", "Content-Type", "TTL", "Urgency"] },
+    "mobile-e2ee": { pushEndpoint: TOPIC_URL, headers: ["Content-Type"] }
+  };
+  for (const saved of ["mobile-e2ee", "unifiedpush"]) {
+    const targets = [{ id: "phone", type: saved, deviceId: pairing.deviceId }];
+    await saveSettings(env, { notificationTargets: targets });
+    for (const [connectionType, { pushEndpoint, headers }] of Object.entries(connections)) {
+      await registerMobileDevice(env, await device(apiToken), { pushEndpoint, connectionType });
+      const { calls, result } = await captureFetch(() => sendUrgent(env));
+      assert.equal(result._meta.dispatch.sent, 1, `${saved} -> ${connectionType}`);
+      assert.deepEqual(calls.map((call) => [call.url, Object.keys(call.headers).sort()]), [[pushEndpoint, headers]]);
+      assert.equal((await decrypt(calls[0].body, pairing.e2eeKey)).body, "secret body");
+    }
+  }
+});
+
+test("reporting a connection type never creates a channel", async () => {
+  const env = createEnv();
+  const pairing = await createMobilePairing(env, { serverUrl: "https://mail.example.com" }, "default");
+  await registerMobileDevice(env, await authenticateDeviceToken(env, pairing.apiToken), { pushEndpoint: TOPIC_URL, connectionType: "mobile-e2ee" });
+  const { calls } = await captureFetch(() => sendUrgent(env));
+  assert.equal(calls.length, 0);
+});
+
 test("a large alert sends a wakeup whose alertId returns the full record to the phone", async () => {
   const env = createEnv();
   const pairing = await createMobilePairing(env, { serverUrl: "https://mail.example.com" }, "default");

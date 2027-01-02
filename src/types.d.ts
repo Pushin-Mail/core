@@ -569,6 +569,7 @@ export interface MobileDeviceSummary {
   claimedAt: string | null;
   expiresAt: string | null;
   pushHost: string | null;
+  connectionType: "unifiedpush" | "mobile-e2ee" | null;
 }
 
 export interface ConfigModule {

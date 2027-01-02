@@ -109,6 +109,46 @@ for (const [runtime, createSend] of Object.entries(RUNTIMES)) {
   });
 }
 
+test("the phone's connection type is stored with its address, and anything unusable counts as unknown", async () => {
+  const env = createEnv();
+  const call = clientFor(env);
+  const topic = "https://ntfy.example.com/upAAAAAAAAAAAA";
+  const { data: pairing } = await call("POST", "/mobile/pair", "adm", {});
+  assert.equal("connectionType" in pairing, false);
+  const shown = async () => (await call("GET", "/mobile/devices", "adm")).data.devices[0].connectionType;
+  assert.equal(await shown(), null);
+  const claim = await call("POST", "/mobile/pair", pairing.apiToken, { pushEndpoint: topic, connectionType: "mobile-e2ee" });
+  assert.deepEqual(Object.keys(claim.data), ["deviceId", "status", "apiToken"]);
+  assert.equal(await shown(), "mobile-e2ee");
+
+  const update = async (body) => {
+    assert.deepEqual(await call("POST", "/mobile/pair", claim.data.apiToken, body).then((res) => [res.status, res.data]), [200, { deviceId: pairing.deviceId, status: "claimed" }]);
+    return shown();
+  };
+  assert.equal(await update({ pushEndpoint: ENDPOINT, connectionType: "unifiedpush" }), "unifiedpush");
+  assert.equal(await update({ pushEndpoint: topic }), null);
+  for (const connectionType of ["ntfy", "toString", "", null, 1, ["unifiedpush"], { type: "unifiedpush" }]) {
+    assert.equal(await update({ pushEndpoint: topic, connectionType }), null, JSON.stringify(connectionType));
+  }
+  assert.equal(await update({ pushEndpoint: "https://push.example.com/a/b", connectionType: "mobile-e2ee" }), null);
+  assert.equal(await update({ pushEndpoint: topic, connectionType: "mobile-e2ee" }), "mobile-e2ee");
+});
+
+test("a type saved for an earlier address is not trusted after an older server version changes the address", async () => {
+  const env = createEnv();
+  const call = clientFor(env);
+  const { pairing, token } = await pairPhone(call);
+  await call("POST", "/mobile/pair", token, { pushEndpoint: ENDPOINT, connectionType: "unifiedpush" });
+  const key = `default:default:mobile-device:${pairing.deviceId}`;
+  const record = await env.SETTINGS_STORE.getJson(key);
+  await env.SETTINGS_STORE.putJson(key, { ...record, pushEndpoint: "https://ntfy.example.com/upAAAAAAAAAAAA" });
+  assert.equal((await resolveMobilePushTarget(env, pairing.deviceId, "default")).connectionType, null);
+  const { connection: _connection, ...fromOlderServer } = record;
+  await env.SETTINGS_STORE.putJson(key, fromOlderServer);
+  assert.equal((await call("GET", "/mobile/devices", "adm")).data.devices[0].connectionType, null);
+  assert.equal((await resolveMobilePushTarget(env, pairing.deviceId, "default")).pushEndpoint, ENDPOINT);
+});
+
 test("expired pairings are rejected, hidden, and cleaned up later without touching claimed phones", async (t) => {
   t.mock.timers.enable({ apis: ["Date"], now: Date.parse("2026-01-15T12:00:00Z") });
   const env = createEnv();
@@ -209,7 +249,7 @@ test("removing a phone stops its token, endpoint, and key from resolving", async
   const call = clientFor(env);
   const { pairing } = await pairPhone(call);
   assert.deepEqual(await resolveMobilePushTarget(env, pairing.deviceId, "default"), {
-    deviceId: pairing.deviceId, pushEndpoint: ENDPOINT, e2eeKey: pairing.e2eeKey
+    deviceId: pairing.deviceId, pushEndpoint: ENDPOINT, connectionType: null, e2eeKey: pairing.e2eeKey
   });
   await call("DELETE", `/mobile/devices/${pairing.deviceId}`, "adm");
   assert.equal(await resolveMobilePushTarget(env, pairing.deviceId, "default"), null);

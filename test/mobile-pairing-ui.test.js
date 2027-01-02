@@ -13,6 +13,7 @@ import { settingsUiHelpers } from "../src/ui/uiHelpers.js";
 
 const ORIGIN = "https://mail.example.com";
 const ENDPOINT = "https://push.example.com/up?token=synthetic";
+const TOPIC = "https://ntfy.example.com/upAAAAAAAAAAAA";
 const START = Date.UTC(2027, 0, 2, 9);
 
 function matches(node, selector) {
@@ -116,10 +117,12 @@ function openPage(t, { env = {}, token = "adm", origin = ORIGIN, confirmed = tru
   const pairing = () => requests.findLast((request) => request.path === "/mobile/pair").reply.data;
   return {
     server, document, window, el, requests, questions, cardNotes, call, settle, pairing,
+    updatePhoneChannelHints: page.updatePhoneChannelHints,
     load: async () => page.loadPhones(await apiCall("/mobile/devices")),
     pair: () => el("pairPhoneBtn").onclick(),
     advance: async (ms) => { mock.timers.tick(ms); await settle(); },
-    claim: () => call("/mobile/pair", { method: "POST", body: JSON.stringify({ pushEndpoint: ENDPOINT, name: "Synthetic phone" }) }, pairing().apiToken),
+    claim: (connectionType) => call("/mobile/pair", { method: "POST", body: JSON.stringify({ pushEndpoint: TOPIC, name: "Synthetic phone", connectionType }) }, pairing().apiToken),
+    connectThrough: (bearer, connectionType) => call("/mobile/pair", { method: "POST", body: JSON.stringify({ pushEndpoint: connectionType === "unifiedpush" ? ENDPOINT : TOPIC, connectionType }) }, bearer),
     shown: (id) => !el(id).classList.contains("hidden"),
     status: () => el("phoneStatus").textContent,
     rowButton: (label) => el("phoneList").querySelectorAll("button").find((btn) => btn.textContent === label)
@@ -159,12 +162,56 @@ test("an admin pairs a phone from the QR code and is led to add it as a channel"
 
   const hint = page.el("phoneList").querySelector(".phone-channel-hint");
   assert.equal(hint.classList.contains("hidden"), false);
-  page.rowButton("Add with UnifiedPush").onclick();
+  await page.rowButton("Add with UnifiedPush").onclick();
   assert.equal(hint.classList.contains("hidden"), true);
   assert.match(page.cardNotes[0], /Save All Settings/);
   const polls = page.requests.length;
   await page.advance(60000);
   assert.equal(page.requests.length, polls);
+});
+
+test("a phone that reports its connection gets one button, which adds the channel for the connection it uses now", async (t) => {
+  for (const [reported, switched] of [["mobile-e2ee", "unifiedpush"], ["unifiedpush", "mobile-e2ee"], ["mobile-e2ee", null]]) {
+    const page = openPage(t);
+    await page.load();
+    await page.pair();
+    const token = (await page.claim("mobile-e2ee")).data.apiToken;
+    await page.connectThrough(token, reported);
+    await page.advance(3000);
+    const buttons = page.el("phoneList").querySelectorAll("button").map((btn) => btn.textContent);
+    assert.deepEqual(buttons, ["Remove", "Add as notification channel"]);
+    assert.match(page.el("phoneList").textContent, reported === "unifiedpush" ? /through a UnifiedPush app/ : /through its built-in connection/);
+    if (switched) await page.connectThrough(token, switched);
+    const button = page.rowButton("Add as notification channel");
+    await Promise.all([button.onclick(), button.onclick()]);
+    const cards = page.el("targetsContainer").querySelectorAll(".notification-target");
+    assert.deepEqual(cards.map((card) => card.querySelector(".targetType").value), [switched || reported]);
+    assert.equal(page.el("phoneList").querySelector(".phone-switched-note").classList.contains("hidden"), true);
+    mock.timers.reset();
+  }
+});
+
+test("a channel added for another connection is explained, and a phone removed meanwhile is not added", async (t) => {
+  const page = openPage(t);
+  await page.load();
+  await page.pair();
+  const token = (await page.claim("mobile-e2ee")).data.apiToken;
+  await page.advance(3000);
+  await page.rowButton("Add as notification channel").onclick();
+  await page.connectThrough(token, "unifiedpush");
+  await page.load();
+  page.updatePhoneChannelHints();
+  const row = page.el("phoneList");
+  assert.equal(row.querySelector(".phone-channel-hint").classList.contains("hidden"), true);
+  assert.equal(row.querySelector(".phone-switched-note").classList.contains("hidden"), false);
+  assert.match(row.querySelector(".phone-switched-note").textContent, /Alerts follow the connection the phone uses now/);
+
+  page.el("targetsContainer").innerHTML = "";
+  page.updatePhoneChannelHints();
+  await page.call(`/mobile/devices/${page.pairing().deviceId}`, { method: "DELETE" });
+  await page.rowButton("Add as notification channel").onclick();
+  assert.match(page.status(), /is no longer paired/);
+  assert.equal(page.el("targetsContainer").children.length, 0);
 });
 
 test("an expired code leaves the page and a new one can be shown", async (t) => {
@@ -220,7 +267,7 @@ test("removing a phone asks first, then cuts it off", async (t) => {
   await page.pair();
   const token = (await page.claim()).data.apiToken;
   await page.advance(3000);
-  page.rowButton("Add with built-in connection").onclick();
+  await page.rowButton("Add with built-in connection").onclick();
   page.window.confirm = (question) => { page.questions.push(question); return false; };
   await page.rowButton("Remove").onclick();
   assert.match(page.questions[0], /Remove Synthetic phone\?/);
@@ -409,7 +456,7 @@ test("a removal that fails after cutting the phone off counts as removed, and it
   await page.claim();
   await page.advance(3000);
   const { deviceId } = page.pairing();
-  page.rowButton("Add with UnifiedPush").onclick();
+  await page.rowButton("Add with UnifiedPush").onclick();
   const select = page.el("targetsContainer").querySelector('select[data-field-key="deviceId"]');
   const labels = () => select.children.map((option) => option.textContent);
   assert.deepEqual(labels(), ["Choose a phone", "Synthetic phone"]);

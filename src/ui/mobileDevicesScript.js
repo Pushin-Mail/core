@@ -8,6 +8,7 @@ export const settingsMobileDevicesScript = `
   const QR_QUIET_ZONE = 4;
   const SVG_NS = 'http://www.w3.org/2000/svg';
   const PHONE_CHANNELS = [['unifiedpush', 'Add with UnifiedPush'], ['mobile-e2ee', 'Add with built-in connection']];
+  const CONNECTION_LABELS = { unifiedpush: 'a UnifiedPush app', 'mobile-e2ee': 'its built-in connection' };
 
   let canManagePhones = false;
   let phoneListFailed = false;
@@ -44,7 +45,10 @@ export const settingsMobileDevicesScript = `
   const updatePhoneChannelHints = () => {
     Array.from(el('phoneList').children).forEach((row) => {
       const hint = row.querySelector('.phone-channel-hint');
-      if (hint) hint.classList.toggle('hidden', phoneChannelCards(row.dataset.phoneId).length > 0);
+      const cards = phoneChannelCards(row.dataset.phoneId);
+      if (hint) hint.classList.toggle('hidden', cards.length > 0);
+      const note = row.querySelector('.phone-switched-note');
+      if (note) note.classList.toggle('hidden', !cards.some((card) => card.querySelector('.targetType').value !== row.dataset.connectionType));
     });
   };
 
@@ -59,14 +63,22 @@ export const settingsMobileDevicesScript = `
     return btn;
   };
 
-  const addPhoneChannel = (device, type) => {
-    const card = addQuickTarget(type, { deviceId: device.deviceId, name: phoneLabel(device) });
+  const addPhoneChannel = async (shown, chosenType) => {
+    await refreshPhones();
+    const device = mobileDevices.find((entry) => entry.deviceId === shown.deviceId);
+    if (!device) {
+      setPhoneStatus(phoneLabel(shown) + ' is no longer paired.', 'fail');
+      return;
+    }
+    if (phoneChannelCards(device.deviceId).length > 0) return;
+    const card = addQuickTarget(device.connectionType || chosenType, { deviceId: device.deviceId, name: phoneLabel(device) });
     showCardResult(card, 'Not saved yet. Click Save All Settings, then Test to check that the phone gets alerts.', true);
   };
 
   const describePhone = (device) => {
     if (device.status !== 'claimed') return 'The code works once and expires at ' + new Date(device.expiresAt).toLocaleTimeString() + '.';
-    return 'Paired ' + new Date(device.claimedAt).toLocaleString() + (device.pushHost ? '. Push server: ' + device.pushHost + '.' : '.');
+    return 'Paired ' + new Date(device.claimedAt).toLocaleString() + (device.pushHost ? '. Push server: ' + device.pushHost + '.' : '.')
+      + (device.connectionType ? ' Connects through ' + CONNECTION_LABELS[device.connectionType] + '.' : '');
   };
 
   const createPhoneRow = (device) => {
@@ -96,13 +108,24 @@ export const settingsMobileDevicesScript = `
       const hint = document.createElement('div');
       hint.className = 'phone-channel-hint test-result warn';
       const text = document.createElement('div');
-      text.textContent = 'This phone gets no alerts yet. Add it as a notification channel. Choose UnifiedPush if the phone uses a UnifiedPush app, or the built-in connection if it does not.';
+      text.textContent = 'This phone gets no alerts yet. Add it as a notification channel.'
+        + (device.connectionType ? '' : ' Choose UnifiedPush if the phone uses a UnifiedPush app, or the built-in connection if it does not.');
       hint.appendChild(text);
       const bar = document.createElement('div');
       bar.className = 'btn-bar';
-      PHONE_CHANNELS.forEach(([type, label]) => appendPhoneButton(bar, label, 'small', device.deviceId + ':' + type, () => addPhoneChannel(device, type)));
+      const choices = device.connectionType ? [[device.connectionType, 'Add as notification channel']] : PHONE_CHANNELS;
+      choices.forEach(([type, label]) => appendPhoneButton(bar, label, 'small', device.deviceId + ':' + type, (btn) => (
+        withButtonLoading(btn, 'Adding...', () => addPhoneChannel(device, type))
+      )));
       hint.appendChild(bar);
       row.appendChild(hint);
+    }
+    if (claimed && device.connectionType) {
+      row.dataset.connectionType = device.connectionType;
+      const note = document.createElement('div');
+      note.className = 'phone-switched-note hint hidden';
+      note.textContent = 'This channel was added for a different connection. Alerts follow the connection the phone uses now, so you do not need to change it.';
+      row.appendChild(note);
     }
     return row;
   };
