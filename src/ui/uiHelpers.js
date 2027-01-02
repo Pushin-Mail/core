@@ -47,7 +47,9 @@ export const settingsUiHelpers = `
     cloudflare: ['Browse models in ', { label: 'Workers AI Docs', href: 'https://developers.cloudflare.com/workers-ai/models/' }, ' or manage gateways in ', { label: 'Cloudflare AI Gateway', href: 'https://dash.cloudflare.com/?to=/:account/ai/ai-gateway' }, '.'],
     openai: ['API keys: ', { label: 'OpenAI', href: 'https://platform.openai.com/api-keys' }, ' · ', { label: 'OpenRouter', href: 'https://openrouter.ai/keys' }, ' · ', { label: 'Groq', href: 'https://console.groq.com/keys' }, ' · Local: ', { label: 'Ollama', href: 'https://ollama.com' }, '.'],
     anthropic: ['Create an API key in ', { label: 'Anthropic Console', href: 'https://console.anthropic.com/settings/keys' }, '.'],
-    gemini: ['Create an API key in ', { label: 'Google AI Studio', href: 'https://aistudio.google.com/apikey' }, '.']
+    gemini: ['Create an API key in ', { label: 'Google AI Studio', href: 'https://aistudio.google.com/apikey' }, '.'],
+    ollama: ['Self-hosted ', { label: 'Ollama', href: 'https://ollama.com' }, ' — API key is optional on localhost, Docker Compose, or private LAN addresses.'],
+    'ollama-cloud': ['Cloud-hosted ', { label: 'Ollama Cloud', href: 'https://ollama.com/settings/keys' }, ' — requires an API key.']
   };
 
   const OPENAI_HOST_PRESETS = ${JSON.stringify(OPENAI_HOST_PRESETS)};
@@ -123,6 +125,64 @@ export const settingsUiHelpers = `
       btn.textContent = prev;
       btn.classList.remove('copied');
     }, 1800);
+  };
+
+  const renderAiErrorBox = (container, aiError, fallbackMessage, options = {}) => {
+    if (!container) return null;
+    const item = document.createElement('div');
+    item.className = 'test-result fail';
+    const summaryText = (aiError && aiError.summary) ? String(aiError.summary) : String(fallbackMessage || 'AI request failed.');
+    const prefix = options.label ? (String(options.label) + ': ') : '';
+    const line = document.createElement('div');
+    line.textContent = prefix + summaryText;
+    item.appendChild(line);
+    if (aiError && aiError.hint) {
+      const hintLine = document.createElement('div');
+      hintLine.className = 'hint';
+      hintLine.textContent = String(aiError.hint);
+      item.appendChild(hintLine);
+    }
+    if (aiError && aiError.command) {
+      const cmdRow = document.createElement('div');
+      cmdRow.className = 'inline-row';
+      cmdRow.style.marginTop = '6px';
+      const cmdBox = document.createElement('code');
+      cmdBox.className = 'token-display';
+      cmdBox.textContent = String(aiError.command);
+      const copyBtn = document.createElement('button');
+      copyBtn.type = 'button';
+      copyBtn.className = 'secondary small';
+      copyBtn.textContent = 'Copy command';
+      copyBtn.onclick = () => copyWithFeedback(copyBtn, String(aiError.command));
+      cmdRow.appendChild(cmdBox);
+      cmdRow.appendChild(copyBtn);
+      item.appendChild(cmdRow);
+    }
+    if (aiError && aiError.fixField && typeof options.onFix === 'function') {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'secondary small';
+      btn.textContent = aiError.fixLabel || 'Open AI settings';
+      btn.onclick = () => options.onFix(aiError.fixField);
+      item.appendChild(btn);
+    }
+    const detailText = (aiError && aiError.detail) ? String(aiError.detail) : '';
+    if (detailText) {
+      const details = document.createElement('details');
+      details.className = 'sub-details';
+      const summary = document.createElement('summary');
+      summary.textContent = 'Details';
+      const body = document.createElement('div');
+      body.className = 'hint';
+      body.style.wordBreak = 'break-word';
+      body.textContent = detailText;
+      details.appendChild(summary);
+      details.appendChild(body);
+      item.appendChild(details);
+    }
+    if (options.replace) container.innerHTML = '';
+    container.prepend(item);
+    return item;
   };
 
   const withButtonLoading = async (btn, busyLabel, fn) => {

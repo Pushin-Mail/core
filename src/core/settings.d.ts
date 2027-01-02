@@ -12,6 +12,7 @@ import type {
 
 export declare const DEFAULT_RULES: TriageRules;
 export declare const DEFAULT_SETTINGS: TriageSettings;
+export declare function hasStoredAiProvider(env: Env, tenant?: Partial<TenantContext> | string): Promise<boolean>;
 export declare function getSettings(env: Env, tenant?: Partial<TenantContext> | string): Promise<TriageSettings>;
 export declare function saveSettings(
   env: Env,

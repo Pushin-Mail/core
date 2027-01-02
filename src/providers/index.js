@@ -2,6 +2,7 @@ import { invokeModel as invokeCloudflare } from "./cloudflare.js";
 import { invokeOpenAI } from "./openai.js";
 import { invokeAnthropic } from "./anthropic.js";
 import { invokeGemini } from "./gemini.js";
+import { invokeOllama, invokeOllamaCloud, ollamaKeyOrigin, ollamaCloudKeyOrigin } from "./ollama.js";
 import { createLocalDecisionProvider, normalizeDecisionOutput, createModelCascade } from "./decision.js";
 import { DEFAULT_BASE_URLS, DEFAULT_PROVIDER_MODELS, RETIRED_MODELS, isForeignDefaultBaseUrl } from "./models.js";
 import { buildSystemOneRequest, isClefModel, parseSystemOneResponse, resolveSystemOneModel } from "./system-one.js";
@@ -57,6 +58,30 @@ export const PROVIDER_CATALOG = {
     supportsGateway: false,
     invoke: invokeGemini
   },
+  ollama: {
+    id: "ollama",
+    kind: "llm",
+    label: "Ollama (Self-Hosted / Local)",
+    defaultModels: DEFAULT_PROVIDER_MODELS.ollama,
+    defaultBaseUrl: DEFAULT_BASE_URLS.ollama,
+    requiresApiKey: false,
+    supportsApiKey: true,
+    supportsBaseUrl: true,
+    supportsGateway: false,
+    invoke: invokeOllama
+  },
+  "ollama-cloud": {
+    id: "ollama-cloud",
+    kind: "llm",
+    label: "Ollama Cloud (Cloud)",
+    defaultModels: DEFAULT_PROVIDER_MODELS["ollama-cloud"],
+    defaultBaseUrl: DEFAULT_BASE_URLS["ollama-cloud"],
+    requiresApiKey: true,
+    supportsApiKey: true,
+    supportsBaseUrl: true,
+    supportsGateway: false,
+    invoke: invokeOllamaCloud
+  },
   "local-decision": {
     id: "local-decision",
     kind: "decision",
@@ -104,7 +129,14 @@ export function createModelInvoker(settings = {}, env = {}) {
     if (isForeignDefaultBaseUrl(provider.id, options.baseUrl)) {
       throw new Error(`Base URL ${options.baseUrl} belongs to another provider, not ${provider.label}. Update it in Settings -> AI Configuration.`);
     }
-    const keyLeftHost = provider.id === "openai" && settings.aiApiKeyOrigin && settings.aiApiKeyOrigin !== openAIKeyOrigin(activeEnv, options.baseUrl);
+    const originForProvider = provider.id === "openai"
+      ? openAIKeyOrigin(activeEnv, options.baseUrl)
+      : provider.id === "ollama"
+        ? ollamaKeyOrigin(activeEnv, options.baseUrl)
+        : provider.id === "ollama-cloud"
+          ? ollamaCloudKeyOrigin(options.baseUrl)
+          : "";
+    const keyLeftHost = Boolean(originForProvider && settings.aiApiKeyOrigin && settings.aiApiKeyOrigin !== originForProvider);
     const callContext = {
       ...options,
       ...(keyLeftHost ? { apiKey: "" } : {}),
@@ -116,4 +148,6 @@ export function createModelInvoker(settings = {}, env = {}) {
   };
 }
 
-export { invokeCloudflare, invokeOpenAI, invokeAnthropic, invokeGemini, createLocalDecisionProvider, normalizeDecisionOutput, createModelCascade, buildSystemOneRequest, isClefModel, parseSystemOneResponse, resolveSystemOneModel };
+export { invokeCloudflare, invokeOpenAI, invokeAnthropic, invokeGemini, invokeOllama, invokeOllamaCloud, createLocalDecisionProvider, normalizeDecisionOutput, createModelCascade, buildSystemOneRequest, isClefModel, parseSystemOneResponse, resolveSystemOneModel };
+export { AI_FAILURE_TYPES, classifyAiError, redactAiSecrets, isUnusableModelOutput, buildProviderHttpError, extractSafeErrorDetail, formatAiFailureText } from "./errors.js";
+export { resolveUnsavedAiConfig, listProviderModels, testProviderConnection, fetchBoundedText, MODEL_LIST_TIMEOUT_MS, MAX_PROBE_RESPONSE_BYTES } from "./probe.js";

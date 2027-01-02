@@ -7,6 +7,7 @@ import { normalizeInboundMessagePayload } from "../core/inbound-message.js";
 import { resolveBatchMode } from "../core/conversation-buffer.js";
 import { createDurableObjectBufferClient } from "../runtimes/cloudflare-do-buffer.js";
 import { getErrorMessage, getErrorStatusCode, isAlertedError } from "../core/errors.js";
+import { recordAiFailure } from "../core/ai-outage.js";
 import { authorizeRequest, jsonResponse } from "./auth.js";
 
 const DEFAULT_MAX_INBOUND_BYTES = 524288;
@@ -20,6 +21,17 @@ export function resolveDedupeStore(env) {
 export async function notifyFailure(env, sender, subject, err, tenant) {
   const settings = await getSettings(env, tenant);
   if (settings.notifyOnError === false) return;
+
+  if (err && typeof err === "object" && "code" in err && err.code === "ai_unavailable") {
+    await recordAiFailure(env, err, settings, {
+      tenant,
+      sourceLabel: sender,
+      subject,
+      willRetry: false,
+      dispatchNotifications
+    });
+    return;
+  }
 
   await dispatchNotifications(env, {
     title: "Email Triage Failed",

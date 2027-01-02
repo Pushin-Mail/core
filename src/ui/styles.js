@@ -340,6 +340,11 @@ export const settingsStyles = `
   }
   .chip-group { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 6px; }
   .chip-group label { display: inline-flex; align-items: center; margin-top: 0; font-weight: 400; }
+  .model-list { display: flex; flex-direction: column; gap: 6px; margin-top: 6px; }
+  .model-item { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 6px 10px; border: 1px solid var(--border); border-radius: 6px; background: var(--surface-alt); }
+  .model-item-name { flex: 1 1 auto; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 0.84rem; word-break: break-all; }
+  .model-item-actions { display: inline-flex; gap: 4px; flex-shrink: 0; }
+  .model-item-actions button { margin: 0; padding: 3px 8px; }
   .btn-bar { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin-top: 10px; }
   .btn-bar button { margin-top: 0; margin-right: 0; }
   .sticky-save-bar {

@@ -138,6 +138,7 @@ export const settingsClientScript = `
       const next = el('aiModels').value.split(',').map((m) => replacements.get(m.trim()) || m.trim()).filter(Boolean);
       el('aiModels').value = Array.from(new Set(next)).join(',');
       aiModelsDirty = true;
+      if (typeof renderOrderedModels === 'function') renderOrderedModels();
       updateModelsHint();
       updateRetiredNote();
       markDirty();
@@ -166,6 +167,7 @@ export const settingsClientScript = `
     aiSavedBaseUrl = s.aiBaseUrl || 'https://api.openai.com/v1';
     aiKeyDrafts = aiKeyOwner ? { [aiKeyOwner]: { key: aiSavedKey, baseUrl: s.aiBaseUrl || '' } } : {};
     el('aiModels').value = s.aiModels || '';
+    if (typeof renderOrderedModels === 'function') renderOrderedModels();
     el('aiBaseUrl').value = s.aiBaseUrl || '';
     el('aiApiKey').value = aiSavedKey;
     aiForeignCredentials = false;
@@ -179,7 +181,7 @@ export const settingsClientScript = `
       notes.push(metaState.aiProviderError);
       el('aiConfigSection').open = true;
     }
-    aiForeignCredentials = Boolean(selected?.requiresApiKey && aiKeyOwner && aiKeyOwner !== provider);
+    aiForeignCredentials = Boolean((selected?.requiresApiKey || selected?.supportsApiKey) && aiKeyOwner && aiKeyOwner !== provider);
     if (aiForeignCredentials) {
       el('aiApiKey').value = '';
       el('aiBaseUrl').value = '';
@@ -202,9 +204,61 @@ export const settingsClientScript = `
     showAiNote(['The saved API key belongs to another host, so it was removed. Enter a key for the current base URL if it needs one.']);
   };
 
+  const isLocalOrPrivateHost = (url) => {
+    try {
+      const parsed = new URL(String(url || '').trim());
+      if (!/^https?:$/.test(parsed.protocol)) return false;
+      const h = parsed.hostname || '';
+      return /^(localhost|ollama|\\[::1\\])$/.test(h)
+        || /^(127|10)\\.\\d+\\.\\d+\\.\\d+$/.test(h)
+        || /^192\\.168\\.\\d+\\.\\d+$/.test(h)
+        || /^172\\.(1[6-9]|2\\d|3[01])\\.\\d+\\.\\d+$/.test(h)
+        || /^\\[f[cd][0-9a-f]{2}:/.test(h);
+    } catch {
+      return false;
+    }
+  };
+
+  const updateBaseUrlWarning = () => {
+    const warn = el('aiBaseUrlWarning');
+    if (!warn) return;
+    const rt = String(metaState?.runtime || '').toLowerCase();
+    const serverless = rt === 'cloudflare' || rt === 'vercel' || rt === 'deno';
+    const url = el('aiBaseUrl').value.trim();
+    const show = serverless && url && isLocalOrPrivateHost(url);
+    warn.classList.toggle('hidden', !show);
+    if (show) {
+      warn.textContent = 'Warning: ' + url + ' is localhost or a private network address, which cannot be reached from ' + rt + '. Use a public HTTPS tunnel (such as Cloudflare Tunnel) or choose Ollama Cloud / a hosted provider.';
+    }
+  };
+
+  const renderOllamaPresets = () => {
+    const wrap = el('ollamaPresets');
+    const hint = el('ollamaSuggestionHint');
+    const guidance = metaState?.ollamaGuidance;
+    if (hint) {
+      hint.textContent = guidance?.suggestion || 'Use http://localhost:11434 on Node, http://ollama:11434 with Docker Compose, or a public HTTPS tunnel on Workers.';
+    }
+    if (!wrap) return;
+    wrap.innerHTML = '';
+    const presets = Array.isArray(guidance?.presets) ? guidance.presets : [];
+    presets.forEach((preset) => {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'pill';
+      btn.textContent = preset.label + ' (' + preset.baseUrl + ')';
+      btn.onclick = () => {
+        el('aiBaseUrl').value = preset.baseUrl;
+        updateBaseUrlWarning();
+        markDirty();
+      };
+      wrap.appendChild(btn);
+    });
+  };
+
   const switchAiCredentials = (selected) => {
     const notes = [];
-    if (selected.requiresApiKey) {
+    if (selected.requiresApiKey || selected.supportsApiKey) {
       const previousOwner = aiKeyOwner;
       if (previousOwner) aiKeyDrafts[previousOwner] = { key: el('aiApiKey').value, baseUrl: el('aiBaseUrl').value };
       const draft = aiKeyDrafts[selected.id];
@@ -244,6 +298,7 @@ export const settingsClientScript = `
     el('aiBaseUrl').value = preset.baseUrl;
     el('aiModels').value = preset.model;
     aiModelsDirty = true;
+    if (typeof renderOrderedModels === 'function') renderOrderedModels();
     if (aiSavedKey && aiSavedOwner === 'openai' && !el('aiApiKey').value && comparableUrl(preset.baseUrl) === comparableUrl(aiSavedBaseUrl)) {
       el('aiApiKey').value = aiSavedKey;
       noteAiKeyInput();
@@ -267,13 +322,98 @@ export const settingsClientScript = `
     });
   };
 
+  const ENV_KEY_BY_PROVIDER = {
+    openai: { flag: 'openai', name: 'OPENAI_API_KEY' },
+    anthropic: { flag: 'anthropic', name: 'ANTHROPIC_API_KEY' },
+    gemini: { flag: 'gemini', name: 'GEMINI_API_KEY' },
+    'ollama-cloud': { flag: 'ollamaCloud', name: 'OLLAMA_API_KEY' }
+  };
+
+  const updateEnvKeyBadge = () => {
+    const badge = el('envAiKeyBadge');
+    if (!badge) return;
+    const provider = el('aiProvider').value;
+    const entry = Object.prototype.hasOwnProperty.call(ENV_KEY_BY_PROVIDER, provider) ? ENV_KEY_BY_PROVIDER[provider] : null;
+    const hasKey = Boolean(entry && metaState?.envAiKeys && metaState.envAiKeys[entry.flag]);
+    badge.classList.toggle('hidden', !hasKey);
+    if (hasKey && entry) {
+      badge.textContent = 'Environment key detected (' + entry.name + ') — value is hidden.';
+    }
+  };
+
+  const updateAiDetectionUi = () => {
+    const step = el('qsStepAi');
+    const num = el('qsNumAi');
+    const status = el('qsAiStatus');
+    const cfgBtn = el('qsAiConfigureBtn');
+    const ollamaBtn = el('qsUseDetectedOllamaBtn');
+    const det = metaState?.aiDetection;
+    if (!step || !status) return;
+    const configured = Boolean(metaState?.hasSavedAiProvider || det?.configured);
+    step.classList.toggle('done', configured);
+    if (num) num.textContent = configured ? '✓' : '!';
+    status.textContent = det?.label || (configured ? 'AI provider configured.' : 'No AI provider detected yet. Choose one in AI Configuration.');
+    if (cfgBtn) cfgBtn.classList.toggle('hidden', configured);
+    if (ollamaBtn) {
+      const showOllama = !metaState?.hasSavedAiProvider && det?.source === 'local_ollama' && Boolean(det.baseUrl);
+      ollamaBtn.classList.toggle('hidden', !showOllama);
+      if (showOllama) {
+        ollamaBtn.onclick = () => {
+          el('aiProvider').value = 'ollama';
+          updateProviderFields(true);
+          el('aiBaseUrl').value = det.baseUrl;
+          updateBaseUrlWarning();
+          if (Array.isArray(det.models) && det.models.length > 0) {
+            el('aiModels').value = det.models[0];
+            aiModelsDirty = true;
+            if (typeof renderOrderedModels === 'function') renderOrderedModels();
+            updateModelsHint();
+          }
+          if (el('aiConfigSection')) el('aiConfigSection').open = true;
+          markDirty();
+        };
+      }
+    }
+    if (cfgBtn) {
+      cfgBtn.onclick = () => {
+        if (el('aiConfigSection')) el('aiConfigSection').open = true;
+        el('aiProvider').scrollIntoView?.({ behavior: 'smooth', block: 'center' });
+        el('aiProvider').focus?.();
+      };
+    }
+    updateEnvKeyBadge();
+  };
+
+  const probeLocalOllamaIfNeeded = async () => {
+    if (metaState?.hasSavedAiProvider) return;
+    if (metaState?.aiDetection?.source !== 'none') return;
+    if (metaState?.runtime !== 'node') return;
+    try {
+      const res = await apiCall('/test/ai/detect', { method: 'GET' });
+      if (res.ok && res.data?.detection) {
+        metaState.aiDetection = res.data.detection;
+        if (res.data.envAiKeys) metaState.envAiKeys = res.data.envAiKeys;
+        updateAiDetectionUi();
+      }
+    } catch {
+      void 0;
+    }
+  };
+
   const updateProviderFields = (autoSwitchDefaults = false) => {
     const nextId = el('aiProvider').value;
     const selected = providerCatalog.find((p) => p.id === nextId);
     el('gatewayWrap').classList.toggle('hidden', !selected?.supportsGateway);
     el('baseUrlWrap').classList.toggle('hidden', !selected?.supportsBaseUrl);
-    el('apiKeyWrap').classList.toggle('hidden', !selected?.requiresApiKey);
+    el('apiKeyWrap').classList.toggle('hidden', !(selected?.requiresApiKey || selected?.supportsApiKey));
+    if (el('apiKeyLabel')) {
+      el('apiKeyLabel').textContent = selected?.requiresApiKey ? 'API Key:' : 'API Key (optional for local/LAN hosts):';
+    }
     el('openaiPresetsWrap').classList.toggle('hidden', nextId !== 'openai');
+    if (el('ollamaPresetsWrap')) el('ollamaPresetsWrap').classList.toggle('hidden', nextId !== 'ollama');
+    if (nextId === 'ollama') renderOllamaPresets();
+    updateBaseUrlWarning();
+    updateEnvKeyBadge();
     const linksEl = el('aiProviderLinks');
     if (linksEl) {
       const guide = typeof PROVIDER_GUIDES !== 'undefined' && Object.prototype.hasOwnProperty.call(PROVIDER_GUIDES, nextId)
@@ -297,6 +437,7 @@ export const settingsClientScript = `
       if (isDefaultModel) {
         el('aiModels').value = '';
         aiModelsDirty = true;
+        if (typeof renderOrderedModels === 'function') renderOrderedModels();
       }
       switchAiCredentials(selected);
       updateRetiredNote();
@@ -427,6 +568,7 @@ export const settingsClientScript = `
     loadAiFields(s);
     el('aiGatewayId').value = s.aiGatewayId || '';
     el('aiTemperature').value = s.aiTemperature ?? 0.1;
+    if (el('aiFailureMode')) el('aiFailureMode').value = s.aiFailureMode || 'retry';
     el('sensitivity').value = s.sensitivity || 'balanced';
     el('maxBodyLength').value = s.maxBodyLength || 2000;
     el('urgencyPrompt').value = s.urgencyPrompt || '';
@@ -458,6 +600,7 @@ export const settingsClientScript = `
     isDirty = false;
     setSaveStatus('All changes saved');
     updateQuickStart();
+    updateAiDetectionUi();
   };
 
   const buildSettingsPayload = () => ({
@@ -467,6 +610,7 @@ export const settingsClientScript = `
     aiGatewayId: el('aiGatewayId').value,
     ...buildAiCredentialFields(),
     aiTemperature: Number(el('aiTemperature').value),
+    ...(el('aiFailureMode')?.value ? { aiFailureMode: el('aiFailureMode').value } : {}),
     sensitivity: el('sensitivity').value,
     maxBodyLength: Number(el('maxBodyLength').value),
     summarize: el('summarize').checked,
@@ -572,6 +716,7 @@ export const settingsClientScript = `
   };
 
   bindPipelineTests();
+  if (typeof bindAiControls === 'function') bindAiControls();
   if (typeof bindUpdateControls === 'function') bindUpdateControls();
   if (typeof bindSourceControls === 'function') bindSourceControls();
   el('toggleAuthDrawer').onclick = () => el('authDrawer').classList.toggle('hidden');
@@ -614,12 +759,14 @@ export const settingsClientScript = `
   });
 
   el('aiApiKey').oninput = () => { noteAiKeyInput(); markDirty(); };
-  el('aiModels').oninput = () => { aiModelsDirty = true; updateModelsHint(); updateRetiredNote(); markDirty(); };
+  el('aiBaseUrl').oninput = () => { updateBaseUrlWarning(); markDirty(); };
+  el('aiModels').oninput = () => { aiModelsDirty = true; if (typeof renderOrderedModels === 'function') renderOrderedModels(); updateModelsHint(); updateRetiredNote(); markDirty(); };
   el('aiProvider').onchange = () => { updateProviderFields(true); markDirty(); };
   el('useDefaultModels').onclick = () => {
     const p = providerCatalog.find((item) => item.id === el('aiProvider').value);
     el('aiModels').value = '';
     aiModelsDirty = true;
+    if (typeof renderOrderedModels === 'function') renderOrderedModels();
     if (p?.defaultBaseUrl && !el('aiBaseUrl').value) el('aiBaseUrl').value = p.defaultBaseUrl;
     updateModelsHint();
     updateRetiredNote();
@@ -735,5 +882,6 @@ export const settingsClientScript = `
     }
     if (loaded && typeof loadUpdateStatus === 'function') loadUpdateStatus(false);
     if (loaded && typeof loadEmailSources === 'function') loadEmailSources();
+    if (loaded) probeLocalOllamaIfNeeded();
   });
 `;

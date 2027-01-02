@@ -8,6 +8,7 @@ import { settingsUpdateScript } from "./updateScript.js";
 import { settingsVaultSetupScript } from "./vaultSetupScript.js";
 import { settingsSourceGuidesScript } from "./sourceGuidesScript.js";
 import { settingsSourcesScript } from "./sourcesScript.js";
+import { settingsAiControlsScript } from "./aiControlsScript.js";
 import { settingsClientScript } from "./clientScript.js";
 
 export const settingsHtml = `<!DOCTYPE html>
@@ -57,6 +58,14 @@ export const settingsHtml = `<!DOCTYPE html>
   <div id="settingsArea" class="hidden">
     <section id="quickStartCard" class="section quick-start">
       <h2>Quick Start</h2>
+      <div class="step" id="qsStepAi">
+        <div class="step-head"><span class="step-num" id="qsNumAi">★</span> AI provider setup</div>
+        <div class="hint" id="qsAiStatus">Checking AI provider configuration...</div>
+        <div class="btn-bar">
+          <button type="button" class="secondary small hidden" id="qsAiConfigureBtn">Configure AI Provider</button>
+          <button type="button" class="small hidden" id="qsUseDetectedOllamaBtn">Use Local Ollama</button>
+        </div>
+      </div>
       <div class="step" id="qsStep1">
         <div class="step-head"><span class="step-num" id="qsNum1">1</span> Add a push notification channel</div>
         <div class="hint" id="envPushoverNote">Pick a channel to get urgent email alerts on your phone:</div>
@@ -426,8 +435,28 @@ export const settingsHtml = `<!DOCTYPE html>
           <label>Quick Host Presets:</label>
           <div class="preset-pills" id="openaiPresets"></div>
         </div>
-        <label>Models (comma-separated fallback order):</label>
-        <input type="text" id="aiModels" placeholder="Leave blank to use recommended models">
+        <div id="ollamaPresetsWrap" class="hidden">
+          <label>Ollama Address Suggestions:</label>
+          <div class="hint" id="ollamaSuggestionHint"></div>
+          <div class="preset-pills" id="ollamaPresets"></div>
+        </div>
+        <div class="btn-bar">
+          <button type="button" id="testAiConnectionBtn">Test Connection</button>
+          <button type="button" class="secondary small" id="loadAiModelsBtn">Load Available Models</button>
+        </div>
+        <div id="aiConnectionResult"></div>
+        <label>Models (fallback order):</label>
+        <div id="aiModelList" class="model-list"></div>
+        <div class="inline-row" style="margin-top:6px;">
+          <input type="text" id="aiModelPickerInput" list="aiModelSuggestions" placeholder="Search loaded models or type a model name">
+          <button type="button" class="secondary small" id="addAiModelBtn">Add Model</button>
+        </div>
+        <datalist id="aiModelSuggestions"></datalist>
+        <div id="aiModelListResult"></div>
+        <details class="sub-details">
+          <summary>Manual comma-separated list</summary>
+          <input type="text" id="aiModels" placeholder="Leave blank to use recommended models">
+        </details>
         <div class="hint" id="aiModelsHint"></div>
         <button type="button" class="secondary small" id="useDefaultModels">Use Recommended Models</button>
         <div id="gatewayWrap">
@@ -437,14 +466,24 @@ export const settingsHtml = `<!DOCTYPE html>
         <div id="baseUrlWrap" class="hidden">
           <label>API Base URL:</label>
           <input type="text" id="aiBaseUrl" placeholder="https://api.openai.com/v1">
+          <div id="aiBaseUrlWarning" class="test-result warn hidden"></div>
         </div>
         <div id="apiKeyWrap" class="hidden">
-          <label>API Key:</label>
+          <label id="apiKeyLabel">API Key:</label>
+          <div class="hint hidden" id="envAiKeyBadge"></div>
           <input type="password" id="aiApiKey" placeholder="Provider API Key (or set via env secret)">
         </div>
         <div class="row">
           <div><label>Temperature:</label><input type="number" step="0.1" min="0" max="2" id="aiTemperature"></div>
           <div><label>Max Body Characters:</label><input type="number" min="200" max="20000" id="maxBodyLength"></div>
+          <div>
+            <label for="aiFailureMode">When AI is unavailable:</label>
+            <select id="aiFailureMode">
+              <option value="retry">Retry later (default — keep mail pending)</option>
+              <option value="rules_only">Rules only (skip unclassified mail)</option>
+              <option value="low_priority">Send unclassified mail as low priority</option>
+            </select>
+          </div>
         </div>
       </div>
     </details>
@@ -602,6 +641,7 @@ ${settingsUpdateScript}
 ${settingsVaultSetupScript}
 ${settingsSourceGuidesScript}
 ${settingsSourcesScript}
+${settingsAiControlsScript}
 ${settingsClientScript}</script>
 </body>
 </html>`;

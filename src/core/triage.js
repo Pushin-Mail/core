@@ -6,7 +6,9 @@ import { composePrompt, normalizePromptProfile, renderLegacyPrompt } from "./pro
 import { normalizeHooks, resolveTenantContext, runLifecycleHook, tenantScopeKey } from "./context.js";
 import { buildEmailTitle, buildFooterLines, buildMetadataLines, composeBoundedMessage, truncateText } from "./notification-format.js";
 import { getErrorMessage } from "./errors.js";
+import { collectEnvAiSecrets, recordAiFailure, recordAiRecovery } from "./ai-outage.js";
 import { getDecisionEscalationReason, normalizeDecisionOutput } from "../providers/decision.js";
+import { classifyAiError, isUnusableModelOutput, redactAiSecrets } from "../providers/errors.js";
 
 const isValidTriage = (obj, requireSummary = true) => (
   obj !== null && obj !== undefined && typeof obj.is_urgent === "boolean" && typeof obj.account_type === "string"
@@ -114,7 +116,7 @@ async function applyDedupe(input, tenant, dedupeStore, dryRun) {
 }
 
 function buildResult(fields) {
-  const { triage, usedModel, provider, source, matchedRule, matchedCategory, suppressed, suppressedByCooldown, deduplicated, shouldSummarize, errors, startedAt, tenant, cascade } = fields;
+  const { triage, usedModel, provider, source, matchedRule, matchedCategory, suppressed, suppressedByCooldown, deduplicated, shouldSummarize, errors, startedAt, tenant, cascade, fallbackMode, aiError } = fields;
   const meta = {
     model: usedModel, provider, source, matchedRule,
     suppressedByQuietHours: suppressed, suppressedByCooldown, deduplicated,
@@ -124,6 +126,8 @@ function buildResult(fields) {
     fallbackAttempts: errors.length, durationMs: Date.now() - startedAt, tenant
   };
   if (cascade) meta.cascade = cascade;
+  if (fallbackMode) meta.fallbackMode = fallbackMode;
+  if (aiError) meta.aiError = aiError;
   return { ...triage, _meta: meta };
 }
 
@@ -189,14 +193,15 @@ async function runDecisionStage(env, settings, decisionText, activeProfile, opti
   }
 }
 
-const isUnusableOutput = (err) => err instanceof SyntaxError || /^(Empty response|Invalid JSON output|Unsupported response type|Output violated schema|Invalid account_type|Malformed System One)/.test(getErrorMessage(err));
-
 async function runModelFallback(env, settings, prompt, useProfile, summarizeEnabled, activeProfile, customInvoker, errors, input) {
   let invokeModel = customInvoker;
   if (!invokeModel) {
     const { createModelInvoker } = await import("../providers/index.js");
     invokeModel = createModelInvoker({ ...settings, categorized: useProfile }, env);
   }
+  const providerId = settings?.aiProvider || env?.AI_PROVIDER || "cloudflare";
+  const secrets = collectEnvAiSecrets(env, settings);
+  const aiFailures = [];
   let retryable = false;
   let providerWide = false;
   const callOptions = { input, profile: activeProfile };
@@ -208,17 +213,23 @@ async function runModelFallback(env, settings, prompt, useProfile, summarizeEnab
       if (!VALID_ACCOUNT_TYPES.has(payload.account_type)) throw new Error(`Invalid account_type: ${payload.account_type}`);
       return { ...applyCategoryPolicy(payload, activeProfile, settings), usedModel: model };
     } catch (err) {
-      errors.push(`${model}: ${getErrorMessage(err)}`);
-      if (isUnusableOutput(err)) continue;
+      const safeMsg = redactAiSecrets(getErrorMessage(err), secrets);
+      const classified = classifyAiError(err, { provider: providerId, model, secrets });
+      aiFailures.push(classified);
+      errors.push(`${model}: ${safeMsg}`);
+      if (isUnusableModelOutput(err)) continue;
       retryable = true;
-      providerWide ||= !/error \((400|413|422)\)/.test(getErrorMessage(err));
+      providerWide ||= !/error \((400|413|422)\)/.test(safeMsg);
     }
   }
+  const lastFailure = aiFailures.at(-1) || classifyAiError(new Error("All models failed"), { provider: providerId, secrets });
   throw Object.assign(new Error(`All models failed. Details: ${errors.join(" | ")}`), {
     code: "ai_unavailable",
-    provider: settings?.aiProvider || "cloudflare",
+    provider: providerId,
     retryable,
-    providerWide
+    providerWide,
+    aiFailure: lastFailure,
+    aiFailures
   });
 }
 
@@ -286,6 +297,8 @@ export async function triageEnvelope(envelopeOrBatch, env, options = {}) {
     let source = "ai";
     let matchedRule = null;
     let matchedCategory = null;
+    let fallbackMode = "";
+    let aiError = null;
     const ruleVerdict = evaluatePreRules(input, settings);
     if (ruleVerdict) {
       matchedRule = ruleVerdict._ruleMatch;
@@ -311,16 +324,76 @@ export async function triageEnvelope(envelopeOrBatch, env, options = {}) {
           providerOverride = decisionStage.resolved.provider;
           source = "decision";
         } else {
-          ({ triage, matchedCategory, usedModel } = await runModelFallback(env, settings, prompt, useProfile, summarizeEnabled, activeProfile, options.invokeModel, errors, input));
+          try {
+            ({ triage, matchedCategory, usedModel } = await runModelFallback(env, settings, prompt, useProfile, summarizeEnabled, activeProfile, options.invokeModel, errors, input));
+          } catch (modelErr) {
+            const failureMode = settings.aiFailureMode || "retry";
+            const isAiUnavailable = Boolean(modelErr && typeof modelErr === "object" && "code" in modelErr && modelErr.code === "ai_unavailable");
+            if (dryRun || !isAiUnavailable || (failureMode !== "rules_only" && failureMode !== "low_priority")) {
+              throw modelErr;
+            }
+            if (options.trackOutage !== false) {
+              try {
+                await recordAiFailure(env, modelErr, settings, {
+                  tenant,
+                  now: nowMs,
+                  willRetry: false,
+                  dispatchNotifications: options.dispatchNotifications
+                });
+              } catch {
+                void 0;
+              }
+            }
+            fallbackMode = failureMode;
+            aiError = Object(modelErr).aiFailure || null;
+            source = "fallback";
+            providerOverride = String(Object(modelErr).provider || settings.aiProvider || "cloudflare");
+            usedModel = `fallback:${failureMode}`;
+            if (failureMode === "low_priority") {
+              triage = {
+                is_urgent: true,
+                account_type: "OTHER",
+                reason: "AI unavailable; sent as low priority.",
+                summary: "",
+                priority: 1,
+                category_id: null,
+                confidence: null
+              };
+            } else {
+              triage = {
+                is_urgent: false,
+                account_type: "OTHER",
+                reason: "AI unavailable; rules-only fallback skipped unclassified message.",
+                summary: "",
+                priority: 0,
+                category_id: null,
+                confidence: null
+              };
+            }
+          }
         }
       }
     }
 
-    const shouldSummarize = summarizeEnabled && Boolean(triage.summary && triage.summary.trim());
+    if (source === "ai" && !dryRun && options.trackOutage !== false) {
+      try {
+        await recordAiRecovery(env, settings.aiProvider || env?.AI_PROVIDER || "cloudflare", settings, {
+          tenant,
+          now: nowMs,
+          dispatchNotifications: options.dispatchNotifications
+        });
+      } catch {
+        void 0;
+      }
+    }
+
+    const shouldSummarize = source !== "fallback" && summarizeEnabled && Boolean(triage.summary && triage.summary.trim());
     const result = buildResult({
       triage, usedModel, provider: providerOverride || (source === "ai" ? (settings.aiProvider || "cloudflare") : source),
       source, matchedRule, matchedCategory, suppressed: false, suppressedByCooldown: false,
-      deduplicated: false, shouldSummarize, errors, startedAt, tenant, cascade: cascadeMeta
+      deduplicated: false, shouldSummarize, errors, startedAt, tenant, cascade: cascadeMeta,
+      fallbackMode: fallbackMode || undefined,
+      aiError: aiError || undefined
     });
     result._meta.suppressedByQuietHours = shouldSuppressForQuietHours(result, settings, nowDate);
     const tracker = options.cooldownTracker || options.conversationBuffer;
@@ -328,7 +401,8 @@ export async function triageEnvelope(envelopeOrBatch, env, options = {}) {
       result._meta.suppressedByCooldown = Boolean(tracker.shouldSuppressAlert(conversationKey, result.priority, nowMs)?.suppressed);
     }
     if (result.is_urgent && !dryRun && !result._meta.suppressedByQuietHours && !result._meta.suppressedByCooldown && options.dispatchNotifications) {
-      await dispatchWithHooks(env, options, ctx, input, result, settings, shouldSummarize, matchedCategory, hooks, conversationKey, nowMs);
+      const dispatchSettings = fallbackMode === "low_priority" ? { ...settings, defaultPriority: -1, defaultSound: "none" } : settings;
+      await dispatchWithHooks(env, options, ctx, input, result, dispatchSettings, shouldSummarize, matchedCategory, hooks, conversationKey, nowMs);
     }
     const hookAfter = await runLifecycleHook(hooks, "afterTriage", [ctx, input, result]);
     return hookAfter && typeof hookAfter === "object" ? hookAfter : result;

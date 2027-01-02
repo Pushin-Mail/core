@@ -1,9 +1,13 @@
 import { parseEmail } from "../core/parse-email.js";
 import { runTriage, triageEnvelope } from "../core/triage.js";
 import { normalizeInboundMessagePayload } from "../core/inbound-message.js";
-import { dispatchNotifications, getNotificationTargets, getSettings } from "../core/settings.js";
+import { dispatchNotifications, getNotificationTargets, getSettings, hasStoredAiProvider } from "../core/settings.js";
+import { detectEnvAiKeys, detectInitialAiProvider } from "../core/ai-detect.js";
+import { detectRuntime } from "../core/update-adapters.js";
 import { sendTestToTarget, fetchTelegramChats } from "../notifiers/index.js";
 import { getErrorMessage, getErrorStatusCode } from "../core/errors.js";
+import { normalizeAiFailure } from "../core/ai-outage.js";
+import { listProviderModels, resolveUnsavedAiConfig, testProviderConnection } from "../providers/probe.js";
 import { authorizeRequest, jsonResponse } from "./auth.js";
 import { readEmailPayload } from "./inbound.js";
 
@@ -31,6 +35,11 @@ async function extractTestEmail(request, maxBodyLength) {
     return { from: "Unknown Sender", to: "", replyTo: "", subject: "(No Subject)", body: "", date: "", messageId: "" };
   }
   return parseEmail(payload, { maxBodyLength });
+}
+
+function aiErrorResponse(err, settings, env) {
+  const aiError = normalizeAiFailure(err, settings, env);
+  return jsonResponse({ status: "error", error: aiError.summary, aiError }, 502);
 }
 
 export async function handleTestRoute(request, env) {
@@ -61,7 +70,7 @@ export async function handleTestRoute(request, env) {
       });
       return jsonResponse(result);
     } catch (err) {
-      return jsonResponse({ status: "error", error: getErrorMessage(err) }, 502);
+      return aiErrorResponse(err, settings, env);
     }
   }
 
@@ -89,8 +98,46 @@ export async function handleTestRoute(request, env) {
       });
       return jsonResponse(result);
     } catch (err) {
-      return jsonResponse({ status: "error", error: getErrorMessage(err) }, 502);
+      return aiErrorResponse(err, settings, env);
     }
+  }
+
+  if (url.pathname === "/test/ai/detect" && (request.method === "GET" || request.method === "POST")) {
+    const savedProvider = await hasStoredAiProvider(env, tenant);
+    const detection = savedProvider
+      ? { configured: true, provider: (await getSettings(env, tenant)).aiProvider, source: "saved", label: "Using saved AI provider." }
+      : await detectInitialAiProvider(env, { probeLocal: true });
+    return jsonResponse({
+      hasSavedAiProvider: savedProvider,
+      runtime: detectRuntime(env),
+      envAiKeys: detectEnvAiKeys(env),
+      detection
+    }, 200, { "Cache-Control": "no-store" });
+  }
+
+  if (url.pathname === "/test/ai/connection" && request.method === "POST") {
+    const settings = await getSettings(env, tenant);
+    const body = await parseOptionalObjectBody(request);
+    const config = resolveUnsavedAiConfig(body, settings, env);
+    if ("error" in config) {
+      return jsonResponse({ ok: false, status: "error", error: config.error }, config.status || 400, { "Cache-Control": "no-store" });
+    }
+    const result = await testProviderConnection(config, env);
+    const { status, ...payload } = result;
+    return jsonResponse(payload, status, { "Cache-Control": "no-store" });
+  }
+
+  if (url.pathname === "/test/ai/models" && request.method === "POST") {
+    const settings = await getSettings(env, tenant);
+    const body = await parseOptionalObjectBody(request);
+    const config = resolveUnsavedAiConfig(body, settings, env);
+    if ("error" in config) {
+      return jsonResponse({ ok: false, status: "error", error: config.error }, config.status || 400, { "Cache-Control": "no-store" });
+    }
+    const result = await listProviderModels(config);
+    const status = result.ok ? 200 : (result.status || 502);
+    const { status: _s, ...payload } = result;
+    return jsonResponse(payload, status, { "Cache-Control": "no-store" });
   }
 
   if (url.pathname === "/test/ai") {
@@ -106,7 +153,7 @@ export async function handleTestRoute(request, env) {
       });
       return jsonResponse(result);
     } catch (err) {
-      return jsonResponse({ status: "error", error: getErrorMessage(err) }, 502);
+      return aiErrorResponse(err, settings, env);
     }
   }
 

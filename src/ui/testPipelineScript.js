@@ -33,6 +33,31 @@ export const settingsTestPipelineScript = `
     bodyText: el('msgBody').value
   });
 
+  const focusAiField = (fieldId) => {
+    const section = el('aiConfigSection');
+    if (section) section.open = true;
+    const target = fieldId ? el(fieldId) : null;
+    if (target) {
+      target.scrollIntoView?.({ behavior: 'smooth', block: 'center' });
+      target.focus?.();
+    }
+  };
+
+  const showTestResponse = (containerId, label, res, options = {}) => {
+    if (!res.ok && res.data?.aiError && typeof renderAiErrorBox === 'function') {
+      const container = el(containerId);
+      renderAiErrorBox(container, res.data.aiError, res.data.error || res.data.message || String(res.status), {
+        label,
+        replace: Boolean(options.replace),
+        onFix: focusAiField
+      });
+      return;
+    }
+    const passed = options.requireDispatch ? (res.ok && !didDispatchFail(res)) : res.ok;
+    if (options.replace) el(containerId).innerHTML = '';
+    showResult(containerId, formatVerdict(label, res), passed);
+  };
+
   const bindPipelineTests = () => {
     el('quickVerifyBtn').onclick = () => withButtonLoading(el('quickVerifyBtn'), 'Saving & testing...', async () => {
       const saved = await saveAllSettings(null);
@@ -42,9 +67,7 @@ export const settingsTestPipelineScript = `
       const body = { sender: 'ceo@company.com', to: 'you@company.com', subject: 'Re: Quick deploy test — approval needed', body: 'Please review and reply before 5pm today.' };
       const res = await apiCall(endpoint, { method: 'POST', body: JSON.stringify(body) });
       const passed = res.ok && !didDispatchFail(res);
-      const box = el('quickVerifyResult');
-      box.innerHTML = '';
-      showResult('quickVerifyResult', formatVerdict(hasTargets ? 'Quick Test (AI + Push)' : 'Quick Test (AI Dry Run)', res), passed);
+      showTestResponse('quickVerifyResult', hasTargets ? 'Quick Test (AI + Push)' : 'Quick Test (AI Dry Run)', res, { replace: true, requireDispatch: true });
       if (passed) markTested();
     });
 
@@ -80,23 +103,23 @@ export const settingsTestPipelineScript = `
     el('testAI').onclick = () => withButtonLoading(el('testAI'), 'Testing AI...', async () => {
       const body = { sender: el('testSender').value, to: el('testTo').value, subject: el('testSubject').value, body: el('testBody').value };
       const res = await apiCall('/test/ai', { method: 'POST', body: JSON.stringify(body) });
-      showResult('testResults', formatVerdict('AI Dry Run', res), res.ok);
+      showTestResponse('testResults', 'AI Dry Run', res);
       if (res.ok) markTested();
     });
     el('testInbound').onclick = () => withButtonLoading(el('testInbound'), 'Sending...', async () => {
       const body = { sender: el('testSender').value, to: el('testTo').value, subject: el('testSubject').value, body: el('testBody').value };
       const res = await apiCall('/test/inbound', { method: 'POST', body: JSON.stringify(body) });
       const passed = res.ok && !didDispatchFail(res);
-      showResult('testResults', formatVerdict('Full Inbound', res), passed);
+      showTestResponse('testResults', 'Full Inbound', res, { requireDispatch: true });
       if (passed) markTested();
     });
     el('testMessageDry').onclick = () => withButtonLoading(el('testMessageDry'), 'Testing...', async () => {
       const res = await apiCall('/test/message', { method: 'POST', body: JSON.stringify(buildTestMessagePayload(true)) });
-      showResult('testResults', formatVerdict('Message Dry Run', res), res.ok);
+      showTestResponse('testResults', 'Message Dry Run', res);
     });
     el('testMessageFull').onclick = () => withButtonLoading(el('testMessageFull'), 'Sending...', async () => {
       const res = await apiCall('/test/message', { method: 'POST', body: JSON.stringify(buildTestMessagePayload(false)) });
-      showResult('testResults', formatVerdict('Message Full Pipeline', res), res.ok && !didDispatchFail(res));
+      showTestResponse('testResults', 'Message Full Pipeline', res, { requireDispatch: true });
     });
   };
 `;

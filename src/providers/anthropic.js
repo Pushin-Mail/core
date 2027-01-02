@@ -1,5 +1,6 @@
 import { parseModelJson, resolveAiTimeoutMs, withAiTimeout } from "./utils.js";
 import { isLegacyClaudeModel } from "./models.js";
+import { buildProviderHttpError } from "./errors.js";
 
 export async function invokeAnthropic(env, model, prompt, options = {}) {
   const apiKey = options.apiKey || env?.ANTHROPIC_API_KEY;
@@ -9,6 +10,7 @@ export async function invokeAnthropic(env, model, prompt, options = {}) {
 
   const baseUrl = (options.baseUrl || "https://api.anthropic.com/v1").replace(/\/$/, "");
   const endpoint = `${baseUrl}/messages`;
+  const fetchFn = typeof options.fetch === "function" ? options.fetch : globalThis.fetch;
   const tuning = isLegacyClaudeModel(model)
     ? {
       max_tokens: Number(options.maxTokens) || 512,
@@ -16,7 +18,7 @@ export async function invokeAnthropic(env, model, prompt, options = {}) {
     }
     : { max_tokens: Number(options.maxTokens) || 4096, output_config: { effort: "low" } };
   return withAiTimeout(resolveAiTimeoutMs(options.timeoutMs, baseUrl), async (signal) => {
-    const res = await fetch(endpoint, {
+    const res = await fetchFn(endpoint, {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
@@ -32,7 +34,7 @@ export async function invokeAnthropic(env, model, prompt, options = {}) {
     });
 
     if (!res.ok) {
-      throw new Error(`Anthropic error (${res.status}): ${await res.text()}`);
+      throw buildProviderHttpError("Anthropic", res.status, await res.text(), [apiKey]);
     }
 
     const data = await res.json();

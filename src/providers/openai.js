@@ -1,6 +1,7 @@
 import { parseModelJson, resolveAiTimeoutMs, withAiTimeout } from "./utils.js";
 import { isOpenAIReasoningModel } from "./models.js";
 import { UNKNOWN_KEY_ORIGIN, isKeylessBaseUrl, openAIKeyOrigin, resolveOpenAIBaseUrl } from "./hosts.js";
+import { buildProviderHttpError } from "./errors.js";
 
 export async function invokeOpenAI(env, model, prompt, options = {}) {
   const baseUrl = resolveOpenAIBaseUrl(env, options.baseUrl).replace(/\/$/, "");
@@ -37,8 +38,9 @@ export async function invokeOpenAI(env, model, prompt, options = {}) {
   }
 
   const endpoint = baseUrl.endsWith("/chat/completions") ? baseUrl : `${baseUrl}/chat/completions`;
+  const fetchFn = typeof options.fetch === "function" ? options.fetch : globalThis.fetch;
   return withAiTimeout(resolveAiTimeoutMs(options.timeoutMs, baseUrl), async (signal) => {
-    let res = await fetch(endpoint, {
+    let res = await fetchFn(endpoint, {
       method: "POST",
       headers,
       body: JSON.stringify({ ...baseBody, response_format: { type: "json_object" } }),
@@ -49,19 +51,19 @@ export async function invokeOpenAI(env, model, prompt, options = {}) {
       const errText = await res.text();
       if (signal.aborted) throw new Error("Request aborted");
       if (errText.includes("response_format")) {
-        res = await fetch(endpoint, {
+        res = await fetchFn(endpoint, {
           method: "POST",
           headers,
           body: JSON.stringify(baseBody),
           signal
         });
       } else {
-        throw new Error(`OpenAI-compatible error (${res.status}): ${errText}`);
+        throw buildProviderHttpError("OpenAI-compatible", res.status, errText, [apiKey]);
       }
     }
 
     if (!res.ok) {
-      throw new Error(`OpenAI-compatible error (${res.status}): ${await res.text()}`);
+      throw buildProviderHttpError("OpenAI-compatible", res.status, await res.text(), [apiKey]);
     }
 
     const data = await res.json();
