@@ -407,7 +407,7 @@ export const settingsHtml = `<!DOCTYPE html>
             <option value="balanced">Balanced (silent &gt;= 92%, alert &gt;= 85%)</option>
             <option value="aggressive">Aggressive (silent &gt;= 88%, alert &gt;= 78%)</option>
           </select>
-          <span class="hint">Checked with Clef-flash on a small sample. Other decision models may save less or make more mistakes.</span>
+          <div class="hint">Checked with Clef-flash on a small sample. Other decision models may save less or make more mistakes.</div>
         </div>
       </div>
       <div id="cascadeServerFields" class="hidden">

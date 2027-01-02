@@ -208,7 +208,7 @@ For prompt alerts on iPhone, also set `upstream-base-url: "https://ntfy.sh"` in 
     pip install "opendecider[serve]"
     opendecider serve --model manjunathshiva/opendecider-nano --host 127.0.0.1 --port 8011
     ```
-    Then select **Self-hosted System One server** in `/settings` with URL `http://127.0.0.1:8011` and model `opendecider-nano`. If Pushin Mail runs in Docker, `127.0.0.1` means the container itself: start the server with `--host 0.0.0.0` and use the computer's LAN address instead, such as `http://192.168.1.25:8011`. The server accepts requests without a key by default, so only do this on a network you trust.
+    Then select **Self-hosted System One server** in `/settings` with URL `http://127.0.0.1:8011` and model `opendecider-nano`. If Pushin Mail runs in Docker, `127.0.0.1` means the container itself: start the server on the computer's LAN address instead (such as `--host 192.168.1.25`) and use that address in `/settings` (`http://192.168.1.25:8011`). The server accepts requests without a key by default, so only do this on a network you trust.
 - **Changing AI provider:** A saved API key is only used with the provider and host it was entered for, so enter the new provider's key when you switch.
 - **Cloudflare live logs:** Run `npm run tail` to stream Worker errors and logs (`observability` is enabled in `wrangler.jsonc`).
 - **Backups:** Export settings via `GET /settings/export` before major changes and restore via `POST /settings/import`. For self-hosted Node.js/Docker, back up your `DATA_FILE` or `SQLITE_FILE` with restricted filesystem permissions.
