@@ -4,6 +4,7 @@ import { normalizeInboundMessagePayload } from "../core/inbound-message.js";
 import { dispatchNotifications, getNotificationTargets, getSettings } from "../core/settings.js";
 import { sendTestToTarget, fetchTelegramChats } from "../notifiers/index.js";
 import { getErrorMessage, getErrorStatusCode } from "../core/errors.js";
+import { normalizeAiFailure } from "../core/ai-outage.js";
 import { authorizeRequest, jsonResponse } from "./auth.js";
 import { readEmailPayload } from "./inbound.js";
 
@@ -31,6 +32,11 @@ async function extractTestEmail(request, maxBodyLength) {
     return { from: "Unknown Sender", to: "", replyTo: "", subject: "(No Subject)", body: "", date: "", messageId: "" };
   }
   return parseEmail(payload, { maxBodyLength });
+}
+
+function aiErrorResponse(err, settings, env) {
+  const aiError = normalizeAiFailure(err, settings, env);
+  return jsonResponse({ status: "error", error: aiError.summary, aiError }, 502);
 }
 
 export async function handleTestRoute(request, env) {
@@ -61,7 +67,7 @@ export async function handleTestRoute(request, env) {
       });
       return jsonResponse(result);
     } catch (err) {
-      return jsonResponse({ status: "error", error: getErrorMessage(err) }, 502);
+      return aiErrorResponse(err, settings, env);
     }
   }
 
@@ -89,7 +95,7 @@ export async function handleTestRoute(request, env) {
       });
       return jsonResponse(result);
     } catch (err) {
-      return jsonResponse({ status: "error", error: getErrorMessage(err) }, 502);
+      return aiErrorResponse(err, settings, env);
     }
   }
 
@@ -106,7 +112,7 @@ export async function handleTestRoute(request, env) {
       });
       return jsonResponse(result);
     } catch (err) {
-      return jsonResponse({ status: "error", error: getErrorMessage(err) }, 502);
+      return aiErrorResponse(err, settings, env);
     }
   }
 

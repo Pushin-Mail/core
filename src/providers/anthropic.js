@@ -1,5 +1,6 @@
 import { parseModelJson, resolveAiTimeoutMs, withAiTimeout } from "./utils.js";
 import { isLegacyClaudeModel } from "./models.js";
+import { buildProviderHttpError } from "./errors.js";
 
 export async function invokeAnthropic(env, model, prompt, options = {}) {
   const apiKey = options.apiKey || env?.ANTHROPIC_API_KEY;
@@ -32,7 +33,7 @@ export async function invokeAnthropic(env, model, prompt, options = {}) {
     });
 
     if (!res.ok) {
-      throw new Error(`Anthropic error (${res.status}): ${await res.text()}`);
+      throw buildProviderHttpError("Anthropic", res.status, await res.text(), [apiKey]);
     }
 
     const data = await res.json();

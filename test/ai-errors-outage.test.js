@@ -1,0 +1,293 @@
+import { test, afterEach } from "node:test";
+import assert from "node:assert/strict";
+import { classifyAiError, redactAiSecrets, invokeOpenAI, invokeAnthropic, invokeGemini } from "../src/providers/index.js";
+import { recordAiFailure, recordAiRecovery, getAiOutageState } from "../src/core/ai-outage.js";
+import { triageEnvelope, runTriage } from "../src/core/triage.js";
+import { getSettings, saveSettings } from "../src/core/settings.js";
+import { createMemoryStore } from "../src/core/store.js";
+import { handleRequest } from "../src/app.js";
+import { notifyFailure } from "../src/routes/inbound.js";
+import { syncEmailSource } from "../src/core/email-sync.js";
+import { listEmailSources, upsertEmailSource } from "../src/core/email-sources.js";
+import { createDeferrableCursorStore, createStoreBackedSyncCursorStore } from "../src/core/sync-stores.js";
+
+const realFetch = globalThis.fetch;
+afterEach(() => {
+  globalThis.fetch = realFetch;
+});
+
+const tenant = { orgId: "default", userId: "default", accountId: "default" };
+const verdict = '{"is_urgent":false,"account_type":"OTHER","reason":"ok","summary":"fine"}';
+
+test("classifyAiError covers all 7 failure types across cloudflare, openai, anthropic, and gemini", () => {
+  const cases = [
+    ["cloudflare", "Cloudflare Workers AI binding (AI) is not configured", null, "unreachable"],
+    ["cloudflare", "AiError: You have run out of Unified Billing credits", null, "no_credit"],
+    ["cloudflare", "AiError: 10000: Authentication error", 401, "invalid_key"],
+    ["cloudflare", "AiError: 3040: Capacity temporarily exceeded, rate limit", 429, "rate_limited"],
+    ["cloudflare", "AiError: 4006: You have exceeded your daily free allocation", 429, "rate_limited"],
+    ["cloudflare", "AiError: 5007: No such model: @cf/missing/model", 404, "unknown_model"],
+    ["cloudflare", "Model timed out after 60000ms", null, "timed_out"],
+    ["cloudflare", "Invalid JSON output: not json", null, "invalid_output"],
+
+    ["openai", "OpenAI-compatible API key is required. Save a key for this host", null, "invalid_key"],
+    ["openai", "OpenAI-compatible error (401): Incorrect API key provided", 401, "invalid_key"],
+    ["openai", "OpenAI-compatible error (429): You exceeded your current quota (insufficient_quota)", 429, "no_credit"],
+    ["openai", "OpenAI-compatible error (402): Payment Required: insufficient credits", 402, "no_credit"],
+    ["openai", "OpenAI-compatible error (429): Rate limit reached for requests per minute", 429, "rate_limited"],
+    ["openai", "OpenAI-compatible error (404): The model `gpt-missing` does not exist", 404, "unknown_model"],
+    ["openai", "fetch failed: ECONNREFUSED 127.0.0.1:11434", null, "unreachable"],
+    ["openai", "Model timed out after 300000ms", null, "timed_out"],
+    ["openai", "Output violated schema: {}", null, "invalid_output"],
+
+    ["anthropic", "Anthropic API key is required", null, "invalid_key"],
+    ["anthropic", "Anthropic error (401): invalid x-api-key", 401, "invalid_key"],
+    ["anthropic", "Anthropic error (400): Your credit balance is too low to access the Anthropic API.", 400, "no_credit"],
+    ["anthropic", "Anthropic error (429): rate_limit_error", 429, "rate_limited"],
+    ["anthropic", "Anthropic error (529): overloaded_error", 529, "rate_limited"],
+    ["anthropic", "Anthropic error (404): not_found_error: model: claude-missing", 404, "unknown_model"],
+    ["anthropic", "Model timed out after 60000ms", null, "timed_out"],
+    ["anthropic", "Empty response from Anthropic provider", null, "invalid_output"],
+
+    ["gemini", "Gemini API key is required", null, "invalid_key"],
+    ["gemini", "Gemini error (400): API key not valid. Please pass a valid API key.", 400, "invalid_key"],
+    ["gemini", "Gemini error (403): PERMISSION_DENIED", 403, "invalid_key"],
+    ["gemini", "Gemini error (402): billing account is not active", 402, "no_credit"],
+    ["gemini", "Gemini error (429): RESOURCE_EXHAUSTED: Quota exceeded for quota metric", 429, "rate_limited"],
+    ["gemini", "Gemini error (404): models/gemini-missing is not found", 404, "unknown_model"],
+    ["gemini", "Model timed out after 60000ms", null, "timed_out"],
+    ["gemini", "Empty response from Gemini provider", null, "invalid_output"]
+  ];
+
+  for (const [provider, message, status, expectedType] of cases) {
+    const err = status ? Object.assign(new Error(message), { statusCode: status }) : new Error(message);
+    if (expectedType === "timed_out") err.name = "TimeoutError";
+    const info = classifyAiError(err, { provider, model: "test-model" });
+    assert.equal(info.type, expectedType, `${provider}: ${message}`);
+    assert.ok(info.summary.length > 0);
+    assert.ok(info.fixField);
+    assert.ok(info.fixLabel);
+  }
+});
+
+test("provider adapters and redactAiSecrets strip keys from error text", async () => {
+  const oaiKey = "sk-proj-secretOpenAIKeyValue999";
+  const antKey = "sk-ant-secretAnthropicKeyValue888";
+  const gemKey = "AIzaSySecretGeminiKeyValue77777";
+  const customKey = "my-custom-provider-token-1234";
+
+  globalThis.fetch = async (url) => {
+    const u = String(url);
+    if (u.includes("openai")) return new Response(`Bad key ${oaiKey} and ${customKey}`, { status: 401 });
+    if (u.includes("anthropic")) return new Response(`Invalid x-api-key: ${antKey}`, { status: 401 });
+    return new Response(`Rejected URL https://x.example?key=${gemKey}`, { status: 400 });
+  };
+
+  for (const [fn, key] of [
+    [() => invokeOpenAI({}, "m", "p", { apiKey: oaiKey }), oaiKey],
+    [() => invokeAnthropic({}, "m", "p", { apiKey: antKey }), antKey],
+    [() => invokeGemini({}, "m", "p", { apiKey: gemKey }), gemKey]
+  ]) {
+    await assert.rejects(fn, (err) => {
+      assert.equal(err.message.includes(key), false, `key leaked in ${err.message}`);
+      assert.match(err.message, /\[redacted\]/);
+      return true;
+    });
+  }
+
+  const scrubbed = redactAiSecrets(
+    `Bearer secret-bearer-123 https://a.test/v1?key=${gemKey} api_key=${customKey}`,
+    [customKey]
+  );
+  assert.equal(scrubbed.includes(gemKey), false);
+  assert.equal(scrubbed.includes(customKey), false);
+  assert.equal(scrubbed.includes("secret-bearer-123"), false);
+});
+
+test("diagnostics 502 responses include classified aiError without leaking keys", async () => {
+  const secretKey = "sk-proj-neverLeakThisDiagnosticKey123";
+  const store = createMemoryStore();
+  const env = { ADMIN_TOKEN: "adm", SETTINGS_STORE: store };
+  await saveSettings(env, { aiProvider: "openai", aiApiKey: secretKey, aiBaseUrl: "https://api.openai.com/v1" });
+
+  globalThis.fetch = async () => new Response(`Incorrect API key provided: ${secretKey}`, { status: 401 });
+
+  const res = await handleRequest(new Request("https://ex.com/test/ai", {
+    method: "POST",
+    headers: { "X-Admin-Token": "adm", "Content-Type": "application/json" },
+    body: JSON.stringify({ sender: "a@b.com", subject: "s", body: "b" })
+  }), env);
+  assert.equal(res.status, 502);
+  const json = await res.json();
+  assert.equal(json.status, "error");
+  assert.equal(json.aiError.type, "invalid_key");
+  assert.equal(json.aiError.fixField, "aiApiKey");
+  assert.equal(JSON.stringify(json).includes(secretKey), false);
+});
+
+test("long outage produces one alert across multiple messages, no extra writes, and one recovery alert", async () => {
+  const baseStore = createMemoryStore();
+  const writes = [];
+  const store = {
+    ...baseStore,
+    putJson: async (key, value, opts) => {
+      writes.push(key);
+      return baseStore.putJson(key, value, opts);
+    }
+  };
+  const env = { SETTINGS_STORE: store };
+  const settings = { aiProvider: "openai", aiModels: "gpt-6-luna", aiApiKey: "sk-long-secret-key", notifyOnError: true };
+  const alerts = [];
+  const dispatch = async (_env, payload) => { alerts.push(payload); };
+
+  const err1 = Object.assign(new Error("All models failed"), { code: "ai_unavailable", provider: "openai" });
+  const first = await recordAiFailure(env, err1, settings, { tenant, dispatchNotifications: dispatch });
+  assert.equal(first.alerted, true);
+  assert.equal(alerts.length, 1);
+  assert.match(alerts[0].title, /AI Provider Error/i);
+  assert.equal(alerts[0].message.includes("sk-long-secret-key"), false);
+  const writesAfterFirst = writes.length;
+  assert.equal(writesAfterFirst, 1);
+
+  for (let i = 0; i < 5; i++) {
+    const repeat = await recordAiFailure(env, err1, settings, { tenant, dispatchNotifications: dispatch });
+    assert.equal(repeat.alerted, false);
+    assert.equal(repeat.transitioned, false);
+  }
+  assert.equal(alerts.length, 1);
+  assert.equal(writes.length, writesAfterFirst);
+  assert.ok(await getAiOutageState(env, tenant));
+
+  const rec1 = await recordAiRecovery(env, "openai", settings, { tenant, dispatchNotifications: dispatch });
+  assert.equal(rec1.alerted, true);
+  assert.equal(alerts.length, 2);
+  assert.match(alerts[1].title, /AI Provider Recovered/i);
+  assert.equal(await getAiOutageState(env, tenant), null);
+
+  const writesAfterRecovery = writes.length;
+  const rec2 = await recordAiRecovery(env, "openai", settings, { tenant, dispatchNotifications: dispatch });
+  assert.equal(rec2.alerted, false);
+  assert.equal(writes.length, writesAfterRecovery);
+});
+
+test("notifyFailure alerts once for ai_unavailable inbound errors", async () => {
+  const store = createMemoryStore({
+    settings: {
+      aiProvider: "openai",
+      notifyOnError: true,
+      notificationTargets: [{ id: "t1", type: "ntfy", topic: "outage-test", enabled: true }]
+    }
+  });
+  const env = { SETTINGS_STORE: store };
+  const sent = [];
+  globalThis.fetch = async (url, init) => {
+    sent.push({ url: String(url), body: String(init?.body || "") });
+    return new Response(JSON.stringify({ ok: true }));
+  };
+  const aiErr = Object.assign(new Error("All models failed. Details: m: 503"), { code: "ai_unavailable", provider: "openai" });
+  await notifyFailure(env, "a@ex.com", "First", aiErr, tenant);
+  await notifyFailure(env, "b@ex.com", "Second", aiErr, tenant);
+  await notifyFailure(env, "c@ex.com", "Third", aiErr, tenant);
+  assert.equal(sent.length, 1);
+});
+
+test("aiFailureMode defaults to retry and supports rules_only and low_priority fallback", async () => {
+  const store = createMemoryStore();
+  const env = { SETTINGS_STORE: store };
+  assert.equal((await getSettings(env)).aiFailureMode, "retry");
+
+  await saveSettings(env, { aiFailureMode: "bogus" });
+  assert.equal((await getSettings(env)).aiFailureMode, "retry");
+
+  const failInvoker = async () => { throw Object.assign(new Error("Service unavailable"), { statusCode: 503 }); };
+
+  await assert.rejects(
+    () => runTriage("x@ex.com", "Hello", "Body", env, { settings: { aiProvider: "openai", aiModels: "m", aiFailureMode: "retry" }, invokeModel: failInvoker }),
+    (err) => err.code === "ai_unavailable"
+  );
+
+  const dispatches = [];
+  const rulesOnlyEnv = { SETTINGS_STORE: createMemoryStore() };
+  const rulesOnlyRes = await triageEnvelope(
+    { source: { kind: "email", provider: "imap" }, sender: { address: "x@ex.com" }, subject: "Hi", bodyText: "Body" },
+    rulesOnlyEnv,
+    {
+      settings: { aiProvider: "openai", aiModels: "m", aiFailureMode: "rules_only", notifyOnError: true },
+      invokeModel: failInvoker,
+      dispatchNotifications: async (_e, payload) => { dispatches.push(payload); return { total: 1, sent: 1, failed: 0, skipped: 0, results: [] }; }
+    }
+  );
+  assert.equal(rulesOnlyRes._meta.source, "fallback");
+  assert.equal(rulesOnlyRes._meta.fallbackMode, "rules_only");
+  assert.equal(rulesOnlyRes.is_urgent, false);
+  assert.equal(dispatches.length, 1);
+  assert.match(dispatches[0].title, /AI Provider Error/i);
+
+  const lowPrioDispatches = [];
+  const lowPrioEnv = { SETTINGS_STORE: createMemoryStore() };
+  const lowPrioRes = await triageEnvelope(
+    { source: { kind: "email", provider: "imap" }, sender: { address: "x@ex.com" }, subject: "Need info", bodyText: "Please reply" },
+    lowPrioEnv,
+    {
+      settings: { aiProvider: "openai", aiModels: "m", aiFailureMode: "low_priority", notifyOnError: true },
+      invokeModel: failInvoker,
+      dispatchNotifications: async (_e, payload) => { lowPrioDispatches.push(payload); return { total: 1, sent: 1, failed: 0, skipped: 0, results: [] }; }
+    }
+  );
+  assert.equal(lowPrioRes._meta.source, "fallback");
+  assert.equal(lowPrioRes._meta.fallbackMode, "low_priority");
+  assert.equal(lowPrioRes.is_urgent, true);
+  assert.equal(lowPrioDispatches.length, 2);
+  assert.match(lowPrioDispatches[0].title, /AI Provider Error/i);
+  assert.equal(lowPrioDispatches[1].priority, -1);
+  assert.equal(lowPrioDispatches[1].sound, "none");
+
+  const ruleMatchRes = await triageEnvelope(
+    { source: { kind: "email", provider: "imap" }, sender: { address: "vip@ex.com" }, subject: "Hi", bodyText: "Body" },
+    rulesOnlyEnv,
+    {
+      settings: { aiProvider: "openai", aiModels: "m", aiFailureMode: "rules_only", rules: { alwaysUrgentSenders: ["vip@ex.com"] } },
+      invokeModel: failInvoker
+    }
+  );
+  assert.equal(ruleMatchRes._meta.source, "rule");
+  assert.equal(ruleMatchRes.is_urgent, true);
+});
+
+test("mailbox sync in rules_only mode advances cursor and sends outage then recovery alert", async () => {
+  const store = createMemoryStore();
+  const env = { SETTINGS_STORE: store };
+  await upsertEmailSource(env, { id: "s1", connectorType: "imap", label: "Work", email: "a@example.com" }, tenant);
+  const persisted = createStoreBackedSyncCursorStore(store);
+  const cursors = createDeferrableCursorStore(persisted);
+  const scope = { tenant, provider: "imap", accountId: "s1" };
+  await persisted.setCursor(scope, { lastUid: 0 });
+  const mail = [{ kind: "email", messageId: "<1@x>", subject: "one", bodyText: "b", sender: { address: "x@example.com" }, source: { kind: "email", provider: "imap" } }];
+  const connector = {
+    cursorStage: cursors,
+    async syncNew() {
+      const { lastUid } = await cursors.getCursor(scope);
+      const envelopes = mail.slice(lastUid);
+      await cursors.setCursor(scope, { lastUid: mail.length });
+      return { envelopes };
+    }
+  };
+  const settings = { aiProvider: "openai", aiModels: "m", aiApiKey: "sk-sync-secret-1234", aiFailureMode: "rules_only", notifyOnError: true };
+  const alerts = [];
+  const sync = async () => {
+    const [source] = await listEmailSources(env, tenant);
+    return syncEmailSource(source, env, { connector, settings, dispatchNotifications: async (_e, payload) => { alerts.push(payload); return { total: 1, sent: 1, failed: 0, skipped: 0, results: [] }; } });
+  };
+
+  globalThis.fetch = async () => new Response("down", { status: 503 });
+  await sync();
+  assert.equal((await persisted.getCursor(scope)).lastUid, 1);
+  assert.equal(alerts.length, 1);
+  assert.match(alerts[0].title, /AI Provider Error/i);
+
+  mail.push({ ...mail[0], messageId: "<2@x>", subject: "two" });
+  globalThis.fetch = async () => new Response(JSON.stringify({ choices: [{ message: { content: verdict } }] }));
+  await sync();
+  assert.equal(alerts.length, 2);
+  assert.match(alerts[1].title, /AI Provider Recovered/i);
+});

@@ -1,6 +1,7 @@
 import { parseModelJson, resolveAiTimeoutMs, withAiTimeout } from "./utils.js";
 import { isOpenAIReasoningModel } from "./models.js";
 import { UNKNOWN_KEY_ORIGIN, isKeylessBaseUrl, openAIKeyOrigin, resolveOpenAIBaseUrl } from "./hosts.js";
+import { buildProviderHttpError } from "./errors.js";
 
 export async function invokeOpenAI(env, model, prompt, options = {}) {
   const baseUrl = resolveOpenAIBaseUrl(env, options.baseUrl).replace(/\/$/, "");
@@ -56,12 +57,12 @@ export async function invokeOpenAI(env, model, prompt, options = {}) {
           signal
         });
       } else {
-        throw new Error(`OpenAI-compatible error (${res.status}): ${errText}`);
+        throw buildProviderHttpError("OpenAI-compatible", res.status, errText, [apiKey]);
       }
     }
 
     if (!res.ok) {
-      throw new Error(`OpenAI-compatible error (${res.status}): ${await res.text()}`);
+      throw buildProviderHttpError("OpenAI-compatible", res.status, await res.text(), [apiKey]);
     }
 
     const data = await res.json();

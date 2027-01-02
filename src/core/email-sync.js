@@ -7,7 +7,8 @@ import { dispatchNotifications, getSettings } from "./settings.js";
 import { resolveStore } from "./store.js";
 import { createDeferrableCursorStore, createStoreBackedDedupeStore, createStoreBackedSyncCursorStore } from "./sync-stores.js";
 import { triageEnvelope } from "./triage.js";
-import { listProviders } from "../providers/index.js";
+import { recordAiFailure, recordAiRecovery } from "./ai-outage.js";
+import { redactAiSecrets } from "../providers/errors.js";
 import {
   listActiveEmailSourceTenants,
   listEmailSources,
@@ -45,13 +46,12 @@ const RULE_LIST_KEYS = [
 ];
 
 export function sanitizeSourceErrorText(raw) {
-  return String(raw || "Sync failed")
-    .replace(/Bearer\s+[A-Za-z0-9._~+/=-]+/gi, "Bearer [redacted]")
+  return redactAiSecrets(String(raw || "Sync failed"))
     .replace(/Zoho-oauthtoken\s+[A-Za-z0-9._~+/=-]+/gi, "Zoho-oauthtoken [redacted]")
     .replace(/(AUTHENTICATE\s+XOAUTH2)\s+\S+/gi, "$1 [redacted]")
     .replace(/(LOGIN\s+)(?:"(?:\\.|[^"\\])*"|\S+)\s+(?:"(?:\\.|[^"\\])*"|\S+)/gi, "$1[redacted] [redacted]")
-    .replace(/("(?:access_token|accessToken|refresh_token|refreshToken|client_secret|clientSecret|password|appPassword|app_password|secret|token|authorization)"\s*:\s*)"(?:\\.|[^"\\])*"/gi, '$1"[redacted]"')
-    .replace(/\b(access_token|accessToken|refresh_token|refreshToken|client_secret|clientSecret|password|appPassword|app_password|token|secret|authorization)\s*([=:])\s*([^\s&,"']+)/gi, "$1$2[redacted]")
+    .replace(/("(?:password|appPassword|app_password|client_secret|clientSecret)"\s*:\s*)"(?:\\.|[^"\\])*"/gi, '$1"[redacted]"')
+    .replace(/\b(password|appPassword|app_password|client_secret|clientSecret)\s*([=:])\s*([^\s&,"']+)/gi, "$1$2[redacted]")
     .slice(0, 260);
 }
 
@@ -77,22 +77,6 @@ const isAiFailure = (err) => Boolean(err && typeof err === "object" && "code" in
 export function isSyncBlocked(source) {
   const blocked = Boolean(source.paused || source.status === "auth_expired");
   return blocked && !(source.status === "auth_expired" && String(source.lastError || "").startsWith("All models failed"));
-}
-
-async function sendAiAlert(env, source, failure, willRetry, tenant, dispatch) {
-  const providerName = listProviders().find((p) => p.id === failure.provider)?.label || String(failure.provider);
-  const outcome = willRetry ? "Unprocessed mail will be retried automatically." : "A message could not be classified and was skipped.";
-  try {
-    await dispatch(env, {
-      title: `AI Provider Error: ${providerName}`,
-      message: `${providerName} could not triage mail from ${source.label}. ${outcome} Check Settings -> AI Configuration.\n${sanitizeSourceErrorText(failure.message)}`,
-      priority: 1,
-      accountType: "AUTOMATED",
-      groupKey: "ai-provider"
-    }, { tenant });
-  } catch {
-    void 0;
-  }
 }
 
 export function isPublicHttpsOrigin(origin) {
@@ -425,15 +409,30 @@ async function runSourceSync(inputSource, env, deps, sync) {
       };
       try {
         if (scope && await dedupeStore.has(scope)) continue;
-        const result = await triageFn(tagged, env, { tenant, settings: effectiveSettings, dispatchNotifications: dispatchOnce });
+        const result = await triageFn(tagged, env, { tenant, settings: effectiveSettings, dispatchNotifications: dispatchOnce, trackOutage: false });
         if (scope && !claimedByDispatch) await dedupeStore.mark(scope, DEDUPE_TTL_MS).catch(() => void 0);
         processed++;
-        aiSucceeded ||= Object(result)._meta?.source !== "rule";
-        consecutiveOutages = 0;
+        const resultMeta = Object(result)._meta || {};
+        if (resultMeta.source === "fallback") {
+          aiFailures.push({
+            provider: String(resultMeta.provider || effectiveSettings.aiProvider || "cloudflare"),
+            message: sanitizeSourceErrorText(resultMeta.aiError?.detail || resultMeta.aiError?.summary || "AI unavailable"),
+            aiFailure: resultMeta.aiError || null,
+            err: null
+          });
+        } else {
+          aiSucceeded ||= resultMeta.source !== "rule";
+          consecutiveOutages = 0;
+        }
       } catch (triageErr) {
         if (claimedByDispatch) await dedupeStore.delete(scope).catch(() => void 0);
         if (!isAiFailure(triageErr)) throw triageErr;
-        aiFailures.push({ provider: String(Object(triageErr).provider), message: getErrorMessage(triageErr) });
+        aiFailures.push({
+          provider: String(Object(triageErr).provider),
+          message: getErrorMessage(triageErr),
+          aiFailure: Object(triageErr).aiFailure || null,
+          err: triageErr
+        });
         if (!Object(triageErr).retryable) continue;
         retryableFailure = true;
         holdCursor ||= canRetry;
@@ -462,15 +461,31 @@ async function runSourceSync(inputSource, env, deps, sync) {
         if (source.aiFailingSince !== failingSince) patch.aiFailingSince = failingSince;
         if (!(nowMs - Date.parse(source.aiLastFailureAt || "") < ONE_HOUR_MS)) patch.aiLastFailureAt = nowIso;
       }
-      if (!String(source.lastError || "").startsWith("All models failed")) patch.lastError = sanitizeSourceErrorText(aiFailure.message);
-      const alertDue = effectiveSettings.notifyOnError !== false
-        && !(nowMs - Date.parse(source.aiAlertSentAt || "") < ONE_DAY_MS);
-      if (alertDue) {
-        patch.aiAlertSentAt = nowIso;
-        await sendAiAlert(env, source, aiFailure, willRetry, tenant, dispatch);
+      const nextLastError = sanitizeSourceErrorText(aiFailure.message);
+      if (!String(source.lastError || "").startsWith("All models failed") && source.lastError !== nextLastError) {
+        patch.lastError = nextLastError;
       }
-    } else if (aiSucceeded && hasAiState) {
-      Object.assign(patch, { aiFailingSince: null, aiLastFailureAt: null, aiAlertSentAt: null });
+      const failureError = aiFailure.err || Object.assign(new Error(aiFailure.message), {
+        provider: aiFailure.provider,
+        aiFailure: aiFailure.aiFailure
+      });
+      const outcome = await recordAiFailure(env, failureError, effectiveSettings, {
+        tenant,
+        now: nowMs,
+        sourceLabel: source.label,
+        willRetry,
+        dispatchNotifications: dispatch
+      });
+      if (outcome.alerted) patch.aiAlertSentAt = nowIso;
+    } else if (aiSucceeded) {
+      await recordAiRecovery(env, effectiveSettings.aiProvider || env?.AI_PROVIDER || "cloudflare", effectiveSettings, {
+        tenant,
+        now: nowMs,
+        dispatchNotifications: dispatch
+      });
+      if (hasAiState) {
+        Object.assign(patch, { aiFailingSince: null, aiLastFailureAt: null, aiAlertSentAt: null });
+      }
     }
     const keepAiError = Boolean(aiFailure) || (!aiSucceeded && hasAiState);
     if (healing) patch.paused = false;

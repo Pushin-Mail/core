@@ -427,6 +427,7 @@ export const settingsClientScript = `
     loadAiFields(s);
     el('aiGatewayId').value = s.aiGatewayId || '';
     el('aiTemperature').value = s.aiTemperature ?? 0.1;
+    if (el('aiFailureMode')) el('aiFailureMode').value = s.aiFailureMode || 'retry';
     el('sensitivity').value = s.sensitivity || 'balanced';
     el('maxBodyLength').value = s.maxBodyLength || 2000;
     el('urgencyPrompt').value = s.urgencyPrompt || '';
@@ -467,6 +468,7 @@ export const settingsClientScript = `
     aiGatewayId: el('aiGatewayId').value,
     ...buildAiCredentialFields(),
     aiTemperature: Number(el('aiTemperature').value),
+    ...(el('aiFailureMode')?.value ? { aiFailureMode: el('aiFailureMode').value } : {}),
     sensitivity: el('sensitivity').value,
     maxBodyLength: Number(el('maxBodyLength').value),
     summarize: el('summarize').checked,

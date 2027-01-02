@@ -130,6 +130,7 @@ export interface TriageSettings {
   aiApiKeyProvider: string;
   aiApiKeyOrigin: string;
   aiTemperature: number;
+  aiFailureMode: "retry" | "rules_only" | "low_priority";
   sensitivity: string;
   maxBodyLength: number;
   notifyOnError: boolean;
@@ -371,6 +372,7 @@ export interface RunTriageOptions {
   tenant?: Partial<TenantContext> | string;
   hooks?: LifecycleHooks | LifecycleHooks[];
   dedupeStore?: DedupeStore;
+  trackOutage?: boolean;
   conversationBuffer?: ConversationBuffer;
   cooldownTracker?: Pick<ConversationBuffer, "shouldSuppressAlert" | "recordAlert">;
   decisionInvoker?: (env: Env, model: string, prompt: string, options?: Record<string, any>) => Promise<any>;
@@ -389,7 +391,9 @@ export interface TriageResult {
   _meta: {
     model: string;
     provider: string;
-    source: "ai" | "rule" | "hook" | "dedupe" | "decision";
+    source: "ai" | "rule" | "hook" | "dedupe" | "decision" | "fallback";
+    fallbackMode?: "rules_only" | "low_priority";
+    aiError?: AiFailureInfo;
     matchedRule: RuleMatchResult | null;
     suppressedByQuietHours: boolean;
     suppressedByCooldown: boolean;
@@ -411,6 +415,20 @@ export interface TriageResult {
     };
     dispatch?: DispatchResult;
   };
+}
+
+export interface AiFailureInfo {
+  type: "invalid_key" | "no_credit" | "rate_limited" | "unknown_model" | "unreachable" | "timed_out" | "invalid_output" | "unknown";
+  provider: string;
+  model: string;
+  status: number | null;
+  retryable: boolean;
+  providerWide: boolean;
+  summary: string;
+  fixField: string | null;
+  fixLabel: string;
+  detail: string;
+  hint?: string;
 }
 
 export interface SecretVaultScope {

@@ -445,6 +445,14 @@ export const settingsHtml = `<!DOCTYPE html>
         <div class="row">
           <div><label>Temperature:</label><input type="number" step="0.1" min="0" max="2" id="aiTemperature"></div>
           <div><label>Max Body Characters:</label><input type="number" min="200" max="20000" id="maxBodyLength"></div>
+          <div>
+            <label for="aiFailureMode">When AI is unavailable:</label>
+            <select id="aiFailureMode">
+              <option value="retry">Retry later (default — keep mail pending)</option>
+              <option value="rules_only">Rules only (skip unclassified mail)</option>
+              <option value="low_priority">Send unclassified mail as low priority</option>
+            </select>
+          </div>
         </div>
       </div>
     </details>

@@ -58,6 +58,7 @@ Return ONLY a valid, parseable JSON object (no markdown backticks) with these ex
   aiApiKeyProvider: "",
   aiApiKeyOrigin: "",
   aiTemperature: 0.1,
+  aiFailureMode: "retry",
   sensitivity: "balanced",
   maxBodyLength: 2000,
   notifyOnError: true,
@@ -129,6 +130,8 @@ function buildBaseDefaults(env) {
 }
 
 const isPlainObject = (value) => Boolean(value && typeof value === "object" && !Array.isArray(value));
+const VALID_AI_FAILURE_MODES = new Set(["retry", "rules_only", "low_priority"]);
+const normalizeAiFailureMode = (value) => (VALID_AI_FAILURE_MODES.has(String(value || "")) ? String(value) : "retry");
 const filterTargets = (list) => list.filter(isPlainObject);
 const hasNonEmptyString = (value) => typeof value === "string" && Boolean(value.trim());
 
@@ -155,6 +158,7 @@ function normalizeStoredSettings(env, stored, baseDefaults) {
     aiGatewayId: stored.aiGatewayId !== undefined ? stored.aiGatewayId : (envGateway || DEFAULT_SETTINGS.aiGatewayId),
     maxBodyLength: Number(stored.maxBodyLength) > 0 ? Number(stored.maxBodyLength) : DEFAULT_SETTINGS.maxBodyLength,
     aiTemperature: Number.isFinite(Number(stored.aiTemperature)) ? Number(stored.aiTemperature) : DEFAULT_SETTINGS.aiTemperature,
+    aiFailureMode: normalizeAiFailureMode(stored.aiFailureMode),
     defaultPriority: Number.isFinite(Number(stored.defaultPriority)) ? Number(stored.defaultPriority) : DEFAULT_SETTINGS.defaultPriority,
     notifyOnError: stored.notifyOnError !== false,
     summarize: stored.summarize !== false,
@@ -214,6 +218,9 @@ export async function saveSettings(env, incoming, tenant) {
     aiModels: incoming.aiModels !== undefined
       ? parseModelList(incoming.aiModels).join(",")
       : existing.aiModels,
+    aiFailureMode: incoming.aiFailureMode !== undefined
+      ? normalizeAiFailureMode(incoming.aiFailureMode)
+      : existing.aiFailureMode,
     cascade: incoming.cascade !== undefined ? normalizeCascade({ ...existing.cascade, ...incoming.cascade }) : existing.cascade,
     rules: incoming.rules !== undefined ? mergeRules({ ...existing.rules, ...incoming.rules }) : existing.rules,
     notificationTargets: incoming.notificationTargets !== undefined
