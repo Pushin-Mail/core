@@ -39,8 +39,8 @@ export function redactAiSecrets(raw, extraSecrets = []) {
   return text
     .replace(/Bearer\s+[A-Za-z0-9._~+/=-]+/gi, "Bearer [redacted]")
     .replace(/([?&](?:key|api_key|apiKey|access_token|token)=)[^&\s"'<>]+/gi, "$1[redacted]")
-    .replace(/("(?:api_key|apiKey|x-api-key|authorization|access_token|refresh_token|secret|token)"\s*:\s*)"(?:\\.|[^"\\])*"/gi, '$1"[redacted]"')
-    .replace(/\b(x-api-key|api[_-]?key|authorization|access_token|refresh_token|secret|token)\s*([=:])\s*([^\s&,"'<>]+)/gi, "$1$2[redacted]")
+    .replace(/("(?:api_key|apiKey|x-api-key|authorization|access_token|accessToken|refresh_token|refreshToken|secret|token)"\s*:\s*)"(?:\\.|[^"\\])*"/gi, '$1"[redacted]"')
+    .replace(/\b(x-api-key|api[_-]?key|authorization|access_token|accessToken|refresh_token|refreshToken|secret|token)\s*([=:])\s*([^\s&,"'<>]+)/gi, "$1$2[redacted]")
     .replace(/\bsk-(?:ant-|proj-|or-)?[A-Za-z0-9_-]{8,}\b/g, "[redacted]")
     .replace(/\bgsk_[A-Za-z0-9_-]{8,}\b/g, "[redacted]")
     .replace(/\bAIza[0-9A-Za-z_-]{12,}\b/g, "[redacted]");
