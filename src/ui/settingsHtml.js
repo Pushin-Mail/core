@@ -395,6 +395,7 @@ export const settingsHtml = `<!DOCTYPE html>
         <div>
           <label for="cascadeProvider">Decision model source:</label>
           <select id="cascadeProvider">
+            <option value="local-decision">Local keyword classifier (built-in)</option>
             <option value="cloudflare">Cloudflare Workers AI (@cf/cloudflare/clef-flash)</option>
             <option value="system-one">Self-hosted System One server (POST /v1/systemone)</option>
           </select>

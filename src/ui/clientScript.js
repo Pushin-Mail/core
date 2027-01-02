@@ -614,12 +614,16 @@ export const settingsClientScript = `
     return 'custom';
   };
 
+  const isUntouchedLegacyThresholds = (c) => (
+    Math.abs(Number(c?.lowThreshold ?? 0.3) - 0.3) < 1e-9
+    && Math.abs(Number(c?.highThreshold ?? 0.75) - 0.75) < 1e-9
+  );
+
   const isLegacyDefaultCascade = (c) => (
     !c?.enabled
     && (c?.decisionProvider || 'local-decision') === 'local-decision'
     && (c?.decisionModel || 'heuristic-v1') === 'heuristic-v1'
-    && Math.abs(Number(c?.lowThreshold ?? 0.3) - 0.3) < 1e-9
-    && Math.abs(Number(c?.highThreshold ?? 0.75) - 0.75) < 1e-9
+    && isUntouchedLegacyThresholds(c)
   );
 
   const updateCascadeBaseUrlWarning = () => {
@@ -647,24 +651,29 @@ export const settingsClientScript = `
     const provider = c.decisionProvider || 'local-decision';
     const model = c.decisionModel || 'heuristic-v1';
     const isSystemOne = provider === 'system-one';
-    if (providerSel) providerSel.value = isSystemOne ? 'system-one' : 'cloudflare';
+    const isLocalDecision = provider === 'local-decision';
+    const untouchedDefaults = isLegacyDefaultCascade(c);
+    if (providerSel) providerSel.value = isSystemOne ? 'system-one' : (isLocalDecision ? 'local-decision' : 'cloudflare');
     if (serverFields) serverFields.classList.toggle('hidden', !isSystemOne);
     if (destEl) {
+      const prefix = c.enabled ? '' : 'Currently off. ';
       if (isSystemOne) {
         const target = String(c.decisionBaseUrl || '').trim();
-        destEl.textContent = target
+        destEl.textContent = prefix + (target
           ? ('Email text is sent to ' + target + ' (POST /v1/systemone, model ' + (model || 'opendecider-nano') + '). Uncertain emails and errors go to your configured LLM.')
-          : 'Enter a decision server URL (POST /v1/systemone). Uncertain emails and errors go to your configured LLM.';
+          : 'Enter a decision server URL (POST /v1/systemone). Uncertain emails and errors go to your configured LLM.');
       } else if (provider === 'cloudflare') {
-        destEl.textContent = 'Email text is sent to Cloudflare Workers AI (' + model + '). Uncertain emails and errors go to your configured LLM.';
-      } else if (provider === 'local-decision') {
-        destEl.textContent = 'When turned on from defaults, email text is sent to Cloudflare Workers AI (@cf/cloudflare/clef-flash). Uncertain emails and errors go to your configured LLM.';
+        destEl.textContent = prefix + 'Email text is sent to Cloudflare Workers AI (' + model + '). Uncertain emails and errors go to your configured LLM.';
+      } else if (isLocalDecision) {
+        destEl.textContent = untouchedDefaults
+          ? 'Currently off. Turning this on starts with Cloudflare Workers AI (@cf/cloudflare/clef-flash) and Cautious cutoffs. Uncertain emails and errors go to your configured LLM.'
+          : (prefix + 'Email text stays on this server (built-in local keyword classifier). Uncertain emails go to your configured LLM.');
       } else {
-        destEl.textContent = 'Email text is sent to decision provider "' + provider + '" (' + model + '). Uncertain emails and errors go to your configured LLM.';
+        destEl.textContent = prefix + 'Email text is sent to decision provider "' + provider + '" (' + model + '). Uncertain emails and errors go to your configured LLM.';
       }
     }
     updateCascadeBaseUrlWarning();
-    const matched = matchCascadePreset(c);
+    const matched = untouchedDefaults ? 'cautious' : matchCascadePreset(c);
     if (presetSel && typeof presetSel.querySelector === 'function') {
       let customOpt = presetSel.querySelector('option[value="custom"]');
       if (matched === 'custom') {
@@ -683,17 +692,26 @@ export const settingsClientScript = `
       presetSel.value = matched;
     }
     if (customEl) {
-      const showCustom = matched === 'custom';
-      customEl.classList.toggle('hidden', !showCustom);
-      if (showCustom) {
+      if (untouchedDefaults) {
+        customEl.classList.remove('hidden');
+        customEl.textContent = 'Cautious cutoffs (silent >= 95%, alert >= 90%) will apply when you turn Stage 1 on.';
+      } else if (matched === 'custom') {
+        customEl.classList.remove('hidden');
         customEl.textContent = 'Custom thresholds set via the API (lowThreshold=' + c.lowThreshold + ', highThreshold=' + c.highThreshold + ') are kept until you pick a preset above.';
+      } else {
+        customEl.classList.add('hidden');
       }
     }
-    const locked = Boolean(metaState?.cascadeLocked);
-    if (lockedEl) lockedEl.classList.toggle('hidden', !locked);
-    ['cascadeEnabled', 'cascadePreset', 'cascadeProvider', 'cascadeBaseUrl', 'cascadeModel', 'cascadeApiKey'].forEach((id) => {
-      if (el(id)) el(id).disabled = locked;
-    });
+    const lockedFields = Array.isArray(metaState?.lockedCascadeFields) ? new Set(metaState.lockedCascadeFields) : null;
+    const lockAll = Boolean(metaState?.cascadeLocked && (!lockedFields || lockedFields.size === 0));
+    const isFieldLocked = (...keys) => lockAll || Boolean(lockedFields && keys.some((k) => lockedFields.has(k)));
+    if (lockedEl) lockedEl.classList.toggle('hidden', !metaState?.cascadeLocked);
+    if (el('cascadeEnabled')) el('cascadeEnabled').disabled = isFieldLocked('enabled');
+    if (el('cascadePreset')) el('cascadePreset').disabled = isFieldLocked('lowThreshold', 'highThreshold');
+    if (el('cascadeProvider')) el('cascadeProvider').disabled = isFieldLocked('decisionProvider');
+    if (el('cascadeBaseUrl')) el('cascadeBaseUrl').disabled = isFieldLocked('decisionBaseUrl');
+    if (el('cascadeModel')) el('cascadeModel').disabled = isFieldLocked('decisionModel');
+    if (el('cascadeApiKey')) el('cascadeApiKey').disabled = isFieldLocked('decisionApiKey');
   };
 
   const loadCascadeFields = (c) => {
@@ -717,6 +735,7 @@ export const settingsClientScript = `
     }
     metaState.savedAiProvider = s.aiProvider || 'cloudflare';
     metaState.savedAiModels = s.aiModels || '';
+    metaState.savedCascadeEnabled = Boolean(s.cascade?.enabled);
     updateUrlDisplays();
     loadAiFields(s);
     loadCascadeFields(s.cascade);
@@ -834,6 +853,7 @@ export const settingsClientScript = `
       metaState.savedAiProvider = res.data.settings.aiProvider || metaState.savedAiProvider || 'cloudflare';
       metaState.savedAiModels = res.data.settings.aiModels || '';
       if (res.data.settings.cascade && typeof res.data.settings.cascade === 'object') {
+        metaState.savedCascadeEnabled = Boolean(res.data.settings.cascade.enabled);
         loadCascadeFields(res.data.settings.cascade);
       }
       if (typeof updatePreviewCallEstimate === 'function') updatePreviewCallEstimate();
@@ -981,12 +1001,18 @@ export const settingsClientScript = `
   }
   if (el('cascadeProvider')) {
     el('cascadeProvider').onchange = () => {
-      const chosen = el('cascadeProvider').value === 'system-one' ? 'system-one' : 'cloudflare';
+      const raw = el('cascadeProvider').value;
+      const chosen = raw === 'system-one' ? 'system-one' : (raw === 'local-decision' ? 'local-decision' : 'cloudflare');
       const prev = cascadeState || {};
+      const shouldApplyCautious = chosen !== 'local-decision' && (prev.decisionProvider || 'local-decision') === 'local-decision' && isUntouchedLegacyThresholds(prev);
+      const cautious = getCascadePresets().cautious;
       cascadeState = {
         ...prev,
         decisionProvider: chosen,
-        decisionModel: chosen === 'system-one' ? (el('cascadeModel')?.value.trim() || 'opendecider-nano') : '@cf/cloudflare/clef-flash'
+        decisionModel: chosen === 'system-one'
+          ? (el('cascadeModel')?.value.trim() || 'opendecider-nano')
+          : (chosen === 'local-decision' ? 'heuristic-v1' : '@cf/cloudflare/clef-flash'),
+        ...(shouldApplyCautious ? { lowThreshold: cautious.lowThreshold, highThreshold: cautious.highThreshold } : {})
       };
       if (chosen === 'system-one' && el('cascadeModel') && !el('cascadeModel').value.trim()) {
         el('cascadeModel').value = 'opendecider-nano';

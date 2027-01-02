@@ -273,12 +273,12 @@ async function runDecisionStage(env, settings, input, decisionText, activeProfil
     secrets.push(cascadeCfg.decisionApiKey);
   }
   let decisionInvoker = options.decisionInvoker;
-  if (!decisionInvoker) {
-    const { getProvider } = await import("../providers/index.js");
-    const prov = getProvider(decisionProvider);
-    decisionInvoker = (runtimeEnv, model, text, opts) => prov.invoke(runtimeEnv, model, text, opts);
-  }
   try {
+    if (!decisionInvoker) {
+      const { getProvider } = await import("../providers/index.js");
+      const prov = getProvider(decisionProvider);
+      decisionInvoker = (runtimeEnv, model, text, opts) => prov.invoke(runtimeEnv, model, text, opts);
+    }
     const raw = await decisionInvoker(env, decisionModel, decisionText, {
       input,
       profile: activeProfile,

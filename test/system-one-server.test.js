@@ -3,9 +3,11 @@ import assert from "node:assert/strict";
 import { createModelInvoker, getProvider, listProviders } from "../src/providers/index.js";
 import { buildBoxPromptProfile } from "../src/core/prompt-profile.js";
 import { createMemoryStore } from "../src/core/store.js";
+import { saveOrgPolicy } from "../src/core/org-policy.js";
 import { getSettings, saveSettings } from "../src/core/settings.js";
 import { getAiOutageState } from "../src/core/ai-outage.js";
 import { runTriage } from "../src/core/triage.js";
+import { DEFAULT_DECISION_TIMEOUT_MS } from "../src/providers/system-one-server.js";
 import { handleSettingsRoute } from "../src/routes/settings.js";
 import { settingsHtml } from "../src/ui/settingsHtml.js";
 import { settingsClientScript } from "../src/ui/clientScript.js";
@@ -258,4 +260,51 @@ test("Workers runtime warns about private decision server addresses in API meta 
   assert.ok(settingsHtml.includes('id="cascadeApiKey"'));
   assert.ok(settingsHtml.includes('id="cascadeBaseUrlWarning"'));
   assert.ok(settingsClientScript.includes("POST /v1/systemone"));
+});
+
+test("decision key without recorded origin is never sent, including from org policy", async () => {
+  const calls = [];
+  globalThis.fetch = async (url, init) => {
+    calls.push({ url: String(url), auth: init?.headers?.Authorization });
+    return new Response(JSON.stringify(SILENT_REPLY()), { status: 200 });
+  };
+  assert.equal(DEFAULT_DECISION_TIMEOUT_MS, 30_000);
+
+  const prov = getProvider("system-one");
+  await assert.rejects(
+    () => prov.invoke({}, "opendecider-nano", "hi", {
+      baseUrl: HOST_A,
+      apiKey: "dk-no-origin",
+      input: { subject: "S", bodyText: "B" }
+    }),
+    /API key is required/i
+  );
+  assert.equal(calls.length, 0);
+
+  const tenant = { orgId: "acme", userId: "u1", accountId: "default" };
+  const env = envFor();
+  await saveOrgPolicy(env, "acme", {
+    orgLockedPolicies: {
+      cascade: {
+        enabled: true,
+        decisionProvider: "system-one",
+        decisionModel: "opendecider-nano",
+        decisionApiKey: "dk-org-secret"
+      }
+    }
+  });
+  await saveSettings(env, {
+    promptProfile: BOX_PROFILE,
+    preferPromptProfile: true,
+    cascade: { decisionBaseUrl: HOST_B, lowThreshold: 0.05, highThreshold: 0.9 }
+  }, tenant);
+  const res = await runTriage("a@ex.com", "Help", "Body", env, {
+    tenant,
+    dryRun: true,
+    invokeModel: async () => ({ is_urgent: false, account_type: "OTHER", reason: "LLM", summary: "s" })
+  });
+  assert.equal(calls.length, 0);
+  assert.equal(res._meta.source, "ai");
+  assert.equal(res._meta.cascade.escalated, true);
+  assert.equal(res._meta.cascade.escalationReason.includes("dk-org-secret"), false);
 });

@@ -471,4 +471,168 @@ test("settings UI cascade helper keeps custom API thresholds untouched on open a
   assert.equal(els.cascadeEnabled.disabled, true);
   assert.equal(els.cascadePreset.disabled, true);
   assert.equal(els.cascadeLockedNote.classList.contains("hidden"), false);
+
+  const partialEls = {
+    cascadeEnabled: makeEl("input"),
+    cascadePreset: makeEl("select"),
+    cascadeProvider: makeEl("select"),
+    cascadeBaseUrl: makeEl("input"),
+    cascadeModel: makeEl("input"),
+    cascadeApiKey: makeEl("input"),
+    cascadeDestinationNote: makeEl("div"),
+    cascadeCustomNote: makeEl("div"),
+    cascadeLockedNote: makeEl("div")
+  };
+  const partialApi = run((id) => partialEls[id] || null, doc, { cascadeLocked: true, lockedCascadeFields: ["highThreshold"] }, { state: null });
+  partialApi.loadCascadeFields(custom);
+  assert.equal(partialEls.cascadePreset.disabled, true);
+  assert.equal(partialEls.cascadeEnabled.disabled, false);
+
+  const freshEls = {
+    cascadeEnabled: makeEl("input"),
+    cascadePreset: makeEl("select"),
+    cascadeProvider: makeEl("select"),
+    cascadeBaseUrl: makeEl("input"),
+    cascadeModel: makeEl("input"),
+    cascadeApiKey: makeEl("input"),
+    cascadeServerFields: makeEl("div"),
+    cascadeBaseUrlWarning: makeEl("div"),
+    cascadeDestinationNote: makeEl("div"),
+    cascadeCustomNote: makeEl("div"),
+    cascadeLockedNote: makeEl("div")
+  };
+  const freshDefaults = { enabled: false, decisionProvider: "local-decision", decisionModel: "heuristic-v1", lowThreshold: 0.3, highThreshold: 0.75, escalateCategories: [] };
+  const freshApi = run((id) => freshEls[id] || null, doc, { cascadeLocked: false, runtime: "node" }, { state: null });
+  freshApi.loadCascadeFields(freshDefaults);
+  assert.equal(freshEls.cascadeProvider.value, "local-decision");
+  assert.equal(freshEls.cascadePreset.value, "cautious");
+  assert.equal(freshEls.cascadeCustomNote.textContent.includes("Custom thresholds set via the API"), false);
+  assert.equal(freshApi.getState().cascadeDirty, false);
+
+  const localOnEls = {
+    cascadeEnabled: makeEl("input"),
+    cascadePreset: makeEl("select"),
+    cascadeProvider: makeEl("select"),
+    cascadeBaseUrl: makeEl("input"),
+    cascadeModel: makeEl("input"),
+    cascadeApiKey: makeEl("input"),
+    cascadeServerFields: makeEl("div"),
+    cascadeBaseUrlWarning: makeEl("div"),
+    cascadeDestinationNote: makeEl("div"),
+    cascadeCustomNote: makeEl("div"),
+    cascadeLockedNote: makeEl("div")
+  };
+  const localOnApi = run((id) => localOnEls[id] || null, doc, { cascadeLocked: false, runtime: "node" }, { state: null });
+  localOnApi.loadCascadeFields({ enabled: true, decisionProvider: "local-decision", decisionModel: "heuristic-v1", lowThreshold: 0.1, highThreshold: 0.95, escalateCategories: [] });
+  assert.equal(localOnEls.cascadeProvider.value, "local-decision");
+  assert.match(localOnEls.cascadeDestinationNote.textContent, /stays on this server/);
+});
+
+test("unknown decisionProvider falls through to LLM without throwing or raising outage alert", async () => {
+  let llmCalls = 0;
+  const env = makeEnv(
+    {
+      promptProfile: BOX_PROFILE,
+      preferPromptProfile: true,
+      cascade: { enabled: true, decisionProvider: "typo-provider", decisionModel: "m1", lowThreshold: 0.05, highThreshold: 0.9 }
+    },
+    async () => {
+      llmCalls++;
+      return { response: '{"is_urgent":true,"account_type":"WORK","reason":"LLM handled typo","summary":"Ok","category_id":"notify_me","matched_boxes":["notify_me"]}' };
+    }
+  );
+  const res = await runTriage("a@ex.com", "Help", "Body", env, { dryRun: true });
+  assert.equal(llmCalls, 1);
+  assert.equal(res._meta.source, "ai");
+  assert.equal(res._meta.cascade.escalated, true);
+  assert.match(res._meta.cascade.escalationReason, /Unknown AI provider: typo-provider/);
+  assert.equal(await getAiOutageState(env), null);
+});
+
+test("selecting self-hosted server before enabling Stage 1 still applies Cautious cutoffs", () => {
+  const makeEl = () => {
+    const children = [];
+    const classes = new Set();
+    return {
+      value: "",
+      checked: false,
+      disabled: false,
+      textContent: "",
+      onchange: null,
+      oninput: null,
+      classList: {
+        add: (c) => classes.add(c),
+        remove: (c) => classes.delete(c),
+        toggle: (c, f) => { if (f === undefined) { if (classes.has(c)) classes.delete(c); else classes.add(c); } else if (f) classes.add(c); else classes.delete(c); },
+        contains: (c) => classes.has(c)
+      },
+      querySelector: (sel) => (sel === 'option[value="custom"]' ? children.find((c) => c.value === "custom") || null : null),
+      appendChild: (child) => { children.push(child); return child; }
+    };
+  };
+  const els = {
+    cascadeEnabled: makeEl(),
+    cascadePreset: makeEl(),
+    cascadeProvider: makeEl(),
+    cascadeBaseUrl: makeEl(),
+    cascadeModel: makeEl(),
+    cascadeApiKey: makeEl(),
+    cascadeServerFields: makeEl(),
+    cascadeBaseUrlWarning: makeEl(),
+    cascadeDestinationNote: makeEl(),
+    cascadeCustomNote: makeEl(),
+    cascadeLockedNote: makeEl()
+  };
+  const helperStart = settingsClientScript.indexOf("const DEFAULT_CASCADE_PRESETS =");
+  const helperEnd = settingsClientScript.indexOf("const populateSettings =");
+  const handlerStart = settingsClientScript.indexOf("if (el('cascadeEnabled')) {");
+  const handlerEnd = settingsClientScript.indexOf("el('useDefaultModels').onclick =");
+  const snippet = `${settingsClientScript.slice(helperStart, helperEnd)}\n${settingsClientScript.slice(handlerStart, handlerEnd)}`;
+  const api = new Function(
+    "el", "document", "metaState", "markDirty", "isLocalOrPrivateHost", "updatePreviewCallEstimate",
+    `let cascadeState = null; let cascadeDirty = false;\n${snippet}\nreturn { loadCascadeFields, getState: () => cascadeState };`
+  )((id) => els[id] || null, { createElement: () => makeEl() }, { cascadeLocked: false, runtime: "node" }, () => {}, () => false, () => {});
+  api.loadCascadeFields({ enabled: false, decisionProvider: "local-decision", decisionModel: "heuristic-v1", lowThreshold: 0.3, highThreshold: 0.75, escalateCategories: [] });
+  els.cascadeProvider.value = "system-one";
+  els.cascadeProvider.onchange();
+  els.cascadeBaseUrl.value = "http://127.0.0.1:8011";
+  els.cascadeBaseUrl.oninput();
+  els.cascadeEnabled.checked = true;
+  els.cascadeEnabled.onchange();
+  assert.equal(api.getState().decisionProvider, "system-one");
+  assert.equal(api.getState().enabled, true);
+  assert.equal(api.getState().lowThreshold, 0.05);
+  assert.equal(api.getState().highThreshold, 0.9);
+});
+
+test("updatePreviewCallEstimate follows saved Stage 1 setting rather than unsaved checkbox", () => {
+  const makeEl = (value = "") => ({
+    value,
+    checked: false,
+    textContent: "",
+    addEventListener: () => {},
+    classList: { add: () => {}, remove: () => {}, toggle: () => {}, contains: () => false }
+  });
+  const els = {
+    previewAiCallEstimate: makeEl(),
+    previewSourceSelect: makeEl(""),
+    aiModels: makeEl(""),
+    aiProvider: makeEl("cloudflare"),
+    cascadeEnabled: makeEl()
+  };
+  const metaState = { savedAiProvider: "cloudflare", savedAiModels: "m1,m2", envAiModels: "", savedCascadeEnabled: true };
+  const ui = new Function(
+    "el", "metaState", "providerCatalog", "isPopulating", "markDirty",
+    `${settingsProfileScript}\nreturn { updatePreviewCallEstimate };`
+  )((id) => els[id] || null, metaState, [{ id: "cloudflare", defaultModels: ["m1", "m2"] }], false, () => {});
+  els.cascadeEnabled.checked = false;
+  ui.updatePreviewCallEstimate();
+  assert.match(els.previewAiCallEstimate.textContent, /Up to 9 model attempts/);
+  assert.match(els.previewAiCallEstimate.textContent, /Save first to preview your unsaved Stage 1 switch change/);
+
+  metaState.savedCascadeEnabled = false;
+  els.cascadeEnabled.checked = true;
+  ui.updatePreviewCallEstimate();
+  assert.match(els.previewAiCallEstimate.textContent, /Up to 6 model attempts/);
+  assert.match(els.previewAiCallEstimate.textContent, /Save first to preview your unsaved Stage 1 switch change/);
 });

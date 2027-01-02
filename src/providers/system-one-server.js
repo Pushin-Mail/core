@@ -3,6 +3,8 @@ import { UNKNOWN_KEY_ORIGIN, httpUrlOrigin, isKeylessBaseUrl } from "./hosts.js"
 import { buildSystemOneRequest, parseSystemOneResponse } from "./system-one.js";
 import { resolveAiTimeoutMs, withAiTimeout } from "./utils.js";
 
+export const DEFAULT_DECISION_TIMEOUT_MS = 30_000;
+
 export function normalizeSystemOneEndpoint(rawUrl) {
   const trimmed = String(rawUrl || "").trim().replace(/\/+$/, "");
   if (!trimmed) return "";
@@ -18,7 +20,7 @@ export async function invokeSystemOneServer(_env, model, prompt, options = {}) {
     throw new Error("Decision server URL must be a valid http:// or https:// address. Update it in Skip the LLM for clear emails.");
   }
   const declaredOrigin = typeof options.apiKeyOrigin === "string" ? options.apiKeyOrigin.trim() : "";
-  const keyMatchesOrigin = !declaredOrigin || declaredOrigin === origin;
+  const keyMatchesOrigin = Boolean(declaredOrigin && declaredOrigin !== UNKNOWN_KEY_ORIGIN && declaredOrigin === origin);
   const apiKey = keyMatchesOrigin && typeof options.apiKey === "string" ? options.apiKey.trim() : "";
 
   if (!apiKey && !isKeylessBaseUrl(rawBaseUrl)) {
@@ -33,8 +35,9 @@ export async function invokeSystemOneServer(_env, model, prompt, options = {}) {
   const headers = { "Content-Type": "application/json" };
   if (apiKey) headers.Authorization = `Bearer ${apiKey}`;
   const fetchFn = typeof options.fetch === "function" ? options.fetch : globalThis.fetch;
+  const timeoutMs = Number(options.timeoutMs) > 0 ? Number(options.timeoutMs) : DEFAULT_DECISION_TIMEOUT_MS;
 
-  return withAiTimeout(resolveAiTimeoutMs(options.timeoutMs, rawBaseUrl), async (signal) => {
+  return withAiTimeout(resolveAiTimeoutMs(timeoutMs, rawBaseUrl), async (signal) => {
     const res = await fetchFn(endpoint, {
       method: "POST",
       headers,
