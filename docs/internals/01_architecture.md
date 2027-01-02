@@ -38,3 +38,5 @@ The trap is that an in-app update replaces only the code bundle, and the *previo
 ## Hexagonal ports and repository boundaries
 
 Core ports stay source-agnostic while built-in connectors follow the official-API scope in [AGENTS.md#what-makes-this-project-special](../../AGENTS.md#what-makes-this-project-special). The native Kotlin/KMP mobile companion (`Pushin-Mail-mobile`) verifies deterministic core parity via `conformance/` JSON fixtures and integrates against [06_mobile-companion-contract.md](./06_mobile-companion-contract.md); JS/Node hosts and hosted multi-tenant SaaS platforms (billing, SAML/OIDC SSO dashboards, KMS operations) consume the subpath exports in [package.json](../../package.json) from separate repositories so this repo remains zero-cost and simple to self-deploy.
+
+The same boundary applies to translation and external AI agents: the portable core emits codes and structured data, while locale rendering and CLI/MCP adapters stay at the edge and add no second implementation of auth, validation, or triage. Neither has shipped; the planned contract is in [07_i18n-and-agent-interface.md](./07_i18n-and-agent-interface.md).
