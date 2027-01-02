@@ -1,6 +1,7 @@
 import { getTriageSchema } from "../core/config.js";
 import { getErrorMessage } from "../core/errors.js";
-import { normalizeClefOutput, parseModelJson, withAiTimeout } from "./utils.js";
+import { buildSystemOneRequest, isClefModel, parseSystemOneResponse } from "./system-one.js";
+import { parseModelJson, withAiTimeout } from "./utils.js";
 
 function extractGatewayOptions(env, options) {
   const gatewayId = options?.aiGatewayId !== undefined ? options.aiGatewayId : env?.AI_GATEWAY_ID;
@@ -20,11 +21,14 @@ export async function invokeModel(env, model, prompt, options = {}) {
   return withAiTimeout(options.timeoutMs, async (signal) => {
     const runOptions = gatewayOptions ? { ...gatewayOptions, signal } : { signal };
 
-    if (model.includes("clef")) {
-      const clefData = await env.AI.run(model, { text: prompt }, runOptions);
-      const mapped = normalizeClefOutput(clefData, options.clefThreshold);
-      if (mapped) return mapped;
+    if (isClefModel(model)) {
+      const request = buildSystemOneRequest(
+        options.input !== undefined ? options.input : prompt,
+        { model, profile: options.profile }
+      );
+      const clefData = await env.AI.run(model, request, runOptions);
       if (signal.aborted) throw new Error("Request aborted");
+      return parseSystemOneResponse(clefData, request, { threshold: options.clefThreshold });
     }
 
     let aiData;

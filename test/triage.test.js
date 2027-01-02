@@ -150,7 +150,13 @@ test("runTriage falls back to full message when decision model returns empty sum
     {
       SETTINGS_STORE: store,
       AI: {
-        run: async () => [{ label: "URGENT", score: 0.94 }]
+        run: async () => ({
+          model: "clef",
+          answers: {
+            urgent: { type: "noul", noul: 0.94 }
+          },
+          usage: { input_tokens: 100, output_tokens: 0 }
+        })
       }
     },
     {

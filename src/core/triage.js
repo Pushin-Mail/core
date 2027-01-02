@@ -189,9 +189,9 @@ async function runDecisionStage(env, settings, decisionText, activeProfile, opti
   }
 }
 
-const isUnusableOutput = (err) => err instanceof SyntaxError || /^(Empty response|Invalid JSON output|Unsupported response type|Output violated schema|Invalid account_type)/.test(getErrorMessage(err));
+const isUnusableOutput = (err) => err instanceof SyntaxError || /^(Empty response|Invalid JSON output|Unsupported response type|Output violated schema|Invalid account_type|Malformed System One)/.test(getErrorMessage(err));
 
-async function runModelFallback(env, settings, prompt, useProfile, summarizeEnabled, activeProfile, customInvoker, errors) {
+async function runModelFallback(env, settings, prompt, useProfile, summarizeEnabled, activeProfile, customInvoker, errors, input) {
   let invokeModel = customInvoker;
   if (!invokeModel) {
     const { createModelInvoker } = await import("../providers/index.js");
@@ -199,9 +199,10 @@ async function runModelFallback(env, settings, prompt, useProfile, summarizeEnab
   }
   let retryable = false;
   let providerWide = false;
+  const callOptions = { input, profile: activeProfile };
   for (const model of getConfiguredModels(env, settings)) {
     try {
-      const parsed = await invokeModel(env, model, prompt);
+      const parsed = await invokeModel(env, model, prompt, callOptions);
       const payload = extractTriagePayload(parsed, summarizeEnabled);
       if (!payload) throw new Error(`Output violated schema: ${JSON.stringify(parsed)}`);
       if (!VALID_ACCOUNT_TYPES.has(payload.account_type)) throw new Error(`Invalid account_type: ${payload.account_type}`);
@@ -310,7 +311,7 @@ export async function triageEnvelope(envelopeOrBatch, env, options = {}) {
           providerOverride = decisionStage.resolved.provider;
           source = "decision";
         } else {
-          ({ triage, matchedCategory, usedModel } = await runModelFallback(env, settings, prompt, useProfile, summarizeEnabled, activeProfile, options.invokeModel, errors));
+          ({ triage, matchedCategory, usedModel } = await runModelFallback(env, settings, prompt, useProfile, summarizeEnabled, activeProfile, options.invokeModel, errors, input));
         }
       }
     }

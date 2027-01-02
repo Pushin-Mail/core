@@ -374,7 +374,7 @@ export interface RunTriageOptions {
   conversationBuffer?: ConversationBuffer;
   cooldownTracker?: Pick<ConversationBuffer, "shouldSuppressAlert" | "recordAlert">;
   decisionInvoker?: (env: Env, model: string, prompt: string, options?: Record<string, any>) => Promise<any>;
-  invokeModel?: (env: Env, model: string, prompt: string) => Promise<any>;
+  invokeModel?: (env: Env, model: string, prompt: string, options?: Record<string, any>) => Promise<any>;
   dispatchNotifications?: (env: Env, payload: NotificationPayload, options?: { tenant?: TenantContext; targets?: NotificationTarget[] }) => Promise<DispatchResult>;
 }
 
