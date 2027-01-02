@@ -121,6 +121,22 @@ export function createImapConnector(options = {}) {
     return transport.sendCommand(tag, command);
   };
 
+  const saveNewestCursor = async (examineRes) => {
+    const uidValidity = parseUidValidity(examineRes);
+    const uidNext = parseUidNext(examineRes);
+    let lastUid = 0;
+    if (uidNext !== null) {
+      lastUid = uidNext - 1;
+    } else if (parseExistsCount(examineRes) !== 0) {
+      const searchRes = await sendCmd("UID SEARCH ALL");
+      if (!/\* SEARCH/i.test(String(searchRes))) throw new Error("IMAP server did not report its newest message");
+      lastUid = maxUid(parseUidList(searchRes));
+    }
+    const cursor = { uidValidity, lastUid };
+    if (cursorStore) await cursorStore.setCursor(scope, cursor);
+    return cursor;
+  };
+
   return {
     id: "imap",
     kind: "email",
@@ -152,19 +168,7 @@ export function createImapConnector(options = {}) {
     },
     async bootstrapCursor() {
       if (!transport) await this.connect();
-      const examineRes = await sendCmd(`EXAMINE "${escapeImapQuoted(primaryMailbox)}"`);
-      const uidValidity = parseUidValidity(examineRes);
-      const uidNext = parseUidNext(examineRes);
-      let highestUid = 0;
-      if (uidNext !== null) {
-        highestUid = uidNext - 1;
-      } else if (parseExistsCount(examineRes) !== 0) {
-        const searchRes = await sendCmd("UID SEARCH ALL");
-        highestUid = maxUid(parseUidList(searchRes));
-      }
-      const cursor = { uidValidity, lastUid: highestUid };
-      if (cursorStore) await cursorStore.setCursor(scope, cursor);
-      return cursor;
+      return saveNewestCursor(await sendCmd(`EXAMINE "${escapeImapQuoted(primaryMailbox)}"`));
     },
     async fetchRecent(limit = 3) {
       if (!transport) await this.connect();
@@ -193,7 +197,7 @@ export function createImapConnector(options = {}) {
       const saved = cursorStore ? await cursorStore.getCursor(scope) : null;
       const uidValidity = parseUidValidity(examineRes) || saved?.uidValidity || null;
       if (saved?.uidValidity && saved.uidValidity !== uidValidity) {
-        return { envelopes: [], cursor: await this.bootstrapCursor(), rebootstrapped: true };
+        return { envelopes: [], cursor: await saveNewestCursor(examineRes), rebootstrapped: true };
       }
       const lastUid = Number(saved?.lastUid || 0);
       const searchRes = await sendCmd(`UID SEARCH UID ${lastUid + 1}:*`);

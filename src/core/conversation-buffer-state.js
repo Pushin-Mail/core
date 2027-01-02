@@ -1,5 +1,6 @@
 import { resolveTenantContext, tenantScopeKey } from "./context.js";
 import { normalizeEnvelope } from "./envelope.js";
+import { getErrorMessage } from "./errors.js";
 import { evaluatePreRules, matchesConversationPattern, matchesSenderPattern } from "./rules.js";
 
 export const DEFAULT_BUFFER_CONFIG = {
@@ -247,7 +248,8 @@ export async function flushEach(keys, flushKey) {
       errors.push(err);
     }
   }
-  if (errors.length > 0) throw errors[0];
+  if (errors.length === 1) throw errors[0];
+  if (errors.length > 1) throw new AggregateError(errors, `${errors.length} conversations failed to flush; first: ${getErrorMessage(errors[0])}`);
   return flushed;
 }
 

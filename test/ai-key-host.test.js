@@ -2,6 +2,7 @@ import { test, afterEach } from "node:test";
 import assert from "node:assert/strict";
 import { createModelInvoker, invokeAnthropic, invokeGemini, invokeOpenAI } from "../src/providers/index.js";
 import { resolveUnsavedAiConfig } from "../src/providers/probe.js";
+import { createRbacAuthProvider } from "../src/core/auth-provider.js";
 import { saveOrgPolicy } from "../src/core/org-policy.js";
 import { handleTestRoute } from "../src/routes/diagnostics.js";
 import { getSettings, saveSettings } from "../src/core/settings.js";
@@ -269,7 +270,8 @@ test("an organization provider lock never sends a member's saved key to the lock
   const tenant = { orgId: "acme", userId: "u1", accountId: "default" };
   for (const [owner, home] of Object.entries(PROVIDER_HOMES)) {
     for (const locked of Object.keys(PROVIDER_HOMES)) {
-      const env = envFor();
+      const AUTH_PROVIDER = createRbacAuthProvider({ verify: async () => ({ authenticated: true, principal: { id: "u1", roles: ["member"] }, tenant }) });
+      const env = envFor({ AUTH_PROVIDER });
       await saveSettings(env, { aiProvider: owner, aiBaseUrl: home, aiApiKey: CANARY }, tenant);
       await saveOrgPolicy(env, "acme", { orgLockedPolicies: { aiProvider: locked } });
       assert.equal((await getSettings(env, tenant)).aiProvider, locked);

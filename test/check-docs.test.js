@@ -8,7 +8,7 @@ import { resolveVaultKeyFile } from "../src/runtimes/node-vault-key.js";
 
 test("docs check reports missing files, missing headings, and nothing inside code", () => {
   const pages = {
-    "docs/a.md": "# Start\n[ok](./b.md#two-words) [self](#start) [web](https://example.com/x) `[code](gone.md)`\n```\n[fenced](gone.md)\n```\n[file](./gone.md) [head](b.md#nope)",
+    "docs/a.md": "# Start\n[ok](./b.md#two-words) [self](#start) [web](https://example.com/x) `[code](gone.md)` ``[code](gone.md)``\n  ```\n  [indented](gone.md)\n  ```\n```\n[fenced](gone.md)\n```\n[file](./gone.md) [head](b.md#nope)",
     "docs/b.md": "## Two Words\n```bash\n# not a heading\n```\n"
   };
   const normalize = (file) => file.replaceAll("\\", "/");
@@ -39,7 +39,8 @@ test("variables that Docker Compose passes as empty strings behave as unset", as
   assert.equal(resolveOllamaBaseUrl(blank), resolveOllamaBaseUrl({}));
   const sqlite = { SQLITE_FILE: "/data/triage.sqlite" };
   assert.equal(resolveVaultKeyFile({ ...blank, ...sqlite }), resolveVaultKeyFile(sqlite));
+  assert.equal((await resolveOAuthAppConfig({ GMAIL_OAUTH_CLIENT_ID: "synthetic-id" }, null, "gmail")).clientId, "synthetic-id");
   for (const provider of ["gmail", "ms_graph", "fastmail", "zoho"]) {
-    assert.deepEqual(await resolveOAuthAppConfig(provider, blank), await resolveOAuthAppConfig(provider, {}), provider);
+    assert.deepEqual(await resolveOAuthAppConfig(blank, null, provider), await resolveOAuthAppConfig({}, null, provider), provider);
   }
 });

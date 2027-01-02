@@ -92,7 +92,8 @@ export function createJmapConnector(options = {}) {
     if (inboxIdCache !== null) return inboxIdCache || null;
     const responses = await rpc(session, [["Mailbox/query", { accountId: mailAccountId, filter: { role: "inbox" } }, "m1"]]);
     const { ids } = readJmapResult(responses, "Mailbox/query");
-    inboxIdCache = Array.isArray(ids) && ids[0] ? String(ids[0]) : "";
+    if (!Array.isArray(ids)) throw buildJmapError("JMAP inbox lookup returned no mailbox list", 502);
+    inboxIdCache = ids[0] ? String(ids[0]) : "";
     return inboxIdCache || null;
   };
 

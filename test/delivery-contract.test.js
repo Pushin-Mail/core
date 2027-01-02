@@ -102,6 +102,7 @@ for (const [name, create] of Object.entries({ memory: memoryBuffer, persistent: 
       await assert.rejects(() => buffer[method](method === "flushDue" ? clock.ms : "shutdown"), /bad conversation/);
       assert.deepEqual(delivered, ["first", "last"]);
       assert.equal((await buffer.getState(keyOf("bad"))).pending.length, 1);
+      assert.equal((await buffer.getState(keyOf("bad"))).nextFlushAt > clock.ms, true);
     });
   }
 }

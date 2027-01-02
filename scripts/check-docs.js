@@ -26,9 +26,11 @@ const COMPOSE_OMISSIONS = {
 
 const matches = (text, pattern) => [...text.matchAll(pattern)].map((m) => String(m[1]));
 
+const withoutFences = (markdown) => markdown.replace(/^[ \t]*(`{3,}|~{3,})[\s\S]*?^[ \t]*\1/gm, "");
+
 function headingAnchors(markdown) {
   const seen = new Map();
-  return matches(markdown.replace(/^(```|~~~)[\s\S]*?^\1/gm, ""), /^#{1,6}\s+(.+?)\s*#*$/gm).map((heading) => {
+  return matches(withoutFences(markdown), /^#{1,6}\s+(.+?)\s*#*$/gm).map((heading) => {
     const slug = heading.replace(/\[([^\]]*)\]\([^)]*\)/g, "$1").replace(/[`*]/g, "").toLowerCase()
       .replace(/[^\p{L}\p{N}\p{M}\s_-]/gu, "").replace(/\s/g, "-");
     const repeats = seen.get(slug) || 0;
@@ -40,7 +42,7 @@ function headingAnchors(markdown) {
 export function findBrokenLinks(files, readText, exists) {
   const problems = [];
   for (const file of files) {
-    const prose = readText(file).replace(/^(```|~~~)[\s\S]*?^\1/gm, "").replace(/`[^`\n]*`/g, "");
+    const prose = withoutFences(readText(file)).replace(/(`+)[^\n]*?\1/g, "");
     for (const link of matches(prose, /\]\(([^)\s]+)(?:\s+"[^"]*")?\)/g)) {
       if (/^[a-z][a-z0-9+.-]*:/i.test(link)) continue;
       const [target = "", anchor = ""] = link.split("#");

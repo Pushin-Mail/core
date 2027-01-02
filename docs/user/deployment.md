@@ -78,7 +78,7 @@ npm start
 docker compose up -d
 ```
 
-Set `SQLITE_FILE=/data/triage.sqlite` for persistent SQLite storage and `ENABLE_CONVERSATION_BUFFER=true` for persistent chat burst coalescing. Docker Compose reads the [variables below](#environment-variables--secrets) from your shell or a `.env` file beside `docker-compose.yml`, except the ones for other platforms and the `UPDATE_*` tuning options; add those to the file's `environment` list yourself. For programmatic Node.js embedding, see [Connectors & SDK](./connectors-and-sdk.md#programmatic-nodejs-server).
+Set `SQLITE_FILE=/data/triage.sqlite` for persistent SQLite storage and `ENABLE_CONVERSATION_BUFFER=true` for persistent chat burst coalescing. Docker Compose reads the [variables below](#environment-variables--secrets) from your shell or a `.env` file beside `docker-compose.yml`, except the ones for other platforms, `DATA_FILE` (Compose uses `SQLITE_FILE`), and the `UPDATE_*` tuning options. To tune updates, add those options to the file's `environment` list. For programmatic Node.js embedding, see [Connectors & SDK](./connectors-and-sdk.md#programmatic-nodejs-server).
 
 ### Vercel (with Upstash Redis)
 
