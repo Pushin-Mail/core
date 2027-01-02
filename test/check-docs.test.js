@@ -8,7 +8,7 @@ import { resolveVaultKeyFile } from "../src/runtimes/node-vault-key.js";
 
 test("docs check reports missing files, missing headings, and nothing inside code", () => {
   const pages = {
-    "docs/a.md": "# Start\n[ok](./b.md#two-words) [self](#start) [web](https://example.com/x) `[code](gone.md)` ``[code](gone.md)``\n  ```\n  [indented](gone.md)\n  ```\n```\n[fenced](gone.md)\n```\n[file](./gone.md) [head](b.md#nope)",
+    "docs/a.md": "# Start\n[ok](./b.md#two-words) [self](#start) [web](https://example.com/x) `[code](gone.md)` ``[code](gone.md)``\n  ```\n  [indented](gone.md)\n  ```\n```\n[fenced](gone.md)\n```\n```inline``` [file](./gone.md) [head](b.md#nope)",
     "docs/b.md": "## Two Words\n```bash\n# not a heading\n```\n"
   };
   const normalize = (file) => file.replaceAll("\\", "/");
@@ -35,7 +35,7 @@ test("docs check reports variables missing from the table or from Docker Compose
 test("variables that Docker Compose passes as empty strings behave as unset", async () => {
   const compose = readFileSync(new URL("../docker-compose.yml", import.meta.url), "utf8");
   const blank = Object.fromEntries([...compose.matchAll(/^ {6}([A-Z_]+): "\$\{\1:-\}"/gm)].map((m) => [m[1], ""]));
-  assert.ok("OLLAMA_BASE_URL" in blank && "SECRET_VAULT_KEY_FILE" in blank);
+  for (const name of ["OLLAMA_BASE_URL", "SECRET_VAULT_KEY_FILE", "GMAIL_OAUTH_CLIENT_ID", "MS_GRAPH_OAUTH_TENANT_ID"]) assert.ok(name in blank, name);
   assert.equal(resolveOllamaBaseUrl(blank), resolveOllamaBaseUrl({}));
   const sqlite = { SQLITE_FILE: "/data/triage.sqlite" };
   assert.equal(resolveVaultKeyFile({ ...blank, ...sqlite }), resolveVaultKeyFile(sqlite));

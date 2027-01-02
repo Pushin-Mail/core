@@ -26,7 +26,7 @@ const COMPOSE_OMISSIONS = {
 
 const matches = (text, pattern) => [...text.matchAll(pattern)].map((m) => String(m[1]));
 
-const withoutFences = (markdown) => markdown.replace(/^[ \t]*(`{3,}|~{3,})[\s\S]*?^[ \t]*\1/gm, "");
+const withoutFences = (markdown) => markdown.replace(/^[ \t]*(`{3,}|~{3,})[^`\n]*\n[\s\S]*?^[ \t]*\1[`~]*[ \t]*\r?$/gm, "");
 
 function headingAnchors(markdown) {
   const seen = new Map();

@@ -129,7 +129,7 @@ export function createImapConnector(options = {}) {
       lastUid = uidNext - 1;
     } else if (parseExistsCount(examineRes) !== 0) {
       const searchRes = await sendCmd("UID SEARCH ALL");
-      if (!/\* SEARCH/i.test(String(searchRes))) throw new Error("IMAP server did not report its newest message");
+      if (!/^\* SEARCH\b/im.test(String(searchRes))) throw new Error("IMAP server did not report its newest message");
       lastUid = maxUid(parseUidList(searchRes));
     }
     const cursor = { uidValidity, lastUid };

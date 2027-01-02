@@ -94,15 +94,18 @@ for (const [name, create] of Object.entries({ memory: memoryBuffer, persistent: 
       const clock = { ms: 1_000_000 };
       const delivered = [];
       const buffer = create(async (batch) => {
-        if (batch.conversation.id === "bad") throw new Error("bad conversation");
+        if (batch.conversation.id.startsWith("bad")) throw new Error(`${batch.conversation.id} conversation`);
         delivered.push(...batch.messages.map((m) => m.messageId));
       }, clock);
       for (const conversation of ["first", "bad", "last"]) await buffer.ingest(message(conversation, conversation));
       clock.ms += 60_000;
-      await assert.rejects(() => buffer[method](method === "flushDue" ? clock.ms : "shutdown"), /bad conversation/);
+      await assert.rejects(() => buffer[method](method === "flushDue" ? clock.ms : "shutdown"), /^Error: bad conversation/);
       assert.deepEqual(delivered, ["first", "last"]);
       assert.equal((await buffer.getState(keyOf("bad"))).pending.length, 1);
       assert.equal((await buffer.getState(keyOf("bad"))).nextFlushAt > clock.ms, true);
+      await buffer.ingest(message("bad2", "bad2"));
+      clock.ms += 60_000;
+      await assert.rejects(() => buffer[method](method === "flushDue" ? clock.ms : "shutdown"), (err) => err instanceof AggregateError && err.errors.length === 2);
     });
   }
 }

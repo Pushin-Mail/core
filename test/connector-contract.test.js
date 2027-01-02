@@ -113,9 +113,9 @@ function zohoServer(box) {
   };
 }
 
-function imapServer(box) {
+function imapServer(box, { reportsUidNext }) {
   return (command) => {
-    if (command.startsWith("EXAMINE")) return `* ${box.mail.length} EXISTS\r\n* OK [UIDVALIDITY ${box.generation}]\r\n* OK [UIDNEXT ${box.mail.length + 1}]\r\nA OK EXAMINE completed`;
+    if (command.startsWith("EXAMINE")) return `* ${box.mail.length} EXISTS\r\n* OK [UIDVALIDITY ${box.generation}]${reportsUidNext ? `\r\n* OK [UIDNEXT ${box.mail.length + 1}]` : ""}\r\nA OK EXAMINE completed`;
     if (command === "UID SEARCH ALL") return `* SEARCH ${box.mail.map((m) => m.seq).join(" ")}\r\nA OK SEARCH completed`;
     if (command.startsWith("UID SEARCH")) {
       const from = Number(command.match(/UID SEARCH UID (\d+)/)?.[1]);
@@ -141,20 +141,23 @@ const httpConnector = (create, server, method, faults = HTTP_FAULTS) => ({
   }
 });
 
+const imapConnector = (serverOptions) => ({
+  faults: IMAP_FAULTS,
+  open(box, cursorStore, intercept) {
+    const respond = imapServer(box, serverOptions);
+    const transportFactory = async () => ({ sendCommand: async (_tag, command) => intercept(() => respond(command)) });
+    const connector = createImapConnector({ host: "imap.example", user: "a@example.com", password: "synthetic", accountId: "acc", cursorStore, transportFactory });
+    return { bootstrap: () => connector.bootstrapCursor(), sync: () => connector.syncNew() };
+  }
+});
+
 const CONNECTORS = {
   gmail: httpConnector(createGmailConnector, gmailServer, "syncHistory"),
   ms_graph: httpConnector(createMsGraphConnector, graphServer, "syncDelta"),
   jmap: httpConnector((options) => createJmapConnector({ ...options, origin: "https://jmap.example" }), jmapServer, "syncChanges", JMAP_FAULTS),
   zoho: httpConnector(createZohoConnector, zohoServer, "syncNew"),
-  imap: {
-    faults: IMAP_FAULTS,
-    open(box, cursorStore, intercept) {
-      const respond = imapServer(box);
-      const transportFactory = async () => ({ sendCommand: async (_tag, command) => intercept(() => respond(command)) });
-      const connector = createImapConnector({ host: "imap.example", user: "a@example.com", password: "synthetic", accountId: "acc", cursorStore, transportFactory });
-      return { bootstrap: () => connector.bootstrapCursor(), sync: () => connector.syncNew() };
-    }
-  }
+  imap: imapConnector({ reportsUidNext: true }),
+  "imap without UIDNEXT": imapConnector({ reportsUidNext: false })
 };
 
 async function startSession(name) {
@@ -197,7 +200,7 @@ for (const [name, { faults }] of Object.entries(CONNECTORS)) {
         for (let failAt = 0; failAt < requests; failAt++) {
           const session = await startSession(name);
           for (const subject of NEW_MAIL) session.box.add(subject);
-          if (name !== "imap") session.box.add("junk", { inbox: false });
+          if (!name.startsWith("imap")) session.box.add("junk", { inbox: false });
           Object.assign(session.hook, { count: 0, failAt, fault });
           let connection = session.open();
           await session.collect(connection).catch(() => void 0);
@@ -258,7 +261,7 @@ for (const [name, { faults }] of Object.entries(CONNECTORS)) {
     assert.deepEqual([...session.delivered.keys()], ["kept"]);
   });
 
-  if (name !== "imap") {
+  if (!name.startsWith("imap")) {
     test(`${name} asks for a reconnect only when its own credentials are rejected`, async () => {
       for (const [status, expected] of [[401, "auth_expired"], [429, "rate_limited"], [503, "error"]]) {
         const session = await startSession(name);
