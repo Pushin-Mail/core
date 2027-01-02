@@ -1,5 +1,6 @@
 import { getExistingToken } from "../core/config.js";
 import { DEFAULT_TENANT_CONTEXT, resolveTenantContext } from "../core/context.js";
+import { authenticateDeviceToken, isDeviceToken } from "../core/mobile-devices.js";
 
 export const ADMIN_SESSION_COOKIE = "et_admin_token";
 const COOKIE_MAX_AGE_SECONDS = 60 * 60 * 24 * 30;
@@ -58,16 +59,26 @@ export function isSameOriginRequest(request, options = {}) {
   return true;
 }
 
+function readBearerToken(request) {
+  const authHeader = request.headers.get("Authorization");
+  return authHeader && authHeader.toLowerCase().startsWith("bearer ") ? authHeader.slice(7).trim() : "";
+}
+
+async function authorizeDevice(env, token, deviceAccess) {
+  const device = deviceAccess ? await authenticateDeviceToken(env, token) : null;
+  if (!device || (device.status !== "claimed" && deviceAccess !== "pairing")) {
+    return { ok: false, status: 401, error: "Unauthorized" };
+  }
+  return { ok: true, tenant: device.tenant, principal: null, token: null, tokenSource: "bearer", isCapabilityToken: false, device };
+}
+
 export function extractRequestTokenWithSource(request, headerName, cookieName) {
   const url = new URL(request.url);
   const queryToken = url.searchParams.get("token");
   if (queryToken) return { token: queryToken, source: "query" };
 
-  const authHeader = request.headers.get("Authorization");
-  if (authHeader && authHeader.toLowerCase().startsWith("bearer ")) {
-    const bearer = authHeader.slice(7).trim();
-    if (bearer) return { token: bearer, source: "bearer" };
-  }
+  const bearer = readBearerToken(request);
+  if (bearer) return { token: bearer, source: "bearer" };
 
   if (headerName) {
     const custom = request.headers.get(headerName);
@@ -103,6 +114,9 @@ export async function authorizeRequest(request, env, options = {}) {
   const cookieName = options.cookieName !== undefined
     ? options.cookieName
     : (scope !== "ingest" && key === "ADMIN_TOKEN" ? ADMIN_SESSION_COOKIE : null);
+
+  const bearer = readBearerToken(request);
+  if (isDeviceToken(bearer)) return authorizeDevice(env, bearer, options.deviceAccess);
 
   if (env?.AUTH_PROVIDER && typeof env.AUTH_PROVIDER.authenticate === "function") {
     const res = await env.AUTH_PROVIDER.authenticate(request, env, { key, headerName, cookieName, scope, requiredRoles, route });

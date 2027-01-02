@@ -89,6 +89,21 @@ Admin `/sources*` endpoints return `Cache-Control: no-store`, require `ADMIN_TOK
 | `POST` | `/sources/oauth/(ms_graph\|fastmail)/native/start`, `/complete` | Sign-in from a browser on the user's own computer. `start` takes `{ "redirectUri" }` (`http://localhost:<port>` for Microsoft, `http://127.0.0.1:<port>/` for Fastmail) and returns `authorizeUrl` and `state`; `complete` takes `{ "state", "code" }` once, plus the returned `iss` as `issuer` for Fastmail. Tokens stay on the server |
 | `POST` | `/sources/webhook/(ms-graph\|gmail\|jmap)/:accountId` | Fail-closed provider webhook receivers validating per-account secrets from `SecretVault` |
 
+## Paired Phones (`/mobile/*`)
+
+These endpoints connect the companion app. They return JSON with `Cache-Control: no-store`. Admin calls use `ADMIN_TOKEN` and enforce same-origin checks on cookie-authenticated changes. When `AUTH_PROVIDER` is configured, pairing and removing a phone need `org_admin` (`403` otherwise), and listing phones also allows `member`. Each call covers only phones under the signed-in person's own tenant and user. Pairing needs `SECRET_VAULT_KEY` and returns `503` (`code: "vault_required"`) without it.
+
+Each phone gets its own token, sent only as `Authorization: Bearer <token>`. It works only on the routes that say so below and is rejected with `401` everywhere else, including `/settings`.
+
+| Method | Path | Behavior |
+|--------|------|----------|
+| `POST` | `/mobile/pair` (admin) | Starts pairing. Optional body: `{ "name", "serverUrl", "pushEndpointHint" }`. `serverUrl` must be an `https://` origin and defaults to the address of the request, so send it when the server runs behind a TLS proxy. Returns `201` with `{ "v": 1, "type": "pairing", "serverUrl", "deviceId", "apiToken", "e2eeKey", "pushEndpointHint?" }`. The result contains secrets, can be claimed once, and expires after 10 minutes |
+| `POST` | `/mobile/pair` (phone token) | Claims the pairing with `{ "pushEndpoint", "name?" }` and returns `{ "deviceId", "status": "claimed", "apiToken" }`. The new `apiToken` replaces the one from pairing, which stops working. Later calls with the new token replace the push endpoint and return no token. `pushEndpoint` must be an `https://` URL of at most 1,000 bytes without a username or password. Returns `401` when the pairing is expired, already claimed, or removed |
+| `GET` | `/mobile/devices` (admin) | `{ "devices": [{ "deviceId", "name", "status", "createdAt", "claimedAt", "expiresAt", "pushHost" }] }`. `status` is `pending` or `claimed`. Never returns tokens, keys, or full push endpoints |
+| `DELETE` | `/mobile/devices/:id` (admin) | Removes the phone, its token, its push endpoint, and its encryption key. Returns `{ "success": true }`, or `404` if the phone is unknown |
+
+On Cloudflare KV, other locations can see a change up to about a minute late. A removed phone's token can keep working there for that long, and two claims at the same moment can both succeed.
+
 ## Software Updates (`ADMIN_TOKEN` / `org_admin`)
 
 All `/system/update/*` endpoints return `Cache-Control: no-store`, require `ADMIN_TOKEN` (`org_admin` role when `AUTH_PROVIDER` is configured), and enforce same-origin checks for cookie-authenticated mutations. `/system/update/cron` accepts `CRON_SECRET` / `UPDATE_CRON_SECRET` via `Authorization: Bearer <secret>` or `X-Cron-Secret` (or `org_admin` on `POST`).

@@ -24,6 +24,16 @@ When `env.ADMIN_TOKEN` or `env.INGEST_TOKEN` is set, it always overrides store-p
 
 When `env.AUTH_PROVIDER` is configured, `authorizeRequest()` delegates auth and returns `401` when unauthenticated or `403` when role checks fail (such as requiring `org_admin` on `/settings/rotate-token`). For non-capability/RBAC principals (`isCapabilityToken: false`, e.g., `createRbacAuthProvider()`), [src/routes/settings.js](../../src/routes/settings.js) hides global `_meta.ingestToken` unless the principal holds `org_admin`, and [src/routes/inbound.js](../../src/routes/inbound.js) pins `POST /inbound/message` strictly to `auth.tenant` — ignoring any untrusted `payload.tenant` hint (whereas `isCapabilityToken: true` permits payload tenant hints).
 
+## Paired phone tokens
+
+A paired phone authenticates with its own bearer token ([mobile-devices.js](../../src/core/mobile-devices.js)). `authorizeRequest()` recognizes the token format before it compares admin tokens or calls `AUTH_PROVIDER`, and rejects it unless the route passes `deviceAccess`. A new route is therefore closed to phones by default.
+
+- **The device record decides.** Only a hash of the token is stored. The hash index only locates the record, and the token is valid only while the record holds the same hash. Deleting the record revokes the phone even if the index entry survives a partial failure.
+- **The tenant comes from the device record**, never from the request.
+- **An unclaimed pairing token can only claim.** A photo of the pairing code cannot read alerts.
+- **Cloudflare KV limits.** KV has no atomic claim and can serve stale reads for about a minute in other locations, so simultaneous claims can both succeed and a revoked token can briefly keep working. Do not describe revocation as instant on KV-only deployments.
+- **The registry lock is per process.** `withStoreLock()` does not coordinate separate isolates or server instances on any store. A claim racing a removal on another instance can restore the device record, and so can an endpoint update racing a removal that failed partway. Pushes still stop once the key is gone, but the token works until the phone is removed again.
+
 ## `SecretVault` and export hygiene
 
 [src/core/secret-vault.js](../../src/core/secret-vault.js) encrypts stored credentials with Web Crypto AES-256-GCM. `sanitizeSettingsForExport()` recursively strips vault, session, and updater credential keys on `GET /settings`, `GET /settings/export`, `POST /settings`, and `POST /settings/import`. Settings backup fields (`aiApiKey`, `notificationTargets`) remain gated behind `ADMIN_TOKEN`.
