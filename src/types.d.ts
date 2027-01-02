@@ -506,6 +506,26 @@ export interface AuthProvider {
   authenticate: (request: Request, env: Env, options?: Record<string, any>) => Promise<AuthResult>;
 }
 
+export interface MobilePairingPayload {
+  v: 1;
+  type: "pairing";
+  serverUrl: string;
+  deviceId: string;
+  apiToken: string;
+  e2eeKey: string;
+  pushEndpointHint?: string;
+}
+
+export interface MobileDeviceSummary {
+  deviceId: string;
+  name: string;
+  status: "pending" | "claimed";
+  createdAt: string;
+  claimedAt: string | null;
+  expiresAt: string | null;
+  pushHost: string | null;
+}
+
 export interface ConfigModule {
   getExistingToken: (env: Env, key: string) => Promise<string | null>;
   isSetupPending: (env: Env) => Promise<boolean>;

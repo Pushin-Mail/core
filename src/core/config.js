@@ -1,4 +1,5 @@
 import { resolveStore } from "./store.js";
+import { withStoreLock } from "./store-lock.js";
 import { DEFAULT_LLM_PROVIDER, DEFAULT_PROVIDER_MODELS, getDefaultModels } from "../providers/models.js";
 
 export const DEFAULT_MODELS = DEFAULT_PROVIDER_MODELS.cloudflare;
@@ -109,28 +110,6 @@ function generateToken() {
   throw new Error("Cryptographically secure random generator is unavailable");
 }
 
-const initLocks = new WeakMap();
-
-async function withInitLock(lockKey, fn) {
-  if (!lockKey || (typeof lockKey !== "object" && typeof lockKey !== "function")) {
-    return fn();
-  }
-  const previous = initLocks.get(lockKey) || Promise.resolve();
-  let release = () => {};
-  const current = new Promise((resolve) => { release = () => resolve(undefined); });
-  const chain = previous.then(() => current, () => current);
-  initLocks.set(lockKey, chain);
-  await previous.catch(() => {});
-  try {
-    return await fn();
-  } finally {
-    release();
-    if (initLocks.get(lockKey) === chain) {
-      initLocks.delete(lockKey);
-    }
-  }
-}
-
 export async function getExistingToken(env, key) {
   if (env?.[key]) return env[key];
   const store = resolveStore(env);
@@ -152,8 +131,7 @@ export async function setInitialToken(env, key, value) {
   if (env?.[key]) throw new Error(`${key} is already set via environment`);
   const store = resolveStore(env);
   if (!store) throw new Error("Settings store not configured");
-  const lockKey = env?.SETTINGS_STORE || env?.SETTINGS_KV || env?.SETTINGS_DB || env;
-  return withInitLock(lockKey, async () => {
+  return withStoreLock(env, async () => {
     const existing = await store.getText(key);
     if (existing) throw new Error(`${key} is already initialized`);
     const nextToken = value ? String(value) : generateToken();

@@ -1,5 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { MAX_MOBILE_ENVELOPE_BYTES, buildAlertFrame, buildWakeupFrame, encryptMobileFrame } from "../src/notifiers/mobile-e2ee-frame.js";
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -25,12 +26,6 @@ function base64ToBytes(encoded) {
   const bytes = new Uint8Array(binary.length);
   for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
   return bytes;
-}
-
-function bytesToBase64(bytes) {
-  let binary = "";
-  for (const byte of bytes) binary += String.fromCharCode(byte);
-  return btoa(binary);
 }
 
 test("conformance manifest lists all suites", () => {
@@ -267,19 +262,19 @@ test("conformance notification-format.json matches formatting helpers", () => {
 
 test("conformance mobile-e2ee.json matches AES-256-GCM framing and rejects tampering", async () => {
   const fixture = loadFixture("mobile-e2ee.json");
+  assert.equal(fixture.protocol.maxEncryptedFrameBytes, MAX_MOBILE_ENVELOPE_BYTES);
   const enc = new TextEncoder();
   const dec = new TextDecoder();
-  const key = await crypto.subtle.importKey("raw", base64ToBytes(fixture.keyBase64), { name: "AES-GCM" }, false, ["encrypt", "decrypt"]);
+  const key = await crypto.subtle.importKey("raw", base64ToBytes(fixture.keyBase64), { name: "AES-GCM" }, false, ["decrypt"]);
   const wrongKey = await crypto.subtle.importKey("raw", base64ToBytes(fixture.negativeCases.wrongKeyBase64), { name: "AES-GCM" }, false, ["decrypt"]);
   for (const vec of fixture.vectors) {
     const iv = base64ToBytes(vec.ivBase64);
     const aad = enc.encode(vec.aad);
-    const encrypted = new Uint8Array(await crypto.subtle.encrypt(
-      { name: "AES-GCM", iv, additionalData: aad, tagLength: fixture.protocol.tagLengthBits },
-      key,
-      enc.encode(vec.plaintextJson)
-    ));
-    assert.equal(bytesToBase64(encrypted), vec.ciphertextBase64, `${vec.name}: ciphertext`);
+    const alert = JSON.parse(vec.plaintextJson);
+    const frame = alert.type === "wakeup" ? buildWakeupFrame(alert) : buildAlertFrame(alert);
+    assert.equal(JSON.stringify(frame), vec.plaintextJson, `${vec.name}: frame field order`);
+    const sealed = await encryptMobileFrame(JSON.stringify(frame), { deviceId: vec.deviceId, e2eeKey: fixture.keyBase64, iv });
+    assert.equal(JSON.stringify(sealed), JSON.stringify(vec.wireEnvelope), `${vec.name}: shipped envelope`);
     const decrypted = await crypto.subtle.decrypt(
       { name: "AES-GCM", iv, additionalData: aad, tagLength: fixture.protocol.tagLengthBits },
       key,

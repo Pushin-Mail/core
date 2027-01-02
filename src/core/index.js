@@ -25,3 +25,4 @@ export * from "./update-manager.js";
 export * from "./update-provision.js";
 export * from "./email-sources.js";
 export * from "./email-sync.js";
+export * from "./mobile-devices.js";

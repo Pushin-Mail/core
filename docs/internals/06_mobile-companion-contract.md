@@ -4,7 +4,7 @@ Cross-repo contract between `@pushin-mail/core` and `Pushin-Mail-mobile`. For co
 
 ## Status
 
-`conformance/` JSON vectors and [test/conformance.test.js](../../test/conformance.test.js) are implemented in this repository. The companion HTTP routes and `mobile-e2ee` / `unifiedpush` notifier specified below are the agreed contract for companion implementation; update [http-api.md](../user/http-api.md) only when those routes ship. Localized alert fields and the configuration handoff are also planned.
+`conformance/` JSON vectors and [test/conformance.test.js](../../test/conformance.test.js) are implemented in this repository. The push encryption format and the `/mobile/*` pairing routes are implemented; see [http-api.md](../user/http-api.md) for the routes. `GET /alerts` and the `mobile-e2ee` / `unifiedpush` notifiers below are the agreed contract but have not shipped. Localized alert fields and the configuration handoff are also planned.
 
 ## Cross-repo conformance fixtures (`conformance/`)
 
@@ -20,7 +20,15 @@ Treat UnifiedPush distributors and public relays (such as `ntfy.sh`) as untruste
 - **Cipher:** AES-256-GCM with raw 32-byte per-device key, cryptographically random 12-byte IV per push, UTF-8 AAD `v1:<deviceId>`, and 128-bit auth tag appended to the ciphertext.
 - **Wire envelope JSON:** `{ "v": 1, "alg": "AES-256-GCM", "deviceId": "<id>", "iv": "<base64>", "data": "<base64>" }`.
 - **Direct alert vs. oversized wakeup:** When the serialized wire envelope is `<= 3800` bytes, encrypt the full `type: "alert"` JSON payload (`alertId`, `sentAt`, `sourceKind`, `title`, `subtitle`, `body`, `summary`, `reason`, `accountType`, `priority`, `categoryId`, `quietHoursOverride`, `isUrgent`, `summarized`, `groupKey`, `conversationId`, `collapseId`). Otherwise encrypt a compact `type: "wakeup"` frame (`alertId`, `sentAt`, `priority`, `groupKey`, `conversationId`, `reason: "payload_exceeds_limit"`) so the client fetches the full record via `GET /alerts/:id`.
+- **Absent values:** Plaintext fields are always present, in the order listed. Missing text is `""`; a missing `categoryId`, `groupKey`, `conversationId`, or `collapseId` is `null`.
 - Exact known-answer ciphertext and negative test vectors live in [conformance/mobile-e2ee.json](../../conformance/mobile-e2ee.json).
+
+### Two channels, one envelope
+
+- **`unifiedpush`** posts to the endpoint the phone registered, which its UnifiedPush distributor supplied.
+- **`mobile-e2ee`** posts the same envelope to an ntfy-compatible topic URL (`https://<server>/<topic>`), for the app's built-in WebSocket connection when no distributor is installed. The phone registers that topic URL as its push endpoint. The topic must be random, because anyone who knows it can subscribe to or send to it.
+
+A saved notification target names only a `deviceId`. Core looks up the endpoint and key for every send.
 
 ### Alerts localize on the device
 
@@ -32,10 +40,14 @@ The server does not know the phone's language, so the encrypted payload carries 
 
 ## QR pairing and paired device registry
 
-- **Planned routes:** `POST /mobile/pair`, `GET /mobile/devices`, and `DELETE /mobile/devices/:id`.
-- **Authorization:** Gate every route through `authorizeRequest()` ([auth.js](../../src/routes/auth.js)), enforcing `auth.tenant` when `AUTH_PROVIDER` is configured.
+- **Routes:** `POST /mobile/pair`, `GET /mobile/devices`, and `DELETE /mobile/devices/:id`, gated through `authorizeRequest()` ([auth.js](../../src/routes/auth.js)) and scoped to `auth.tenant`.
+- **`POST /mobile/pair` has two callers.** An admin call creates a pending pairing. The phone then calls it with that pairing's `apiToken` and its `pushEndpoint` to claim it. The same phone calls again later to replace its endpoint, because UnifiedPush endpoints can change.
+- **Claiming replaces the token.** The claim response carries a new `apiToken` and the original stops working, so a photo of the QR code gives no API access afterwards. The photo still shows `e2eeKey`, which the claim does not replace: someone who has it and can also read the relay traffic can decrypt alerts. Remove the phone and pair again if the code was exposed.
+- **If the claim response is lost,** neither token is usable by the phone. Start a new pairing.
+- **Device token scope:** Claim or update its own pairing, and read `/alerts` once claimed. Nothing else, including `/settings`.
+- **Stale reads:** On Cloudflare KV a new token can return `401` from another location for about a minute after a claim. Retry before treating the phone as unpaired.
 - **QR payload:** `/settings` renders a short-lived, single-use pairing payload `{ "v": 1, "type": "pairing", "serverUrl": "<https-origin>", "deviceId": "<id>", "apiToken": "<per-device-token>", "e2eeKey": "<base64-32-bytes>", "pushEndpointHint?": "<url>" }`, where `apiToken` is a dedicated revocable per-device token (distinct from `ADMIN_TOKEN` / `INGEST_TOKEN`, including env-pinned tokens).
-- **Secret isolation:** Store per-device `e2eeKey` entries in `SecretVault` ([secret-vault.js](../../src/core/secret-vault.js)), outside settings JSON. `"e2eeKey"` is in `FORBIDDEN_EXPORT_KEYS` in `secret-vault.js` so `sanitizeSettingsForExport()` strips it from `/settings` and `/settings/export` automatically.
+- **Secret isolation:** Store per-device `e2eeKey` entries in `SecretVault` ([secret-vault.js](../../src/core/secret-vault.js)), outside settings JSON. `"e2eeKey"` is in `FORBIDDEN_EXPORT_KEYS` in `secret-vault.js` so `sanitizeSettingsForExport()` already strips it from `/settings` and `/settings/export` automatically.
 - **Revocation:** Deleting a device immediately stops push dispatch and invalidates its per-device `apiToken`.
 
 ## Agent-prepared configuration handoff

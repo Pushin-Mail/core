@@ -2,6 +2,7 @@
   "name": "@pushin-mail/core",
   "version": "1.0.0",
   "private": true,
+  "license": "Apache-2.0",
   "description": "AI email triage for Cloudflare Email Routing — pushes only urgent mail to Pushover.",
   "type": "module",
   "exports": {

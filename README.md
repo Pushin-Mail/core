@@ -60,3 +60,4 @@ See [HTTP API & Webhook Reference](./docs/user/http-api.md) for authentication h
 - Read [CONTRIBUTING.md](./CONTRIBUTING.md) before opening a pull request.
 - Local setup, checks, and rollback live in the [development runbook](./docs/operations/00_development.md); design decisions live in the [architecture overview](./docs/internals/01_architecture.md).
 - Report security vulnerabilities privately via [SECURITY.md](./.github/SECURITY.md).
+- Licensed under the [Apache License 2.0](./LICENSE).
