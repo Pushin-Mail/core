@@ -52,6 +52,16 @@ const CATEGORIZED_PROPERTIES = {
     type: "string",
     description: "Matched category id from the triage profile."
   },
+  matched_boxes: {
+    type: "array",
+    items: { type: "string" },
+    description: "All box ids that matched the incoming message."
+  },
+  conflict_resolution: {
+    type: "string",
+    enum: ["none", "inclusion_more_specific", "exclusion_more_specific", "unclear"],
+    description: "Specificity resolution when both inclusion and exclusion boxes match."
+  },
   confidence: {
     type: "number",
     minimum: 0,

@@ -1,4 +1,5 @@
 import { buildFooterLines, buildMetadataLines, composeBoundedMessage, truncateText } from "../core/notification-format.js";
+import { hasExplicitPriority, isCorePriorityPayload, mapCorePriorityForChannel } from "./priority.js";
 
 export async function sendBark(target, payload) {
   const rawServer = (target.server || "https://api.bark.cc").replace(/\/$/, "");
@@ -33,12 +34,17 @@ export async function sendBark(target, payload) {
     body: effectiveBody
   });
   if (subtitle) params.set("subtitle", subtitle);
-  const effectivePriority = target.priority ?? payload?.priority;
-  if (effectivePriority !== undefined && effectivePriority !== "") {
-    params.set("priority", String(effectivePriority));
+  if (hasExplicitPriority(target.priority)) {
+    params.set("priority", String(target.priority));
+  } else if (!isCorePriorityPayload(payload) && hasExplicitPriority(payload?.priority)) {
+    params.set("priority", String(payload.priority));
   }
   if (target.sound || payload?.sound) params.set("sound", target.sound || payload.sound);
-  if (target.level) params.set("level", target.level);
+  if (target.level) {
+    params.set("level", target.level);
+  } else if (isCorePriorityPayload(payload)) {
+    params.set("level", mapCorePriorityForChannel("bark", payload.triagePriority ?? payload?.priority));
+  }
   const group = target.group || payload?.groupKey || payload?.conversationId;
   if (group) params.set("group", String(group));
   if (target.icon) params.set("icon", target.icon);

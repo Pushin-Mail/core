@@ -6,9 +6,11 @@ import { detectEnvAiKeys, detectInitialAiProvider } from "../core/ai-detect.js";
 import { detectRuntime } from "../core/update-adapters.js";
 import { sendTestToTarget, fetchTelegramChats } from "../notifiers/index.js";
 import { getErrorMessage, getErrorStatusCode } from "../core/errors.js";
+import { getEmailSource } from "../core/email-sources.js";
+import { PREVIEW_MAX_EMAILS, previewEmailBoxes } from "../core/email-sync.js";
 import { normalizeAiFailure } from "../core/ai-outage.js";
 import { listProviderModels, resolveUnsavedAiConfig, testProviderConnection } from "../providers/probe.js";
-import { authorizeRequest, jsonResponse } from "./auth.js";
+import { authorizeRequest, isSameOriginRequest, jsonResponse } from "./auth.js";
 import { readEmailPayload } from "./inbound.js";
 
 const isPlainObject = (value) => Boolean(value && typeof value === "object" && !Array.isArray(value));
@@ -154,6 +156,42 @@ export async function handleTestRoute(request, env) {
       return jsonResponse(result);
     } catch (err) {
       return aiErrorResponse(err, settings, env);
+    }
+  }
+
+  if (url.pathname === "/test/preview" && request.method === "POST") {
+    if (auth.tokenSource === "cookie" && !isSameOriginRequest(request, { requireHeader: true })) {
+      return jsonResponse({ status: "error", error: "Forbidden" }, 403, { "Cache-Control": "no-store" });
+    }
+    const body = await parseOptionalObjectBody(request);
+    const sourceId = typeof body.sourceId === "string" && body.sourceId.trim() ? body.sourceId.trim() : "";
+    let source = null;
+    if (sourceId) {
+      if (!auth.isCapabilityToken && !auth.principal?.roles?.includes("org_admin")) {
+        return jsonResponse({ status: "error", error: "Forbidden" }, 403, { "Cache-Control": "no-store" });
+      }
+      source = await getEmailSource(env, sourceId, tenant);
+      if (!source) {
+        return jsonResponse({ status: "error", error: "Account not found" }, 404, { "Cache-Control": "no-store" });
+      }
+    }
+    const promptProfile = body.promptProfile === null
+      ? null
+      : (isPlainObject(body.promptProfile) ? body.promptProfile : undefined);
+    const preferPromptProfile = typeof body.preferPromptProfile === "boolean" ? body.preferPromptProfile : undefined;
+    const urgencyPrompt = typeof body.urgencyPrompt === "string" ? body.urgencyPrompt : undefined;
+    const limit = body.limit !== undefined ? Math.max(1, Math.min(PREVIEW_MAX_EMAILS, Math.floor(Number(body.limit) || PREVIEW_MAX_EMAILS))) : PREVIEW_MAX_EMAILS;
+    try {
+      const preview = await previewEmailBoxes(source, env, {
+        tenant,
+        promptProfile,
+        preferPromptProfile,
+        urgencyPrompt,
+        limit
+      });
+      return jsonResponse(preview, 200, { "Cache-Control": "no-store" });
+    } catch (err) {
+      return jsonResponse({ status: "error", error: getErrorMessage(err) }, getErrorStatusCode(err, 502), { "Cache-Control": "no-store" });
     }
   }
 

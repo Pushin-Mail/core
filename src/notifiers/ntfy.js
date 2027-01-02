@@ -1,4 +1,5 @@
 import { buildEmailTitle, buildFooterLines, buildMetadataLines, composeBoundedMessage } from "../core/notification-format.js";
+import { hasExplicitPriority, isCorePriorityPayload, mapCorePriorityForChannel } from "./priority.js";
 
 function sanitizeHeaderValue(value) {
   const clean = String(value || "Email Alert").replace(/[\r\n]+/g, " ").trim();
@@ -73,7 +74,11 @@ export async function sendNtfy(target, payloadInput) {
   const headers = {
     Title: sanitizeHeaderValue(effectiveTitle)
   };
-  const mappedPriority = mapNtfyPriority(target.priority ?? priority);
+  const mappedPriority = hasExplicitPriority(target.priority)
+    ? mapNtfyPriority(target.priority)
+    : (isCorePriorityPayload(payloadInput)
+      ? mapCorePriorityForChannel("ntfy", payloadInput.triagePriority ?? priority)
+      : mapNtfyPriority(priority));
   if (mappedPriority) headers.Priority = mappedPriority;
   if (target.tags) headers.Tags = sanitizeHeaderValue(target.tags);
   if (target.click) headers.Click = sanitizeHeaderValue(target.click);

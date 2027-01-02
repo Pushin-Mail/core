@@ -85,6 +85,8 @@ export interface NotificationPayload {
   includeAccountType?: boolean;
   categoryId?: string | null;
   triagePriority?: number;
+  priorityScale?: "core" | "legacy";
+  priorityLevel?: "none" | "normal" | "important" | "critical";
   groupKey?: string;
   conversationId?: string;
   sourceKind?: string;
@@ -310,6 +312,8 @@ export interface PromptCategory {
 export interface PromptProfile {
   id?: string;
   name?: string;
+  mode?: "boxes" | "categories";
+  priorityMode?: boolean;
   categories: PromptCategory[];
 }
 
@@ -374,6 +378,7 @@ export interface RunTriageOptions {
   hooks?: LifecycleHooks | LifecycleHooks[];
   dedupeStore?: DedupeStore;
   trackOutage?: boolean;
+  skipLiveSelection?: boolean;
   conversationBuffer?: ConversationBuffer;
   cooldownTracker?: Pick<ConversationBuffer, "shouldSuppressAlert" | "recordAlert">;
   decisionInvoker?: (env: Env, model: string, prompt: string, options?: Record<string, any>) => Promise<any>;
@@ -409,6 +414,7 @@ export interface TriageResult {
     suppressedByCooldown: boolean;
     deduplicated: boolean;
     quietHoursOverride: boolean;
+    unmatched?: boolean;
     categoryId: string | null;
     priority: number;
     dispatched: boolean;

@@ -637,6 +637,7 @@ export const settingsSourcesScript = `
     renderProviderPicker();
     renderSignInCard();
     renderConnectedSources();
+    if (typeof updatePreviewSourceOptions === 'function') updatePreviewSourceOptions(connectedSources);
   };
 
   const bindSourceControls = () => {

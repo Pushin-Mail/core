@@ -133,6 +133,7 @@ export const settingsClientScript = `
       hintEl.textContent = recommended ? 'Using recommended models: ' + recommended : '';
       el('aiModels').placeholder = recommended ? 'Recommended: ' + recommended : 'Leave blank to use recommended models';
     }
+    if (typeof updatePreviewCallEstimate === 'function') updatePreviewCallEstimate();
   };
 
   const updateActiveModelNote = () => {
@@ -597,6 +598,8 @@ export const settingsClientScript = `
     if (s._meta && 'ingestToken' in s._meta) {
       metaState = { ...metaState, ...s._meta };
     }
+    metaState.savedAiProvider = s.aiProvider || 'cloudflare';
+    metaState.savedAiModels = s.aiModels || '';
     updateUrlDisplays();
     loadAiFields(s);
     el('aiGatewayId').value = s.aiGatewayId || '';
@@ -657,8 +660,8 @@ export const settingsClientScript = `
     notifyOnError: el('notifyOnError').checked,
     defaultPriority: Number(el('defaultPriority').value),
     defaultSound: el('defaultSound').value,
-    preferPromptProfile: el('preferPromptProfile').checked,
-    promptProfile: readPromptProfile(),
+    preferPromptProfile: typeof resolvePreferPromptProfileForSave === 'function' ? resolvePreferPromptProfileForSave() : el('preferPromptProfile').checked,
+    promptProfile: typeof resolveProfileForSave === 'function' ? resolveProfileForSave() : readPromptProfile(),
     rules: {
       alwaysUrgentSenders: el('alwaysUrgentSenders').value,
       neverUrgentSenders: el('neverUrgentSenders').value,
@@ -706,6 +709,11 @@ export const settingsClientScript = `
     }
     if (res.data?._meta && 'aiProviderError' in res.data._meta) {
       metaState.aiProviderError = res.data._meta.aiProviderError || '';
+    }
+    if (res.data?.settings) {
+      metaState.savedAiProvider = res.data.settings.aiProvider || metaState.savedAiProvider || 'cloudflare';
+      metaState.savedAiModels = res.data.settings.aiModels || '';
+      if (typeof updatePreviewCallEstimate === 'function') updatePreviewCallEstimate();
     }
     if (res.data?._meta && 'aiModelStatus' in res.data._meta) {
       metaState.aiModelStatus = res.data._meta.aiModelStatus;
@@ -758,6 +766,7 @@ export const settingsClientScript = `
   };
 
   bindPipelineTests();
+  if (typeof bindPlainBoxControls === 'function') bindPlainBoxControls();
   if (typeof bindAiControls === 'function') bindAiControls();
   if (typeof bindUpdateControls === 'function') bindUpdateControls();
   if (typeof bindSourceControls === 'function') bindSourceControls();
@@ -836,8 +845,16 @@ export const settingsClientScript = `
     }
   });
   el('addTarget').onclick = () => addQuickTarget(notifierSchemas[0]?.type || 'ntfy');
-  el('loadDefaultProfile').onclick = () => { renderPromptProfile({ categories: defaultProfileCategories }, true); markDirty(); };
-  el('addCategory').onclick = () => { el('profileCategoriesContainer').appendChild(createCategoryRow({ enabled: true, priority: 2, notify: 'if_urgent' })); markDirty(); };
+  el('loadDefaultProfile').onclick = () => {
+    renderPromptProfile({ categories: defaultProfileCategories }, true);
+    if (typeof plainBoxModeActive !== 'undefined') { plainBoxModeActive = false; advancedCategoriesEdited = true; updateBoxNotices(); }
+    markDirty();
+  };
+  el('addCategory').onclick = () => {
+    el('profileCategoriesContainer').appendChild(createCategoryRow({ enabled: true, priority: 2, notify: 'if_urgent' }));
+    if (typeof plainBoxModeActive !== 'undefined') { plainBoxModeActive = false; advancedCategoriesEdited = true; updateBoxNotices(); }
+    markDirty();
+  };
   el('updatePrompt').onclick = () => withButtonLoading(el('updatePrompt'), 'Updating...', async () => {
     const res = await apiCall('/settings', { method: 'POST', body: JSON.stringify({ urgencyPrompt: el('urgencyPrompt').value }) });
     showResult('testResults', res.ok ? 'Prompt updated successfully' : 'Error: ' + (res.data.error || res.status), res.ok);
@@ -903,7 +920,7 @@ export const settingsClientScript = `
 
   const onAreaMutation = (e) => {
     if (e.target.closest('#softwareUpdatesSection') || e.target.closest('#emailSourcesArea')) return;
-    if (e.target.closest('section, details') && !e.target.id?.startsWith('test') && !e.target.id?.startsWith('msg')) markDirty();
+    if (e.target.closest('section, details') && !e.target.id?.startsWith('test') && !e.target.id?.startsWith('msg') && e.target.id !== 'previewSourceSelect') markDirty();
   };
   el('settingsArea').addEventListener('input', onAreaMutation);
   el('settingsArea').addEventListener('change', onAreaMutation);

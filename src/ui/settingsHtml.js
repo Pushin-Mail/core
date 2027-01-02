@@ -329,6 +329,64 @@ export const settingsHtml = `<!DOCTYPE html>
       </div>
     </section>
 
+    <section class="section" id="plainBoxesSection">
+      <h2>What emails should notify you?</h2>
+      <div class="hint">Describe wanted and unwanted emails in plain language. Anything not described in &ldquo;Notify me about&rdquo; counts as &ldquo;Don&apos;t notify me about&rdquo;. Leave &ldquo;Notify me about&rdquo; empty to use the default urgent categories minus anything in &ldquo;Don&apos;t notify me about&rdquo;.</div>
+      <div id="customPromptOverrideWarning" class="test-result warn hidden">
+        Your custom prompt under Advanced is currently overriding these boxes.
+        <button type="button" class="secondary small" id="useBoxesOverCustomPrompt">Use these boxes instead</button>
+      </div>
+      <div id="advancedCategoriesNotice" class="test-result info hidden">
+        You are using custom categories configured under Advanced. Edit them there, or switch to simple boxes.
+        <button type="button" class="secondary small" id="switchToPlainBoxes">Switch to simple boxes</button>
+      </div>
+      <div id="plainTwoBoxWrap">
+        <label for="boxNotifyMe">Notify me about:</label>
+        <textarea class="compact" id="boxNotifyMe" placeholder="Clients who are upset, failed payments, deliveries arriving today"></textarea>
+      </div>
+      <div id="priorityBoxesWrap" class="hidden">
+        <div id="boxCriticalWrap" class="hidden">
+          <div class="notification-target-header">
+            <label for="boxCritical" style="margin-top:10px;">Critical (loud):</label>
+            <label class="inline-check" style="margin-top:10px;"><input type="checkbox" id="boxCriticalQuietOverride" checked> Break through quiet hours</label>
+          </div>
+          <textarea class="compact" id="boxCritical" placeholder="Production outages, security lockouts, urgent family calls"></textarea>
+        </div>
+        <div id="boxImportantWrap" class="hidden">
+          <label for="boxImportant">Important (normal alert):</label>
+          <textarea class="compact" id="boxImportant" placeholder="Clients who are upset, failed payments, approvals"></textarea>
+        </div>
+        <div id="boxNormalWrap" class="hidden">
+          <label for="boxNormal">Normal (quiet alert):</label>
+          <textarea class="compact" id="boxNormal" placeholder="Deliveries arriving today, thread replies"></textarea>
+        </div>
+        <div class="btn-bar">
+          <button type="button" class="pill" id="addCriticalBoxBtn">+ Add Critical</button>
+          <button type="button" class="pill" id="addImportantBoxBtn">+ Add Important</button>
+          <button type="button" class="pill" id="addNormalBoxBtn">+ Add Normal</button>
+        </div>
+      </div>
+      <div id="priorityCombineConfirm" class="test-result warn hidden" style="white-space:normal;">
+        <div><strong>Turn off priorities?</strong> This will combine your alerting boxes into &ldquo;Notify me about&rdquo;:</div>
+        <pre class="token-display" id="priorityCombinePreview" style="white-space:pre-wrap;"></pre>
+        <div class="btn-bar">
+          <button type="button" class="small" id="priorityCombineConfirmBtn">Combine &amp; turn off priorities</button>
+          <button type="button" class="secondary small" id="priorityCombineCancelBtn">Cancel</button>
+        </div>
+      </div>
+      <label for="boxDontNotify">Don&apos;t notify me about:</label>
+      <textarea class="compact" id="boxDontNotify" placeholder="Newsletters, sales, LinkedIn"></textarea>
+      <label class="inline-check"><input type="checkbox" id="usePriorityBoxes"> Use priority levels (Critical, Important, Normal)</label>
+      <div class="inline-row" style="margin-top:10px;">
+        <select id="previewSourceSelect" style="flex:1 1 200px;">
+          <option value="">Built-in sample emails (3)</option>
+        </select>
+        <button type="button" class="secondary" id="previewBoxesBtn">Preview</button>
+      </div>
+      <div class="hint" id="previewAiCallEstimate">Will make up to 3 AI calls using your current unsaved boxes (nothing is saved, stored, or sent).</div>
+      <div id="previewBoxesResults"></div>
+    </section>
+
     <section class="section" id="targetsSection">
       <h2>Notification Targets</h2>
       <div id="targetsEmpty" class="empty-state hidden">No notification targets added yet. Use a Quick Start pill above or click Add Target.</div>
@@ -522,8 +580,8 @@ export const settingsHtml = `<!DOCTYPE html>
       </div>
     </details>
 
-    <details class="section section-details">
-      <summary>Urgency Prompt &amp; Categorized Profile</summary>
+    <details class="section section-details" id="advancedSettingsDetails">
+      <summary>Advanced: Prompt &amp; Categories</summary>
       <div class="details-body">
         <label>Prompt (supports {{sender}}, {{subject}}, {{body}}, {{to}}, {{date}}):</label>
         <textarea id="urgencyPrompt"></textarea>

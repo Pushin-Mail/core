@@ -1,4 +1,5 @@
 import { buildEmailTitle, buildFooterLines, buildMetadataLines, composeBoundedMessage } from "../core/notification-format.js";
+import { hasExplicitPriority, isCorePriorityPayload, mapCorePriorityForChannel } from "./priority.js";
 
 export async function sendGotify(target, payloadInput) {
   const url = (target.server || "").replace(/\/$/, "");
@@ -9,9 +10,11 @@ export async function sendGotify(target, payloadInput) {
   const { title, message, priority, summarized } = payloadInput;
   const isFull = summarized === false;
 
-  const effectivePriority = target.priority !== undefined && target.priority !== ""
+  const effectivePriority = hasExplicitPriority(target.priority)
     ? Number(target.priority)
-    : (priority !== undefined ? Number(priority) : 5);
+    : (isCorePriorityPayload(payloadInput)
+      ? mapCorePriorityForChannel("gotify", payloadInput.triagePriority ?? priority)
+      : (priority !== undefined ? Number(priority) : 5));
 
   const body = {
     title: isFull ? buildEmailTitle(payloadInput, 150) : (title || "Email Alert"),

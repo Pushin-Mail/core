@@ -1,4 +1,5 @@
 import { buildEmailTitle, buildFooterLines, buildMetadataLines, composeBoundedMessage, truncateText } from "../core/notification-format.js";
+import { hasExplicitPriority, isCorePriorityPayload, mapCorePriorityForChannel } from "./priority.js";
 
 export async function sendPushover(target, payloadInput) {
   const token = target.token || target.appToken;
@@ -9,12 +10,11 @@ export async function sendPushover(target, payloadInput) {
   const { title, message, sound, priority, summarized } = payloadInput;
   const isFull = summarized === false;
 
-  const effectivePriority = target.priority !== undefined && target.priority !== ""
-    ? Number(target.priority)
-    : priority;
-  const resolvedPriority = Number.isFinite(effectivePriority)
-    ? Math.max(-2, Math.min(2, Math.trunc(effectivePriority)))
-    : 0;
+  const resolvedPriority = hasExplicitPriority(target.priority)
+    ? (Number.isFinite(Number(target.priority)) ? Math.max(-2, Math.min(2, Math.trunc(Number(target.priority)))) : 0)
+    : (isCorePriorityPayload(payloadInput)
+      ? mapCorePriorityForChannel("pushover", payloadInput.triagePriority ?? priority)
+      : (Number.isFinite(Number(priority)) ? Math.max(-2, Math.min(2, Math.trunc(Number(priority)))) : 0));
 
   const body = {
     token,

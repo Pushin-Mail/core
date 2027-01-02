@@ -1,3 +1,4 @@
+import { getConfiguredModels } from "./config.js";
 import { resolveTenantContext, tenantScopeKey } from "./context.js";
 import { getErrorMessage } from "./errors.js";
 import { getOrgPolicy, resolveEffectiveSettings } from "./org-policy.js";
@@ -7,7 +8,8 @@ import { dispatchNotifications, getSettings } from "./settings.js";
 import { resolveStore } from "./store.js";
 import { createDeferrableCursorStore, createStoreBackedDedupeStore, createStoreBackedSyncCursorStore } from "./sync-stores.js";
 import { triageEnvelope } from "./triage.js";
-import { recordAiFailure, recordAiRecovery } from "./ai-outage.js";
+import { collectEnvAiSecrets, recordAiFailure, recordAiRecovery } from "./ai-outage.js";
+import { getActiveBoxCategories, isBoxProfile } from "./prompt-profile.js";
 import { redactAiSecrets } from "../providers/errors.js";
 import {
   listActiveEmailSourceTenants,
@@ -33,6 +35,27 @@ const ONE_HOUR_MS = 60 * 60 * 1000;
 const MAX_CONSECUTIVE_AI_FAILURES = 3;
 const SYNC_IN_FLIGHT_LIMIT_MS = 15 * 60 * 1000;
 const DEDUPE_TTL_MS = AI_RETRY_WINDOW_MS + ONE_DAY_MS;
+export const PREVIEW_MAX_EMAILS = 3;
+export const BUILTIN_PREVIEW_SAMPLES = [
+  {
+    from: "client@acme.example",
+    subject: "Re: Invoice issue — need help today",
+    date: "2026-01-15T10:15:00Z",
+    bodyText: "We were double-charged on invoice #4821 and our account manager has not replied yet. Please fix this today."
+  },
+  {
+    from: "shipping@parcel.example",
+    subject: "Your package is out for delivery today",
+    date: "2026-01-15T11:30:00Z",
+    bodyText: "Track #1Z999AA10123456784 is on the delivery truck and will arrive today between 2pm and 6pm."
+  },
+  {
+    from: "news@digest.example",
+    subject: "Weekly product roundup & 20% off",
+    date: "2026-01-15T12:00:00Z",
+    bodyText: "Top stories from this week plus a limited-time coupon code. Unsubscribe anytime."
+  }
+];
 const inFlightSyncs = new Map();
 const isPlainObject = (value) => Boolean(value && typeof value === "object" && !Array.isArray(value));
 
@@ -319,6 +342,122 @@ export async function dryRunEmailSource(source, env, deps = {}) {
     });
   }
   return { sourceId: source.id, count: emails.length, emails };
+}
+
+function resolvePreviewBoxLabel(result, activeProfile) {
+  if (result._meta?.source === "rule") {
+    return `Rule: ${result._meta.matchedRule?.rule || "rule"}`;
+  }
+  if (result._meta?.unmatched === true) {
+    return "Don't notify me about";
+  }
+  const catId = result.category_id;
+  if (catId === "dont_notify") return "Don't notify me about";
+  if (isBoxProfile(activeProfile)) {
+    const { inclusions, exclusion } = getActiveBoxCategories(activeProfile);
+    if (catId) {
+      const hit = inclusions.find((c) => c.id === catId);
+      if (hit) return hit.label;
+      if (exclusion && exclusion.id === catId) return exclusion.label;
+    }
+  } else if (activeProfile && Array.isArray(activeProfile.categories) && catId) {
+    const hit = activeProfile.categories.find((c) => c && c.id === catId);
+    if (hit?.label) return hit.label;
+  }
+  return catId || (result.is_urgent ? "Notify me about" : "Don't notify me about");
+}
+
+function resolvePreviewReason(result) {
+  if (result._meta?.unmatched === true) return "nothing matched";
+  return String(result.reason || "");
+}
+
+export async function previewEmailBoxes(source, env, deps = {}) {
+  const tenant = resolveTenantContext(deps.tenant);
+  const rawLimit = Number(deps.limit);
+  const cap = Number.isFinite(rawLimit)
+    ? Math.max(1, Math.min(PREVIEW_MAX_EMAILS, Math.floor(rawLimit)))
+    : PREVIEW_MAX_EMAILS;
+  const baseSettings = deps.settings || await getSettings(env, tenant);
+  const unsavedSettings = {
+    ...baseSettings,
+    ...(deps.promptProfile === null ? { promptProfile: null } : (isPlainObject(deps.promptProfile) ? { promptProfile: deps.promptProfile } : {})),
+    ...(typeof deps.preferPromptProfile === "boolean" ? { preferPromptProfile: deps.preferPromptProfile } : {}),
+    ...(typeof deps.urgencyPrompt === "string" ? { urgencyPrompt: deps.urgencyPrompt } : {})
+  };
+  const orgPolicy = deps.orgPolicy !== undefined ? deps.orgPolicy : await getOrgPolicy(env, tenant.orgId);
+  const effectiveSettings = buildEffectiveAccountSettings(unsavedSettings, source, orgPolicy);
+  const overriddenBySourceProfile = Boolean(isPlainObject(source?.promptProfileOverride));
+  const configuredModels = getConfiguredModels(env, effectiveSettings);
+  const modelCount = Math.max(1, configuredModels.length);
+  const triageFn = deps.triageFn || triageEnvelope;
+  const usedSamples = !source;
+  let envelopes;
+  if (usedSamples) {
+    envelopes = BUILTIN_PREVIEW_SAMPLES.slice(0, cap);
+  } else {
+    const connector = deps.connector || await createConnectorForSource(source, env, { ...deps, tenant, maxBodyLength: effectiveSettings.maxBodyLength });
+    try {
+      const fetched = await connector.fetchRecent(cap);
+      envelopes = Array.isArray(fetched) ? fetched.slice(0, cap) : [];
+    } finally {
+      await tryDisconnect(connector, false);
+    }
+  }
+  const secrets = collectEnvAiSecrets(env, effectiveSettings);
+  const emails = [];
+  for (const envelope of envelopes) {
+    try {
+      const safeOptions = {
+        ...(deps.triageOptions || {}),
+        dryRun: true,
+        trackOutage: false,
+        skipLiveSelection: true,
+        tenant,
+        settings: effectiveSettings,
+        dispatchNotifications: undefined
+      };
+      const result = await triageFn(
+        source ? { ...envelope, accountId: source.id } : { source: { kind: "email", provider: "preview" }, ...envelope },
+        env,
+        safeOptions
+      );
+      emails.push({
+        ok: true,
+        from: envelope.from || "",
+        subject: envelope.subject || "(No Subject)",
+        date: envelope.date || "",
+        box: resolvePreviewBoxLabel(result, effectiveSettings.promptProfile),
+        wouldAlert: Boolean(result.is_urgent && !result._meta?.suppressedByQuietHours),
+        isUrgent: Boolean(result.is_urgent),
+        suppressedByQuietHours: Boolean(result._meta?.suppressedByQuietHours),
+        priority: result.priority,
+        categoryId: result.category_id,
+        unmatched: Boolean(result._meta?.unmatched),
+        reason: resolvePreviewReason(result),
+        source: result._meta?.source || "ai"
+      });
+    } catch (err) {
+      emails.push({
+        ok: false,
+        from: envelope.from || "",
+        subject: envelope.subject || "(No Subject)",
+        date: envelope.date || "",
+        error: redactAiSecrets(getErrorMessage(err), secrets)
+      });
+    }
+  }
+  return {
+    sourceId: source ? source.id : null,
+    usedSamples,
+    maxEmails: PREVIEW_MAX_EMAILS,
+    emailCount: envelopes.length,
+    modelCount,
+    aiCallCap: envelopes.length * modelCount,
+    overriddenBySourceProfile,
+    count: emails.length,
+    emails
+  };
 }
 
 async function sendReconnectAlert(env, source, message, tenant, deps) {
