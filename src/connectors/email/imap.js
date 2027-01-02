@@ -40,6 +40,10 @@ function parseUidValidity(responseText) {
   return match ? Number(match[1]) : null;
 }
 
+function hasMessageBody(fetchResponse) {
+  return /\bBODY\[\]/i.test(String(fetchResponse || ""));
+}
+
 function resolveImapMailboxes(folders, mailbox) {
   if (typeof folders === "string") {
     const parsed = folders.split(",").map((f) => f.trim()).filter(Boolean);
@@ -117,6 +121,22 @@ export function createImapConnector(options = {}) {
     return transport.sendCommand(tag, command);
   };
 
+  const saveNewestCursor = async (examineRes) => {
+    const uidValidity = parseUidValidity(examineRes);
+    const uidNext = parseUidNext(examineRes);
+    let lastUid = 0;
+    if (uidNext !== null) {
+      lastUid = uidNext - 1;
+    } else if (parseExistsCount(examineRes) !== 0) {
+      const searchRes = await sendCmd("UID SEARCH ALL");
+      if (!/^\* SEARCH\b/im.test(String(searchRes))) throw new Error("IMAP server did not report its newest message");
+      lastUid = maxUid(parseUidList(searchRes));
+    }
+    const cursor = { uidValidity, lastUid };
+    if (cursorStore) await cursorStore.setCursor(scope, cursor);
+    return cursor;
+  };
+
   return {
     id: "imap",
     kind: "email",
@@ -148,19 +168,7 @@ export function createImapConnector(options = {}) {
     },
     async bootstrapCursor() {
       if (!transport) await this.connect();
-      const examineRes = await sendCmd(`EXAMINE "${escapeImapQuoted(primaryMailbox)}"`);
-      const uidValidity = parseUidValidity(examineRes);
-      const uidNext = parseUidNext(examineRes);
-      let highestUid = 0;
-      if (uidNext !== null) {
-        highestUid = uidNext - 1;
-      } else if (parseExistsCount(examineRes) !== 0) {
-        const searchRes = await sendCmd("UID SEARCH ALL");
-        highestUid = maxUid(parseUidList(searchRes));
-      }
-      const cursor = { uidValidity, lastUid: highestUid };
-      if (cursorStore) await cursorStore.setCursor(scope, cursor);
-      return cursor;
+      return saveNewestCursor(await sendCmd(`EXAMINE "${escapeImapQuoted(primaryMailbox)}"`));
     },
     async fetchRecent(limit = 3) {
       if (!transport) await this.connect();
@@ -186,22 +194,25 @@ export function createImapConnector(options = {}) {
     async syncNew() {
       if (!transport) await this.connect();
       const examineRes = await sendCmd(`EXAMINE "${escapeImapQuoted(primaryMailbox)}"`);
-      const uidValidity = parseUidValidity(examineRes);
       const saved = cursorStore ? await cursorStore.getCursor(scope) : null;
-      const lastUid = saved && (!uidValidity || saved.uidValidity === uidValidity) ? Number(saved.lastUid || 0) : 0;
+      const uidValidity = parseUidValidity(examineRes) || saved?.uidValidity || null;
+      if (saved?.uidValidity && saved.uidValidity !== uidValidity) {
+        return { envelopes: [], cursor: await saveNewestCursor(examineRes), rebootstrapped: true };
+      }
+      const lastUid = Number(saved?.lastUid || 0);
       const searchRes = await sendCmd(`UID SEARCH UID ${lastUid + 1}:*`);
       const uids = parseUidList(searchRes).filter((u) => u > lastUid);
       const envelopes = [];
       let newestUid = lastUid;
       for (const uid of uids) {
         const rawResponse = await sendCmd(`UID FETCH ${uid} (BODY.PEEK[])`);
+        if (uid > newestUid) newestUid = uid;
+        if (!hasMessageBody(rawResponse)) continue;
         const rawMime = extractImapLiteral(rawResponse);
         const parsed = await parseEmail(rawMime, { maxBodyLength });
         envelopes.push(emailToEnvelope({ ...parsed, messageId: parsed.messageId || `imap:${uidValidity || 0}:${uid}` }, { provider: "imap", accountId, maxBodyLength }));
-        if (uid > newestUid) newestUid = uid;
       }
-      const validityChanged = Boolean(saved && uidValidity && saved.uidValidity !== uidValidity);
-      if (cursorStore && (uids.length > 0 || !saved || validityChanged)) {
+      if (cursorStore && (uids.length > 0 || !saved)) {
         await cursorStore.setCursor(scope, { uidValidity, lastUid: newestUid });
       }
       health.recordEvent();

@@ -125,8 +125,10 @@ export function createGmailConnector(options = {}) {
       for (const id of ids) {
         const msgRes = await fetchImpl(`${baseUrl}/users/me/messages/${encodeURIComponent(id)}?format=full`, { headers: await authHeaders() });
         const msgData = await msgRes.json().catch(() => ({}));
-        if (msgRes.status === 401) throw buildGmailError("Gmail message fetch failed", 401, msgData?.error?.message);
-        if (msgRes.ok && matchesLabels(msgData)) {
+        if (msgRes.status === 404) continue;
+        if (!msgRes.ok) throw buildGmailError("Gmail message fetch failed", msgRes.status, msgData?.error?.message);
+        if (!msgData?.id) throw buildGmailError("Gmail message fetch failed", 502, "unreadable message");
+        if (matchesLabels(msgData)) {
           const env = normalizeGmailMessage(msgData, { accountId, maxBodyLength });
           if (env) envelopes.push(env);
         }

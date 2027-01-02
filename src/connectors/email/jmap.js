@@ -32,6 +32,13 @@ function buildJmapError(prefix, status) {
   return Object.assign(err, { statusCode: status || 502 });
 }
 
+function readJmapResult(responses, method) {
+  const result = responses.find((r) => r[0] === method)?.[1];
+  if (result) return result;
+  const type = String(responses.find((r) => r[0] === "error")?.[1]?.type || "no response");
+  throw Object.assign(new Error(`JMAP ${method} failed: ${type}`), { statusCode: 502 });
+}
+
 export function createJmapConnector(options = {}) {
   const {
     origin,
@@ -83,16 +90,11 @@ export function createJmapConnector(options = {}) {
     const wantsInboxOnly = Array.isArray(folders) && folders.length === 1 && String(folders[0]).toLowerCase() === "inbox";
     if (!wantsInboxOnly) return null;
     if (inboxIdCache !== null) return inboxIdCache || null;
-    try {
-      const responses = await rpc(session, [["Mailbox/query", { accountId: mailAccountId, filter: { role: "inbox" } }, "m1"]]);
-      const queryResp = responses.find((r) => r[0] === "Mailbox/query")?.[1];
-      const id = Array.isArray(queryResp?.ids) && queryResp.ids[0] ? String(queryResp.ids[0]) : "";
-      inboxIdCache = id;
-      return id || null;
-    } catch {
-      inboxIdCache = "";
-      return null;
-    }
+    const responses = await rpc(session, [["Mailbox/query", { accountId: mailAccountId, filter: { role: "inbox" } }, "m1"]]);
+    const { ids } = readJmapResult(responses, "Mailbox/query");
+    if (!Array.isArray(ids)) throw buildJmapError("JMAP inbox lookup returned no mailbox list", 502);
+    inboxIdCache = ids[0] ? String(ids[0]) : "";
+    return inboxIdCache || null;
   };
 
   return {
@@ -134,8 +136,12 @@ export function createJmapConnector(options = {}) {
           ["Email/get", { accountId: mailAccountId, "#ids": { resultOf: "q1", name: "Email/query", path: "/ids" }, fetchTextBodyValues: true, fetchHTMLBodyValues: true }, "g1"]
         ];
       const responses = await rpc(session, methodCalls);
-      const changesResp = responses.find((r) => r[0] === "Email/changes")?.[1];
-      const getResp = responses.find((r) => r[0] === "Email/get")?.[1];
+      if (sinceState && responses.some((r) => r[0] === "error" && r[1]?.type === "cannotCalculateChanges")) {
+        const cursor = await this.bootstrapCursor();
+        return { envelopes: [], state: cursor.state, rebootstrapped: true };
+      }
+      const changesResp = sinceState ? readJmapResult(responses, "Email/changes") : null;
+      const getResp = readJmapResult(responses, "Email/get");
       const nextState = changesResp?.newState || getResp?.state || sinceState;
       let items = Array.isArray(getResp?.list) ? getResp.list : [];
       if (inboxId) {

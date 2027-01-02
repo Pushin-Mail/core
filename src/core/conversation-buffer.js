@@ -6,6 +6,7 @@ import {
   commitFlushSuccess,
   evaluateAlertCooldown,
   evaluateStructuralFilter,
+  flushEach,
   isFlushDue,
   prepareFlushTransition,
   resolveBatchMode,
@@ -103,24 +104,10 @@ export function createConversationBuffer(options = {}) {
     ingest,
     flush,
     async flushDue(atMs = now()) {
-      const out = [];
-      for (const [key, state] of states.entries()) {
-        if (isFlushDue(state, atMs)) {
-          const item = await flush(key, { reason: "due" });
-          if (item) out.push(item);
-        }
-      }
-      return out;
+      return flushEach([...states.keys()], (key) => (isFlushDue(states.get(key), atMs) ? flush(key, { reason: "due" }) : null));
     },
     async flushAll(reason = "manual") {
-      const out = [];
-      for (const [key, state] of states.entries()) {
-        if (state.pending.length > 0) {
-          const item = await flush(key, { reason });
-          if (item) out.push(item);
-        }
-      }
-      return out;
+      return flushEach([...states.keys()], (key) => flush(key, { reason }));
     },
     shouldSuppressAlert(key, priority = 0, atMs = now()) {
       return evaluateAlertCooldown(states.get(key), priority, config, atMs);

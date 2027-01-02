@@ -121,6 +121,7 @@ test("JMAP connector discovers session, syncs state cursor, and parses StateChan
       }
       return new Response(JSON.stringify({
         methodResponses: [
+          ["Mailbox/query", { ids: [] }, "m1"],
           ["Email/changes", { newState: "s2" }, "c1"],
           ["Email/get", { state: "s2", list: [{ id: "e1", messageId: ["<j1@ex.com>"], from: [{ email: "boss@ex.com" }], subject: "JMAP Ping", textBody: [{ partId: "1" }], bodyValues: { 1: { value: "Review PR" } } }] }, "g1"]
         ]
@@ -148,7 +149,10 @@ test("IMAP connector uses read-only EXAMINE, UID cursor, and XOAUTH2", async () 
         sent.push(cmd);
         if (cmd.startsWith("EXAMINE")) return "* OK [UIDVALIDITY 77]\r\nA OK";
         if (cmd.startsWith("UID SEARCH")) return "* SEARCH 10 11\r\nA OK";
-        if (cmd.startsWith("UID FETCH")) return "From: bob@ex.com\r\nSubject: IMAP Test\r\n\r\nHello IMAP";
+        if (cmd.startsWith("UID FETCH")) {
+          const mime = "From: bob@ex.com\r\nSubject: IMAP Test\r\n\r\nHello IMAP";
+          return `* 1 FETCH (BODY[] {${mime.length}}\r\n${mime})\r\nA OK`;
+        }
         return "A OK";
       },
       async idle() { return true; },
@@ -802,7 +806,7 @@ test("Gmail, MS Graph, and JMAP avoid cursor writes on empty polls", async () =>
     fetch: async (url) => {
       if (url.includes(".well-known/jmap")) return new Response(JSON.stringify({ apiUrl: "https://jmap.example.com/api", primaryAccounts: { "urn:ietf:params:jmap:mail": "a1" } }));
       if (jPhase === "boot") return new Response(JSON.stringify({ methodResponses: [["Email/query", { queryState: "s1" }, "q1"], ["Email/get", { state: "s1", list: [] }, "g0"]] }));
-      return new Response(JSON.stringify({ methodResponses: [["Email/changes", { newState: "s2" }, "c1"], ["Email/get", { state: "s2", list: [] }, "g1"]] }));
+      return new Response(JSON.stringify({ methodResponses: [["Mailbox/query", { ids: ["inbox"] }, "m1"], ["Email/changes", { newState: "s2" }, "c1"], ["Email/get", { state: "s2", list: [] }, "g1"]] }));
     }
   });
   await jmap.bootstrapCursor();

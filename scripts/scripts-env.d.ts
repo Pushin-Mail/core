@@ -39,10 +39,11 @@ declare module "node:fs" {
   export function mkdirSync(path: string, options?: { recursive?: boolean }): void;
   export function readFileSync(path: string, encoding?: string): any;
   export function writeFileSync(path: string, data: any, encoding?: string): void;
+  export function mkdtempSync(prefix: string): string;
   export function renameSync(oldPath: string, newPath: string): void;
   export function readdirSync(path: string): string[];
   export function realpathSync(path: string): string;
-  export function rmSync(path: string, options?: { force?: boolean }): void;
+  export function rmSync(path: string, options?: { force?: boolean; recursive?: boolean }): void;
 }
 
 declare module "node:os" {

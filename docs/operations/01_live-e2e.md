@@ -10,6 +10,17 @@ Manual **live** verification runbooks across all shipped capabilities. Shared te
 4. Export config via `GET /settings/export` before mutating rules or prompts.
 5. Keep `npm run tail` (Workers) or server stdout (Node.js) open during every probe so silent model fallback errors surface immediately.
 
+## Service Probe Before Building
+
+Mocks written from documentation repeat its mistakes. Before building on an external API, endpoint, or response field that has no captured reply yet:
+
+1. Ask the maintainer to approve the exact call, the account it uses, and any cost.
+2. Make one **live** call for the success case, and one for the main failure case when it is safe to trigger.
+3. Replace every token, address, name, ID, and message body with **synthetic** values, keeping the structure, field names, types, and status codes.
+4. Save the result under `test/fixtures/` and build the mock from it. *Done when an offline test reads the fixture and a search of the diff finds no real value.*
+
+If approval or an account is unavailable, list the unverified assumptions in the PR.
+
 ## 1. Baseline Deploy, Auth, UI, Email Ingest, Rules & Push
 
 | # | Probe | Action | Criterion (`green` / `red`) |

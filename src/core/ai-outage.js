@@ -279,10 +279,16 @@ export async function recordAiRecovery(env, providerId, settings, options = {}) 
     if (!current || typeof current !== "object" || current.active !== true) {
       return null;
     }
-    if (typeof store.delete === "function") {
-      await store.delete(key).catch(() => void 0);
-    } else {
-      await store.putJson(key, { active: false }).catch(() => void 0);
+    const clear = async () => (typeof store.delete === "function" ? store.delete(key) : store.putJson(key, { active: false }));
+    try {
+      await clear();
+    } catch {
+      await delay(KV_WRITE_RETRY_MS);
+      try {
+        await clear();
+      } catch {
+        return null;
+      }
     }
     return current;
   });

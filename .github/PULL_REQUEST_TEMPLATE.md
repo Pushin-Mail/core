@@ -17,7 +17,7 @@ Select all change types and the highest touched **risk tier** from [`REVIEW.md#r
 
 ## Evidence Packet
 Provide sanitized verification output (synthetic values only — keep real tokens and personal emails out):
-- `npm run check` result (lint, typecheck, `node --test` counts):
+- `npm run check` result (docs, lint, page scripts, typecheck, `node --test` counts):
 - Offline unit tests added/updated under `test/`:
 - Optional pipeline check (`/test/ai`, `/test/inbound`, or local Node smoke test):
 
@@ -27,9 +27,11 @@ Provide sanitized verification output (synthetic values only — keep real token
 - Settings / KV or schema compatibility impact:
 
 ## Checklist
-- [ ] `npm run check` is **green** (`lint`, `typecheck`, `test`)
+- [ ] `npm run check` is **green**
 - [ ] Zero JS comments (`local/no-comments`) and unused bindings prefixed with `_`
 - [ ] Tests run 100% **offline** using **synthetic** emails, `createMemoryStore()`, and mocked `fetch` / `env.AI`
+- [ ] [Author self-check](https://github.com/Pushin-Mail/core/blob/main/docs/internals/05_testing-and-review.md#author-self-check) answered for the final diff, including review fixes
+- [ ] New external API use is built on a captured, sanitized reply, or its unverified assumptions are listed above
 - [ ] Independent **clean-context review** completed against [`REVIEW.md`](https://github.com/Pushin-Mail/core/blob/main/REVIEW.md)
 - [ ] Existing docs checked for accuracy (`docs/user/`, `docs/internals/`, `docs/operations/`, `README.md`) per [`AGENTS.md#documentation`](https://github.com/Pushin-Mail/core/blob/main/AGENTS.md#documentation)
 - [ ] Fits **self-deploy & official-API scope** (flat developer cost as users grow; official APIs/standard protocols only — no ToS-breaking adapters or OS notification scraping)

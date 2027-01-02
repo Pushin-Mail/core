@@ -2,6 +2,9 @@ import { test, afterEach } from "node:test";
 import assert from "node:assert/strict";
 import { createModelInvoker, invokeAnthropic, invokeGemini, invokeOpenAI } from "../src/providers/index.js";
 import { resolveUnsavedAiConfig } from "../src/providers/probe.js";
+import { createRbacAuthProvider } from "../src/core/auth-provider.js";
+import { saveOrgPolicy } from "../src/core/org-policy.js";
+import { handleTestRoute } from "../src/routes/diagnostics.js";
 import { getSettings, saveSettings } from "../src/core/settings.js";
 import { createMemoryStore } from "../src/core/store.js";
 import { handleSettingsRoute } from "../src/routes/settings.js";
@@ -207,5 +210,73 @@ test("anthropic and gemini keys are host-origin bound uniformly across save, pro
     const movedEnv = envFor({ [envKeyName]: "env-secret-should-not-leak" });
     await assert.rejects(() => invokeFn(movedEnv, "m", "p", { baseUrl: customUrl }), /API key is required/, `${provider} env key must not leak to custom host`);
     assert.equal(calls.length, 0, `${provider} made no outbound request`);
+  }
+});
+
+const PROVIDER_HOMES = {
+  openai: OPENAI,
+  anthropic: "https://api.anthropic.com/v1",
+  gemini: "https://generativelanguage.googleapis.com/v1beta",
+  ollama: "http://localhost:11434",
+  "ollama-cloud": "https://ollama.com/v1"
+};
+const CANARY = "canary-synthetic-key-123456";
+
+async function hostsThatReceiveCanary(env, tenant, unsaved) {
+  const hosts = new Set();
+  globalThis.fetch = async (url, init = {}) => {
+    const headers = JSON.stringify([...new Headers(init.headers)]);
+    if (`${url} ${headers} ${init.body || ""}`.includes(CANARY)) hosts.add(new URL(String(url)).origin);
+    return new Response(JSON.stringify({ choices: [{ message: { content: verdict } }], data: [], models: [] }));
+  };
+  const settings = await getSettings(env, tenant);
+  await Promise.resolve().then(() => createModelInvoker(settings, env)(undefined, "synthetic-model", "p")).catch(() => void 0);
+  for (const path of ["/test/ai/connection", "/test/ai/models"]) {
+    await handleTestRoute(new Request(`https://worker.example${path}`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Admin-Token": "admin-synthetic" },
+      body: JSON.stringify(unsaved)
+    }), env);
+  }
+  return [...hosts];
+}
+
+test("a saved key reaches only its own host for every provider, host, and way of changing them", async () => {
+  for (const [owner, home] of Object.entries(PROVIDER_HOMES)) {
+    const homeOrigin = new URL(home).origin;
+    const stay = envFor();
+    await saveSettings(stay, { aiProvider: owner, aiBaseUrl: home, aiApiKey: CANARY });
+    assert.deepEqual(await hostsThatReceiveCanary(stay, undefined, {}), [homeOrigin], `${owner} at home`);
+
+    for (const target of Object.keys(PROVIDER_HOMES)) {
+      for (const aiBaseUrl of [...Object.values(PROVIDER_HOMES), "https://proxy.example/v1", "", undefined]) {
+        const change = { aiProvider: target, ...(aiBaseUrl === undefined ? {} : { aiBaseUrl }) };
+        const label = `${owner} -> ${JSON.stringify(change)}`;
+        const unsaved = envFor();
+        await saveSettings(unsaved, { aiProvider: owner, aiBaseUrl: home, aiApiKey: CANARY });
+        const moved = envFor();
+        await saveSettings(moved, { aiProvider: owner, aiBaseUrl: home, aiApiKey: CANARY });
+        await saveSettings(moved, change);
+        for (const [how, env, body] of [["probed", unsaved, change], ["saved", moved, {}]]) {
+          const leaks = (await hostsThatReceiveCanary(env, undefined, body)).filter((origin) => origin !== homeOrigin);
+          assert.deepEqual(leaks, [], `${label} ${how}`);
+        }
+      }
+    }
+  }
+});
+
+test("an organization provider lock never sends a member's saved key to the locked provider", async () => {
+  const tenant = { orgId: "acme", userId: "u1", accountId: "default" };
+  for (const [owner, home] of Object.entries(PROVIDER_HOMES)) {
+    for (const locked of Object.keys(PROVIDER_HOMES)) {
+      const AUTH_PROVIDER = createRbacAuthProvider({ verify: async () => ({ authenticated: true, principal: { id: "u1", roles: ["member"] }, tenant }) });
+      const env = envFor({ AUTH_PROVIDER });
+      await saveSettings(env, { aiProvider: owner, aiBaseUrl: home, aiApiKey: CANARY }, tenant);
+      await saveOrgPolicy(env, "acme", { orgLockedPolicies: { aiProvider: locked } });
+      assert.equal((await getSettings(env, tenant)).aiProvider, locked);
+      const hosts = await hostsThatReceiveCanary(env, tenant, {});
+      assert.deepEqual(hosts, owner === locked ? [new URL(home).origin] : [], `${owner} locked to ${locked}`);
+    }
   }
 });
