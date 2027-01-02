@@ -110,7 +110,7 @@ The newest 200 alerts, newest first. Both routes return JSON with `Cache-Control
 
 | Method | Path | Behavior |
 |--------|------|----------|
-| `GET` | `/alerts` | `{ "alerts": [...], "nextCursor": "..." }`. Optional `limit` (1–50, default 50) and `cursor` (the previous page's `nextCursor`, which is `null` on the last page). `body` is cut to 200 characters. Returns `400` for an invalid cursor or limit |
+| `GET` | `/alerts` | `{ "alerts": [...], "nextCursor": "..." }`. Optional `limit` (default 50; higher values return 50) and `cursor` (the previous page's `nextCursor`, which is `null` on the last page). `body` is cut to 200 characters. Returns `400` for an invalid cursor or limit |
 | `GET` | `/alerts/:id` | One alert with its full stored text, or `404` if it is unknown or no longer kept |
 
 Each alert has `type`, `alertId`, `sentAt`, `sourceKind`, `title`, `subtitle`, `body`, `summary`, `reason`, `accountType`, `priority`, `categoryId`, `quietHoursOverride`, `isUrgent`, `summarized`, `groupKey`, `conversationId`, `collapseId`, `suppressed`, and `suppressedReason` (`not_urgent`, `quiet_hours`, `cooldown`, `hook`, or `null` for an alert that was sent). A skipped message keeps at most 200 characters of its text.

@@ -9,6 +9,7 @@ export const ALERT_PAGE_LIMIT = 50;
 const PREVIEW_LENGTH = 200;
 const MAX_BODY_LENGTH = 20000;
 const MAX_ID_LENGTH = 256;
+const MAX_ID_BYTES = 480;
 const MAX_TIMESTAMP = 9999999999999;
 const ALERT_ID_PATTERN = /^al_\d{13}_[a-f0-9]{16}$/;
 const ALERT_HISTORY_MODES = new Set(["auto", "sent", "all", "off"]);
@@ -21,7 +22,13 @@ export function createAlertId(nowMs = Date.now()) {
 }
 
 const text = (value, maxLength) => truncateText(value, maxLength);
-const identifier = (value) => (value ? String(value).slice(0, MAX_ID_LENGTH) : null);
+function identifier(value) {
+  if (!value) return null;
+  const encoder = new TextEncoder();
+  let id = String(value).slice(0, MAX_ID_LENGTH);
+  while (encoder.encode(JSON.stringify(id)).length > MAX_ID_BYTES) id = id.slice(0, -1);
+  return id;
+}
 
 function resolveAlertPriority(payload) {
   if (Number.isFinite(payload.triagePriority)) return payload.triagePriority;

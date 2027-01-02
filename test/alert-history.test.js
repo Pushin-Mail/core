@@ -6,6 +6,7 @@ import { createRbacAuthProvider } from "../src/core/auth-provider.js";
 import { syncEmailSource } from "../src/core/email-sync.js";
 import { dispatchNotifications, getSettings, saveSettings } from "../src/core/settings.js";
 import { createKvStore, createMemoryStore } from "../src/core/store.js";
+import { createSqlStore } from "../src/core/stores/sql.js";
 import { triageEnvelope } from "../src/core/triage.js";
 import { createDenoHandler, createDenoKvStore } from "../src/runtimes/deno.js";
 import { createNodeSqliteStore } from "../src/runtimes/sqlite-store.js";
@@ -110,6 +111,14 @@ const STORAGE = {
       })
     });
     try { await fn({ SETTINGS_DB: { prepare } }); } finally { close(); }
+  },
+  Postgres: async (fn) => {
+    const { db, close } = await createNodeSqliteStore(":memory:");
+    const query = async (sql, params) => {
+      assert.ok(!sql.includes("?"));
+      return { rows: db.prepare(sql.replace(/\$\d+/g, "?")).all(...params) };
+    };
+    try { await fn({ SETTINGS_STORE: createSqlStore({ query }, { dialect: "postgres" }) }); } finally { close(); }
   },
   Upstash: async (fn) => withFetch(createUpstashFetch().fetch, () => fn(UPSTASH))
 };

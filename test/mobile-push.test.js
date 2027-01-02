@@ -1,12 +1,12 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { handleRequest } from "../src/app.js";
-import { listAlerts } from "../src/core/alert-history.js";
+import { buildMobileAlert, listAlerts } from "../src/core/alert-history.js";
 import { createMobilePairing, deleteMobileDevice, authenticateDeviceToken, registerMobileDevice } from "../src/core/mobile-devices.js";
 import { dispatchNotifications, saveSettings } from "../src/core/settings.js";
 import { createMemoryStore } from "../src/core/store.js";
 import { triageEnvelope } from "../src/core/triage.js";
-import { MAX_MOBILE_ENVELOPE_BYTES } from "../src/notifiers/mobile-e2ee-frame.js";
+import { MAX_MOBILE_ENVELOPE_BYTES, sealMobileAlert } from "../src/notifiers/mobile-e2ee-frame.js";
 
 const TOPIC_URL = "https://ntfy.example.com/synthetic-topic";
 const fromBase64 = (value) => Uint8Array.from(atob(value), (char) => char.charCodeAt(0));
@@ -82,12 +82,19 @@ test("a large alert sends a wakeup whose alertId returns the full record to the 
   assert.equal((await res.json()).body.length, 9000);
 });
 
-test("without a stored record a large alert is shortened to fit instead of becoming a dead wakeup", async () => {
+test("without a stored record a large alert is shortened to fit instead of becoming a dead wakeup", async (t) => {
+  t.mock.method(console, "error", () => {});
   const env = createEnv();
   const phone = await pairPhone(env);
   const targets = [{ type: "mobile-e2ee", deviceId: phone.deviceId }];
   await saveSettings(env, { notificationTargets: targets });
+  const failSave = async () => {
+    const realPut = env.SETTINGS_STORE.putJson;
+    env.SETTINGS_STORE.putJson = async () => { throw new Error("synthetic outage"); };
+    try { return await sendUrgent(env, "x".repeat(9000)); } finally { env.SETTINGS_STORE.putJson = realPut; }
+  };
   const sends = [
+    failSave,
     () => sendUrgent(env, "警\n\"".repeat(6000), { alertHistory: "off" }),
     () => dispatchNotifications(env, { title: "Reconnect", message: "m".repeat(9000), priority: 1 }),
     () => dispatchNotifications(env, { title: "t".repeat(9000), message: "\u0001".repeat(9000), reason: "r".repeat(9000), summary: "警".repeat(9000) })
@@ -99,6 +106,23 @@ test("without a stored record a large alert is shortened to fit instead of becom
     assert.equal(alert.type, "alert");
     assert.match(alert.alertId, /^al_/);
     assert.ok(alert.title);
+  }
+});
+
+test("the longest identifiers still fit in an alert or a wakeup", async () => {
+  const env = createEnv();
+  const phone = await pairPhone(env);
+  const device = { deviceId: phone.deviceId, e2eeKey: phone.e2eeKey };
+  for (const char of ["警", "\u0001", "😀", "a"]) {
+    const id = char.repeat(400);
+    const alert = buildMobileAlert({ title: "t", body: "b".repeat(9000), groupKey: id, conversationId: id, collapseId: id, categoryId: id });
+    for (const canFetch of [true, false]) {
+      const { body } = await sealMobileAlert(alert, device, { canFetch });
+      assert.ok(new TextEncoder().encode(body).length <= MAX_MOBILE_ENVELOPE_BYTES);
+      const frame = await decrypt(body, phone.e2eeKey);
+      assert.equal(frame.groupKey, alert.groupKey);
+      assert.equal(frame.type, canFetch ? "wakeup" : "alert");
+    }
   }
 });
 
@@ -152,7 +176,7 @@ test("saved and unsaved targets can be tested, but never for another tenant's ph
   assert.equal(denied.calls.length, 0);
 });
 
-test("both channels are listed, and a removed phone's endpoint and key never appear in exports", async () => {
+test("both channels are listed, and a phone's endpoint and key never appear in exports", async () => {
   const env = createEnv();
   const phone = await pairPhone(env);
   await saveSettings(env, { notificationTargets: [{ type: "unifiedpush", deviceId: phone.deviceId }] });

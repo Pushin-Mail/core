@@ -208,7 +208,7 @@ Choose what to keep under **Alert history** in `/settings`:
 |--------|--------------|
 | Automatic (default) | Sent alerts and skipped messages. On Cloudflare KV, sent alerts only, because the free plan allows 1,000 writes a day |
 | Sent alerts only | Sent alerts |
-| Sent alerts, plus a short preview of skipped messages | Both, on any storage. On Cloudflare KV this adds a write for every skipped message |
+| Sent alerts, plus a short preview of skipped messages | Both, on any storage. On Cloudflare KV this adds a write and a list request for every skipped message. The free plan allows 1,000 of each a day |
 | Off | Nothing new. Alerts already saved stay stored. Long alerts to a paired phone are shortened to fit |
 
 The text is stored unencrypted in your server's own storage, so protect that storage and its backups. Alert history is not part of a settings export.

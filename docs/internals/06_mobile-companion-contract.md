@@ -67,7 +67,7 @@ An agent can prepare the config bundle defined in [07_i18n-and-agent-interface.m
 - **What is stored by default:** Sent alerts keep their full text, limited by `maxBodyLength`. SQL, SQLite, Upstash Redis, Deno KV, memory, and file stores also keep suppressed entries with at most 200 characters of the body. The `alertHistory` setting overrides this or turns history off. Turning it off does not erase saved entries.
 - **IDs sort newest first,** so a page cursor is the last ID seen, and alerts that arrive while a client pages never shift or repeat entries.
 - **Fetch after a wakeup:** On Cloudflare KV the entry can be missing from another location for about a minute. Retry a `404` before showing the alert as unavailable.
-- **Cloudflare KV trap:** KV free tier caps at 1,000 writes/day. KV-only Cloudflare Workers deployments store sent alerts only by default, so suppressed newsletters cannot exhaust the daily write quota.
+- **Cloudflare KV trap:** KV free tier caps at 1,000 writes/day. KV-only Cloudflare Workers deployments store sent alerts only by default, so suppressed newsletters cannot exhaust the daily write quota. KV `list` has its own 1,000/day free-tier cap: each stored alert and each `GET /alerts` page uses at least one, so clients should not poll the list.
 
 ## Priority scale evolution
 
