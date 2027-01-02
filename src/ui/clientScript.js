@@ -14,6 +14,7 @@ export const settingsClientScript = `
   let aiForeignCredentials = false;
   let aiProviderDirty = false;
   let aiModelsDirty = false;
+  let aiResultsVersion = 0;
 
   const el = (id) => document.getElementById(id);
   const getToken = () => el('adminToken').value.trim();
@@ -103,6 +104,11 @@ export const settingsClientScript = `
     note.classList.toggle('hidden', messages.length === 0);
   };
 
+  const clearAiResults = () => {
+    aiResultsVersion += 1;
+    ['aiConnectionResult', 'aiModelListResult', 'aiModelSuggestions'].forEach((id) => { if (el(id)) el(id).innerHTML = ''; });
+  };
+
   const retiredModelSwaps = () => {
     const retired = providerCatalog.find((p) => p.id === el('aiProvider').value)?.retiredModels || {};
     return el('aiModels').value.split(',').map((m) => m.trim())
@@ -188,6 +194,8 @@ export const settingsClientScript = `
       aiKeyOwner = '';
       notes.push('The saved API key and base URL belong to another provider and are not used for ' + providerLabel(provider) + '. Entering either one here replaces them.');
     }
+    updateBaseUrlWarning();
+    clearAiResults();
     showAiNote(notes);
     updateRetiredNote();
   };
@@ -250,6 +258,7 @@ export const settingsClientScript = `
       btn.onclick = () => {
         el('aiBaseUrl').value = preset.baseUrl;
         updateBaseUrlWarning();
+        clearAiResults();
         markDirty();
       };
       wrap.appendChild(btn);
@@ -266,7 +275,7 @@ export const settingsClientScript = `
       if (draft) el('aiBaseUrl').value = draft.baseUrl;
       aiKeyOwner = el('aiApiKey').value ? selected.id : '';
       if (previousOwner && previousOwner !== selected.id && !aiKeyOwner) {
-        notes.push('The ' + providerLabel(previousOwner) + ' API key is not reused and is removed when you save. Enter a key for ' + selected.label + '.');
+        notes.push('The ' + providerLabel(previousOwner) + ' API key is not reused and is removed when you save. Enter a key for ' + selected.label + (selected.requiresApiKey ? '.' : ' if your server needs one.'));
       }
     }
     if (selected.supportsBaseUrl && !aiKeyDrafts[selected.id]) {
@@ -303,6 +312,8 @@ export const settingsClientScript = `
       el('aiApiKey').value = aiSavedKey;
       noteAiKeyInput();
     }
+    updateBaseUrlWarning();
+    clearAiResults();
     showAiNote(notes);
     updateModelsHint();
     updateRetiredNote();
@@ -440,6 +451,8 @@ export const settingsClientScript = `
         if (typeof renderOrderedModels === 'function') renderOrderedModels();
       }
       switchAiCredentials(selected);
+      updateBaseUrlWarning();
+      clearAiResults();
       updateRetiredNote();
       lastProviderId = nextId;
     }
@@ -768,6 +781,7 @@ export const settingsClientScript = `
     aiModelsDirty = true;
     if (typeof renderOrderedModels === 'function') renderOrderedModels();
     if (p?.defaultBaseUrl && !el('aiBaseUrl').value) el('aiBaseUrl').value = p.defaultBaseUrl;
+    updateBaseUrlWarning();
     updateModelsHint();
     updateRetiredNote();
     markDirty();

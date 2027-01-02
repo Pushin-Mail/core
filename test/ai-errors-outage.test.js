@@ -39,6 +39,11 @@ test("classifyAiError covers all 7 failure types across cloudflare, openai, anth
     ["openai", "OpenAI-compatible error (429): Rate limit reached for requests per minute", 429, "rate_limited"],
     ["openai", "OpenAI-compatible error (404): The model `gpt-missing` does not exist", 404, "unknown_model"],
     ["openai", "fetch failed: ECONNREFUSED 127.0.0.1:11434", null, "unreachable"],
+    ["openai", "OpenAI-compatible error (530): error code: 1016", 530, "unreachable"],
+    ["openai", "OpenAI-compatible error (530): error code: 1033", 530, "unreachable"],
+    ["openai", "OpenAI-compatible error (521): error code: 521", 521, "unreachable"],
+    ["openai", "OpenAI-compatible error (522): error code: 522", 522, "unreachable"],
+    ["openai", "OpenAI-compatible error (523): error code: 523", 523, "unreachable"],
     ["openai", "Model timed out after 300000ms", null, "timed_out"],
     ["openai", "Output violated schema: {}", null, "invalid_output"],
 

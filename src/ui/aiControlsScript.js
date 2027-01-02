@@ -147,7 +147,9 @@ export const settingsAiControlsScript = `
     if (loadBtn) {
       loadBtn.onclick = () => withButtonLoading(loadBtn, 'Loading...', async () => {
         const resBox = el('aiModelListResult');
+        const startedVersion = aiResultsVersion;
         const res = await apiCall('/test/ai/models', { method: 'POST', body: JSON.stringify(buildUnsavedAiPayload()) });
+        if (startedVersion !== aiResultsVersion) return;
         if (!res.ok || !res.data?.ok) {
           showAiControlError('aiModelListResult', 'Model list', res.data, res.data?.error || String(res.status));
           return;
@@ -186,7 +188,9 @@ export const settingsAiControlsScript = `
     if (testBtn) {
       testBtn.onclick = () => withButtonLoading(testBtn, 'Testing...', async () => {
         const resBox = el('aiConnectionResult');
+        const startedVersion = aiResultsVersion;
         const res = await apiCall('/test/ai/connection', { method: 'POST', body: JSON.stringify(buildUnsavedAiPayload()) });
+        if (startedVersion !== aiResultsVersion) return;
         if (!res.ok || !res.data?.ok) {
           showAiControlError('aiConnectionResult', 'Connection test', res.data, res.data?.error || String(res.status));
           return;
