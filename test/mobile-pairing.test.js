@@ -206,6 +206,7 @@ for (const failingKey of ["mobile-token:", ":secret:mobile-device:", ":mobile-de
     assert.equal((await call("DELETE", `/mobile/devices/${pairing.deviceId}`, "adm")).status, 500);
     assert.equal((await call("POST", "/mobile/pair", token, { pushEndpoint: ENDPOINT })).status, 401);
     assert.equal(await resolveMobilePushTarget(env, pairing.deviceId, "default"), null);
+    assert.deepEqual((await call("GET", "/mobile/devices", "adm")).data.devices, []);
     store.delete = realDelete;
     assert.equal((await call("DELETE", `/mobile/devices/${pairing.deviceId}`, "adm")).status, 200);
     const left = [];

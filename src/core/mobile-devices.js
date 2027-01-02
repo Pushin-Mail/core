@@ -118,7 +118,8 @@ async function removeStalePairings(store, vault, tenant, nowMs) {
   for (const deviceId of await readDeviceIds(store, tenant)) {
     const record = await readDevice(store, tenant, deviceId);
     if (record && isInactive(record, nowMs - EXPIRED_PAIRING_GRACE_MS)) {
-      await removeDevice(store, vault, tenant, deviceId, record);
+      await removeDevice(store, vault, tenant, deviceId, record)
+        .catch((err) => console.error("Expired pairing cleanup failed:", err));
     }
   }
 }

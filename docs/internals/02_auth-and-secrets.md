@@ -32,7 +32,7 @@ A paired phone authenticates with its own bearer token ([mobile-devices.js](../.
 - **The tenant comes from the device record**, never from the request.
 - **An unclaimed pairing token can only claim.** A photo of the pairing code cannot read alerts.
 - **Cloudflare KV limits.** KV has no atomic claim and can serve stale reads for about a minute in other locations, so simultaneous claims can both succeed and a revoked token can briefly keep working. Do not describe revocation as instant on KV-only deployments.
-- **The registry lock is per process.** `withStoreLock()` does not coordinate separate isolates or server instances on any store. An endpoint update racing a removal on another instance can restore the device record. Pushes still stop, because the key is gone, but the token works until the phone is removed again.
+- **The registry lock is per process.** `withStoreLock()` does not coordinate separate isolates or server instances on any store. A claim racing a removal on another instance can restore the device record, and so can an endpoint update racing a removal that failed partway. Pushes still stop once the key is gone, but the token works until the phone is removed again.
 
 ## `SecretVault` and export hygiene
 
