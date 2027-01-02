@@ -81,6 +81,7 @@ export const settingsClientScript = `
     el('qsNum1').textContent = hasTarget ? '✓' : '1';
     el('qsStep2').classList.toggle('done', hasVerified);
     el('qsNum2').textContent = hasVerified ? '✓' : '2';
+    if (typeof updatePhoneChannelHints === 'function') updatePhoneChannelHints();
     const note = el('envPushoverNote');
     if (cardCount === 0 && metaState.hasEnvPushover) {
       note.textContent = 'Pushover env fallback is active. You can add more channels below or jump straight to Step 2.';
@@ -823,18 +824,19 @@ export const settingsClientScript = `
     }
     providerCatalog = provRes.data.providers || [];
     notifierSchemas = notRes.data.notifiers || [];
-    mobileDevices = devRes.ok ? (devRes.data.devices || []) : [];
     populateSettings(setRes.data);
+    loadPhones(devRes);
     return true;
   };
 
-  const addQuickTarget = (type) => {
-    const card = createTargetCard({ type, enabled: true });
+  const addQuickTarget = (type, values = {}) => {
+    const card = createTargetCard({ ...values, type, enabled: true });
     el('targetsContainer').appendChild(card);
     updateQuickStart();
     markDirty();
     card.scrollIntoView({ behavior: 'smooth', block: 'center' });
     card.querySelector('[data-field-key], .targetName')?.focus();
+    return card;
   };
 
   const initWelcomeBanner = () => {
@@ -856,6 +858,7 @@ export const settingsClientScript = `
   if (typeof bindAiControls === 'function') bindAiControls();
   if (typeof bindUpdateControls === 'function') bindUpdateControls();
   if (typeof bindSourceControls === 'function') bindSourceControls();
+  if (typeof bindMobileDeviceControls === 'function') bindMobileDeviceControls();
   el('toggleAuthDrawer').onclick = () => el('authDrawer').classList.toggle('hidden');
   el('showSettings').onclick = () => loadAll(false);
   el('signOutBtn').onclick = async () => {

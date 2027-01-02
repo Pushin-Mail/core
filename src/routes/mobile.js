@@ -8,6 +8,7 @@ import { getErrorMessage } from "../core/errors.js";
 import { authorizeRequest, isSameOriginRequest, jsonResponse } from "./auth.js";
 
 const NO_STORE = { "Cache-Control": "no-store" };
+const ADMIN_AUTH = { scope: "admin", key: "ADMIN_TOKEN", headerName: "X-Admin-Token" };
 const MAX_BODY_LENGTH = 16384;
 const reply = (data, status = 200) => jsonResponse(data, status, NO_STORE);
 
@@ -31,12 +32,16 @@ async function handlePair(request, env, auth) {
   return reply(await createMobilePairing(env, input, auth.tenant), 201);
 }
 
+async function canManagePhones(request, env, auth) {
+  if (auth.isCapabilityToken) return true;
+  const admin = await authorizeRequest(request, env, { ...ADMIN_AUTH, requiredRoles: ["org_admin"], route: "/mobile/devices" });
+  return admin.ok;
+}
+
 async function dispatchMobileRoute(request, env, pathname) {
   const isPairRoute = pathname === "/mobile/pair";
   const auth = await authorizeRequest(request, env, {
-    scope: "admin",
-    key: "ADMIN_TOKEN",
-    headerName: "X-Admin-Token",
+    ...ADMIN_AUTH,
     requiredRoles: pathname === "/mobile/devices" ? ["org_admin", "member"] : ["org_admin"],
     route: pathname,
     deviceAccess: isPairRoute ? "pairing" : undefined
@@ -50,7 +55,7 @@ async function dispatchMobileRoute(request, env, pathname) {
   }
   if (pathname === "/mobile/devices") {
     return request.method === "GET"
-      ? reply({ devices: await listMobileDevices(env, auth.tenant) })
+      ? reply({ devices: await listMobileDevices(env, auth.tenant), canManage: await canManagePhones(request, env, auth) })
       : reply({ error: "Method not allowed" }, 405);
   }
   const deviceId = pathname.match(/^\/mobile\/devices\/([^/]+)$/)?.[1];

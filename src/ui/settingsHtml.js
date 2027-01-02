@@ -9,6 +9,8 @@ import { settingsVaultSetupScript } from "./vaultSetupScript.js";
 import { settingsSourceGuidesScript } from "./sourceGuidesScript.js";
 import { settingsSourcesScript } from "./sourcesScript.js";
 import { settingsAiControlsScript } from "./aiControlsScript.js";
+import { settingsQrScript } from "./qrEncoder.js";
+import { settingsMobileDevicesScript } from "./mobileDevicesScript.js";
 import { settingsClientScript } from "./clientScript.js";
 
 export const settingsHtml = `<!DOCTYPE html>
@@ -97,12 +99,12 @@ export const settingsHtml = `<!DOCTYPE html>
         <div class="tab-panel" id="guideTabSignin">
           <div id="emailSourcesArea">
             <div class="hint"><span id="sourceDeliveryBadge" class="badge">Scheduled poll (every 2 min)</span> Your emails are only read — never changed or marked as read.</div>
-            <div id="sourceVaultBanner" class="vault-setup-card hidden">
+            <div id="sourceVaultBanner" class="vault-setup-card hidden" tabindex="-1">
               <div class="vault-setup-header">
                 <strong>One-time setup: Encryption key (<code>SECRET_VAULT_KEY</code>)</strong>
-                <span class="badge warn">Required for email sign-in</span>
+                <span class="badge warn">Required for email sign-in and phone pairing</span>
               </div>
-              <div class="hint">Encrypts stored mailbox passwords and OAuth tokens with AES-256-GCM. Needed once after one-click deploys or older Software Updates — keep this key safe once set.</div>
+              <div class="hint">Encrypts stored mailbox passwords, OAuth tokens, and phone encryption keys with AES-256-GCM. Needed once after one-click deploys or older Software Updates — keep this key safe once set.</div>
               <div id="sourceVaultAutoBox" class="vault-auto-box hidden">
                 <div class="hint" id="sourceVaultAutoDesc" style="color:var(--text);">Saved Cloudflare Update credentials detected. Click below to generate and upload <code>SECRET_VAULT_KEY</code> automatically.</div>
                 <div class="btn-bar">
@@ -429,6 +431,31 @@ export const settingsHtml = `<!DOCTYPE html>
       <div class="hint" id="cascadeDestinationNote">When enabled, email text is sent to Cloudflare Workers AI (@cf/cloudflare/clef-flash). Uncertain emails and errors go to your configured LLM.</div>
       <div class="hint hidden" id="cascadeCustomNote"></div>
       <div class="test-result warn hidden" id="cascadeLockedNote">Your organization locks these Stage 1 settings. Changes here will not override the organization policy.</div>
+    </section>
+
+    <section class="section" id="mobileDevicesSection" aria-labelledby="phonesHeading">
+      <h2 id="phonesHeading" tabindex="-1">Mobile devices</h2>
+      <div class="hint">Pair the Pushin Mail app on your phone to get encrypted alerts from this server.</div>
+      <div id="phoneMemberNote" class="test-result info hidden">Only an organization admin can pair or remove phones, so those buttons are not shown to you.</div>
+      <div id="phoneHttpsNote" class="test-result warn hidden">Pairing needs HTTPS, so the phone&apos;s access token and encryption key stay private. Open Settings through an https:// address to pair a phone. You can still remove phones here.</div>
+      <div id="phoneVaultNotice" class="test-result warn hidden">
+        <div>Before you can pair a phone, this server needs an encryption key (<code>SECRET_VAULT_KEY</code>). You set it up once, and it also protects mailbox sign-ins.</div>
+        <button type="button" class="small" id="phoneVaultBtn">Set Up Encryption Key</button>
+      </div>
+      <div id="phoneStatus" role="status"></div>
+      <div id="pairingPanel" class="pairing-panel hidden">
+        <div id="pairingQr" class="pairing-qr"></div>
+        <div>
+          <strong>Scan this code with the Pushin Mail app</strong>
+          <p class="hint">This page updates when the phone is paired. On Cloudflare, that can take about a minute.</p>
+          <p class="hint">Keep the code private. It works once, but it also shows the key that encrypts this phone&apos;s alerts. If someone else saw or photographed it, remove the phone and pair again.</p>
+          <p id="pairingCountdown" role="timer"></p>
+          <button type="button" class="secondary small" id="hidePairingBtn">Hide Code</button>
+        </div>
+      </div>
+      <div class="btn-bar"><button type="button" class="hidden" id="pairPhoneBtn">Pair a Phone</button></div>
+      <div id="phoneListEmpty" class="empty-state">No paired phones yet.</div>
+      <ul id="phoneList" class="phone-list"></ul>
     </section>
 
     <section class="section" id="targetsSection">
@@ -760,6 +787,8 @@ ${settingsVaultSetupScript}
 ${settingsSourceGuidesScript}
 ${settingsSourcesScript}
 ${settingsAiControlsScript}
+${settingsQrScript}
+${settingsMobileDevicesScript}
 ${settingsClientScript}</script>
 </body>
 </html>`;

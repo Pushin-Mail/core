@@ -1,4 +1,6 @@
 export const settingsTargetScript = `
+  const phoneLabel = (device) => device.name || ('Phone ' + device.deviceId.slice(4, 10));
+
   const fillDeviceSelect = (select, value) => {
     const phones = (typeof mobileDevices !== 'undefined' ? mobileDevices : []).filter((device) => device.status === 'claimed');
     const addOption = (optionValue, label) => {
@@ -7,8 +9,9 @@ export const settingsTargetScript = `
       option.textContent = label;
       select.appendChild(option);
     };
+    select.innerHTML = '';
     addOption('', phones.length > 0 ? 'Choose a phone' : 'No paired phones yet');
-    phones.forEach((device) => addOption(device.deviceId, device.name || ('Phone ' + device.deviceId.slice(4, 10))));
+    phones.forEach((device) => addOption(device.deviceId, phoneLabel(device)));
     if (value && !phones.some((device) => device.deviceId === value)) addOption(value, 'Phone no longer paired');
     select.value = value || '';
   };

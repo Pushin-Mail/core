@@ -300,6 +300,21 @@ export const settingsStyles = `
     gap: 8px;
   }
   .notification-target-header button { margin-top: 0; }
+  .phone-list { list-style: none; margin: 0; padding: 0; }
+  .phone-row {
+    border: 1px solid var(--border);
+    padding: 12px;
+    margin: 10px 0;
+    background: var(--surface-alt);
+    border-radius: 8px;
+  }
+  .phone-row-header { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+  .phone-row-header strong { word-break: break-word; }
+  .phone-row-header button { margin: 0 0 0 auto; }
+  .pairing-panel { display: flex; flex-wrap: wrap; gap: 16px; align-items: flex-start; margin-top: 12px; }
+  .pairing-panel > div:last-child { flex: 1 1 220px; }
+  .pairing-qr { flex: 0 1 340px; width: 340px; max-width: 100%; background: #ffffff; border-radius: 8px; overflow: hidden; }
+  .pairing-qr svg { display: block; width: 100%; height: auto; forced-color-adjust: none; }
   details.section-details { padding: 0; overflow: hidden; }
   details.section-details > summary {
     padding: 14px 16px;
