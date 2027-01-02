@@ -236,6 +236,21 @@ export function commitFlushFailure(state, messages, prevFirstPendingAt, configIn
   };
 }
 
+export async function flushEach(keys, flushKey) {
+  const flushed = [];
+  const errors = [];
+  for (const key of keys) {
+    try {
+      const item = await flushKey(key);
+      if (item) flushed.push(item);
+    } catch (err) {
+      errors.push(err);
+    }
+  }
+  if (errors.length > 0) throw errors[0];
+  return flushed;
+}
+
 export function isFlushDue(state, atMs = Date.now()) {
   return Boolean(
     state

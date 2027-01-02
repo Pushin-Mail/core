@@ -5,6 +5,7 @@ import {
   commitFlushFailure,
   commitFlushSuccess,
   evaluateAlertCooldown,
+  flushEach,
   isFlushDue,
   mergeAlertMeta,
   prepareFlushTransition,
@@ -181,15 +182,7 @@ export function createPersistentConversationBuffer(stateStore, options = {}) {
     ingest,
     flush,
     async flushDue(atMs = now()) {
-      const out = [];
-      for (const key of await readIndex()) {
-        const state = await loadState(key);
-        if (isFlushDue(state, atMs)) {
-          const item = await flush(key, { reason: "due" });
-          if (item) out.push(item);
-        }
-      }
-      return out;
+      return flushEach(await readIndex(), async (key) => (isFlushDue(await loadState(key), atMs) ? flush(key, { reason: "due" }) : null));
     },
     async restorePending(atMs = now()) {
       const flushed = [];
@@ -213,15 +206,7 @@ export function createPersistentConversationBuffer(stateStore, options = {}) {
       return { flushed, scheduled, failed };
     },
     async flushAll(reason = "manual") {
-      const out = [];
-      for (const key of await readIndex()) {
-        const state = await loadState(key);
-        if (state && state.pending?.length > 0) {
-          const item = await flush(key, { reason });
-          if (item) out.push(item);
-        }
-      }
-      return out;
+      return flushEach(await readIndex(), (key) => flush(key, { reason }));
     },
     shouldSuppressAlert(key, priority = 0, atMs = now()) {
       const state = cache.get(key);

@@ -18,7 +18,7 @@ Keep real credentials out of Git (`.dev.vars` is gitignored).
 
 See [package.json](../../package.json) for all scripts and [.github/workflows/ci.yml](../../.github/workflows/ci.yml) for the full CI matrix.
 
-- `npm run check` — runs ESLint (`npm run lint`), `wrangler types && tsc --noEmit` across both `tsconfig.json` and `tsconfig.scripts.json` (`npm run typecheck`), and **offline** `node --test` (`npm test`).
+- `npm run check` — runs `npm run check:docs` (links, routes, and environment variables against the docs and `docker-compose.yml`), ESLint (`npm run lint`), `npm run check:ui` (lints and runs the page scripts from a bundled Worker, because bundling can break code that is sent to the browser as text), `wrangler types && tsc --noEmit` across both `tsconfig.json` and `tsconfig.scripts.json` (`npm run typecheck`), and **offline** `node --test` (`npm test`).
 - Focused test iteration: `node --test test/<suite>.test.js`.
 - Worker bundle checks: `npx --no-install wrangler deploy --dry-run --config wrangler.jsonc` and `--config wrangler.do.jsonc`.
 - Clean-checkout Deno check: `deno task check`.

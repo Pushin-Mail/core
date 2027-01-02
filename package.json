@@ -53,7 +53,9 @@
     "secrets": "echo 'Run: npx wrangler secret put PUSHOVER_APP_TOKEN && npx wrangler secret put PUSHOVER_USER_KEY'",
     "typecheck": "wrangler types && tsc --noEmit && tsc --noEmit -p tsconfig.scripts.json",
     "lint": "eslint .",
-    "check": "npm run lint && npm run typecheck && npm test"
+    "check:docs": "node scripts/check-docs.js",
+    "check:ui": "node scripts/check-ui.js",
+    "check": "npm run check:docs && npm run lint && npm run check:ui && npm run typecheck && npm test"
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",
