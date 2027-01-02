@@ -15,6 +15,8 @@ export const settingsClientScript = `
   let aiProviderDirty = false;
   let aiModelsDirty = false;
   let aiResultsVersion = 0;
+  let cascadeDirty = false;
+  let cascadeState = null;
 
   const el = (id) => document.getElementById(id);
   const getToken = () => el('adminToken').value.trim();
@@ -591,6 +593,90 @@ export const settingsClientScript = `
     }
   };
 
+  const DEFAULT_CASCADE_PRESETS = {
+    cautious: { lowThreshold: 0.05, highThreshold: 0.9 },
+    balanced: { lowThreshold: 0.08, highThreshold: 0.85 },
+    aggressive: { lowThreshold: 0.12, highThreshold: 0.78 }
+  };
+
+  const getCascadePresets = () => (metaState?.cascadePresets && typeof metaState.cascadePresets === 'object' ? metaState.cascadePresets : DEFAULT_CASCADE_PRESETS);
+
+  const matchCascadePreset = (cascade) => {
+    const low = Number(cascade?.lowThreshold);
+    const high = Number(cascade?.highThreshold);
+    const presets = getCascadePresets();
+    for (const key of ['cautious', 'balanced', 'aggressive']) {
+      const p = presets[key];
+      if (p && Math.abs(low - Number(p.lowThreshold)) < 1e-9 && Math.abs(high - Number(p.highThreshold)) < 1e-9) {
+        return key;
+      }
+    }
+    return 'custom';
+  };
+
+  const isLegacyDefaultCascade = (c) => (
+    !c?.enabled
+    && (c?.decisionProvider || 'local-decision') === 'local-decision'
+    && (c?.decisionModel || 'heuristic-v1') === 'heuristic-v1'
+    && Math.abs(Number(c?.lowThreshold ?? 0.3) - 0.3) < 1e-9
+    && Math.abs(Number(c?.highThreshold ?? 0.75) - 0.75) < 1e-9
+  );
+
+  const updateCascadeNotes = () => {
+    const destEl = el('cascadeDestinationNote');
+    const customEl = el('cascadeCustomNote');
+    const lockedEl = el('cascadeLockedNote');
+    const presetSel = el('cascadePreset');
+    const c = cascadeState || {};
+    const provider = c.decisionProvider || 'local-decision';
+    const model = c.decisionModel || 'heuristic-v1';
+    if (destEl) {
+      if (provider === 'cloudflare') {
+        destEl.textContent = 'Email text is sent to Cloudflare Workers AI (' + model + '). Uncertain emails and errors go to your configured LLM.';
+      } else if (provider === 'local-decision') {
+        destEl.textContent = 'When turned on from defaults, email text is sent to Cloudflare Workers AI (@cf/cloudflare/clef-flash). Uncertain emails and errors go to your configured LLM.';
+      } else {
+        destEl.textContent = 'Email text is sent to decision provider "' + provider + '" (' + model + '). Uncertain emails and errors go to your configured LLM.';
+      }
+    }
+    const matched = matchCascadePreset(c);
+    if (presetSel) {
+      let customOpt = presetSel.querySelector('option[value="custom"]');
+      if (matched === 'custom') {
+        if (!customOpt) {
+          customOpt = document.createElement('option');
+          customOpt.value = 'custom';
+          presetSel.appendChild(customOpt);
+        }
+        customOpt.textContent = 'Custom (silent <= ' + Math.round((1 - Number(c.lowThreshold)) * 100) + '% uncertain / low ' + c.lowThreshold + ', alert >= ' + c.highThreshold + ')';
+        presetSel.value = 'custom';
+      } else {
+        if (customOpt) customOpt.remove();
+        presetSel.value = matched;
+      }
+    }
+    if (customEl) {
+      const showCustom = matched === 'custom';
+      customEl.classList.toggle('hidden', !showCustom);
+      if (showCustom) {
+        customEl.textContent = 'Custom thresholds set via the API (lowThreshold=' + c.lowThreshold + ', highThreshold=' + c.highThreshold + ') are kept until you pick a preset above.';
+      }
+    }
+    const locked = Boolean(metaState?.cascadeLocked);
+    if (lockedEl) lockedEl.classList.toggle('hidden', !locked);
+    if (el('cascadeEnabled')) el('cascadeEnabled').disabled = locked;
+    if (el('cascadePreset')) el('cascadePreset').disabled = locked;
+  };
+
+  const loadCascadeFields = (c) => {
+    cascadeState = c && typeof c === 'object'
+      ? { ...c }
+      : { enabled: false, lowThreshold: 0.3, highThreshold: 0.75, escalateCategories: [], decisionProvider: 'local-decision', decisionModel: 'heuristic-v1' };
+    cascadeDirty = false;
+    if (el('cascadeEnabled')) el('cascadeEnabled').checked = Boolean(cascadeState.enabled);
+    updateCascadeNotes();
+  };
+
   const populateSettings = (s) => {
     isPopulating = true;
     el('settingsArea').classList.remove('hidden');
@@ -602,6 +688,7 @@ export const settingsClientScript = `
     metaState.savedAiModels = s.aiModels || '';
     updateUrlDisplays();
     loadAiFields(s);
+    loadCascadeFields(s.cascade);
     el('aiGatewayId').value = s.aiGatewayId || '';
     el('aiTemperature').value = s.aiTemperature ?? 0.1;
     if (el('aiFailureMode')) el('aiFailureMode').value = s.aiFailureMode || 'retry';
@@ -641,6 +728,7 @@ export const settingsClientScript = `
     setSaveStatus('All changes saved');
     updateQuickStart();
     updateAiDetectionUi();
+    if (typeof updatePreviewCallEstimate === 'function') updatePreviewCallEstimate();
   };
 
   const buildSettingsPayload = () => ({
@@ -662,6 +750,7 @@ export const settingsClientScript = `
     defaultSound: el('defaultSound').value,
     preferPromptProfile: typeof resolvePreferPromptProfileForSave === 'function' ? resolvePreferPromptProfileForSave() : el('preferPromptProfile').checked,
     promptProfile: typeof resolveProfileForSave === 'function' ? resolveProfileForSave() : readPromptProfile(),
+    ...(cascadeDirty && cascadeState ? { cascade: { ...cascadeState } } : {}),
     rules: {
       alwaysUrgentSenders: el('alwaysUrgentSenders').value,
       neverUrgentSenders: el('neverUrgentSenders').value,
@@ -721,6 +810,7 @@ export const settingsClientScript = `
     }
     aiProviderDirty = false;
     aiModelsDirty = false;
+    cascadeDirty = false;
     isDirty = false;
     setSaveStatus('All changes saved ✓', 'ok');
     showResult('testResults', 'All settings saved successfully', true);
@@ -813,6 +903,48 @@ export const settingsClientScript = `
   el('aiBaseUrl').oninput = () => { updateBaseUrlWarning(); markDirty(); };
   el('aiModels').oninput = () => { aiModelsDirty = true; if (typeof renderOrderedModels === 'function') renderOrderedModels(); updateModelsHint(); updateRetiredNote(); markDirty(); };
   el('aiProvider').onchange = () => { updateProviderFields(true); markDirty(); };
+  if (el('cascadeEnabled')) {
+    el('cascadeEnabled').onchange = () => {
+      const nextEnabled = Boolean(el('cascadeEnabled').checked);
+      if (!cascadeState) cascadeState = { enabled: false, lowThreshold: 0.3, highThreshold: 0.75, escalateCategories: [], decisionProvider: 'local-decision', decisionModel: 'heuristic-v1' };
+      if (nextEnabled && isLegacyDefaultCascade(cascadeState)) {
+        const cautious = getCascadePresets().cautious;
+        cascadeState = {
+          ...cascadeState,
+          enabled: true,
+          decisionProvider: 'cloudflare',
+          decisionModel: '@cf/cloudflare/clef-flash',
+          lowThreshold: cautious.lowThreshold,
+          highThreshold: cautious.highThreshold
+        };
+      } else {
+        cascadeState = { ...cascadeState, enabled: nextEnabled };
+      }
+      cascadeDirty = true;
+      updateCascadeNotes();
+      if (typeof updatePreviewCallEstimate === 'function') updatePreviewCallEstimate();
+      markDirty();
+    };
+  }
+  if (el('cascadePreset')) {
+    el('cascadePreset').onchange = () => {
+      const chosen = el('cascadePreset').value;
+      const preset = getCascadePresets()[chosen];
+      if (!preset) return;
+      cascadeState = {
+        ...(cascadeState || { enabled: false, escalateCategories: [], decisionProvider: 'cloudflare', decisionModel: '@cf/cloudflare/clef-flash' }),
+        lowThreshold: preset.lowThreshold,
+        highThreshold: preset.highThreshold
+      };
+      if (cascadeState.decisionProvider === 'local-decision' && cascadeState.decisionModel === 'heuristic-v1') {
+        cascadeState.decisionProvider = 'cloudflare';
+        cascadeState.decisionModel = '@cf/cloudflare/clef-flash';
+      }
+      cascadeDirty = true;
+      updateCascadeNotes();
+      markDirty();
+    };
+  }
   el('useDefaultModels').onclick = () => {
     const p = providerCatalog.find((item) => item.id === el('aiProvider').value);
     el('aiModels').value = '';

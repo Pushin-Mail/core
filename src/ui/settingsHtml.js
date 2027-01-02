@@ -387,6 +387,25 @@ export const settingsHtml = `<!DOCTYPE html>
       <div id="previewBoxesResults"></div>
     </section>
 
+    <section class="section" id="stage1Section">
+      <h2>Skip the LLM for clear emails</h2>
+      <div class="hint">Off by default. Uses a fast Stage 1 decision model before your LLM. Decisions from this model have <strong>no AI summary</strong> — alerts show the email text instead.</div>
+      <label class="inline-check"><input type="checkbox" id="cascadeEnabled"> Skip the LLM for clear emails</label>
+      <div class="row" style="margin-top:8px;">
+        <div>
+          <label for="cascadePreset">Confidence preset (provisional, unmeasured):</label>
+          <select id="cascadePreset">
+            <option value="cautious">Cautious (fewest missed emails — silent &gt;= 95%, alert &gt;= 90%)</option>
+            <option value="balanced">Balanced (silent &gt;= 92%, alert &gt;= 85%)</option>
+            <option value="aggressive">Aggressive (silent &gt;= 88%, alert &gt;= 78%)</option>
+          </select>
+        </div>
+      </div>
+      <div class="hint" id="cascadeDestinationNote">When enabled, email text is sent to Cloudflare Workers AI (@cf/cloudflare/clef-flash). Uncertain emails and errors go to your configured LLM.</div>
+      <div class="hint hidden" id="cascadeCustomNote"></div>
+      <div class="test-result warn hidden" id="cascadeLockedNote">Your organization locks these Stage 1 settings. Changes here will not override the organization policy.</div>
+    </section>
+
     <section class="section" id="targetsSection">
       <h2>Notification Targets</h2>
       <div id="targetsEmpty" class="empty-state hidden">No notification targets added yet. Use a Quick Start pill above or click Add Target.</div>

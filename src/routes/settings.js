@@ -1,10 +1,10 @@
 import { getConfiguredModels, getOrInitToken, isSetupPending, rotateToken } from "../core/config.js";
 import { getErrorMessage } from "../core/errors.js";
 import { DEFAULT_SETTINGS, getSettings, hasStoredAiProvider, saveSettings, resetSettings } from "../core/settings.js";
-import { isAiModelsOrgLocked } from "../core/org-policy.js";
+import { getOrgPolicy, isAiModelsOrgLocked } from "../core/org-policy.js";
 import { detectEnvAiKeys, detectInitialAiProvider } from "../core/ai-detect.js";
 import { sanitizeSettingsForExport } from "../core/secret-vault.js";
-import { getProvider } from "../providers/index.js";
+import { getProvider, CASCADE_PRESETS } from "../providers/index.js";
 import { resolveActiveModels, resolveEffectiveBaseUrl } from "../providers/model-lifecycle.js";
 import { getRememberedModel } from "../providers/live-model-swap.js";
 import { getOllamaRuntimeGuidance } from "../providers/ollama.js";
@@ -92,6 +92,18 @@ async function buildAiModelStatus(env, settings, tenant) {
   };
 }
 
+async function buildCascadeMeta(env, tenant) {
+  const orgId = typeof tenant === "object" && tenant?.orgId ? tenant.orgId : "default";
+  const policy = orgId && orgId !== "default" ? await getOrgPolicy(env, orgId).catch(() => null) : null;
+  const lockedCascade = policy?.orgLockedPolicies?.cascade;
+  const lockedCascadeFields = isPlainObject(lockedCascade) ? Object.keys(lockedCascade) : [];
+  return {
+    cascadeLocked: lockedCascadeFields.length > 0,
+    lockedCascadeFields,
+    cascadePresets: CASCADE_PRESETS
+  };
+}
+
 async function parseOptionalObjectBody(request) {
   const body = await request.json().catch(() => null);
   return isPlainObject(body) ? body : {};
@@ -163,6 +175,7 @@ export async function handleSettingsRoute(request, env) {
       const aiDetection = savedProvider
         ? { configured: true, provider: settings.aiProvider, source: "saved", label: `Using saved provider: ${settings.aiProvider}` }
         : await detectInitialAiProvider(env, { probeLocal: false });
+      const cascadeMeta = await buildCascadeMeta(env, tenant);
       return jsonResponse({
         ...settings,
         _meta: {
@@ -179,7 +192,8 @@ export async function handleSettingsRoute(request, env) {
           hasSavedAiProvider: savedProvider,
           envAiKeys: detectEnvAiKeys(env),
           aiDetection,
-          defaultUrgencyPrompt: DEFAULT_SETTINGS.urgencyPrompt
+          defaultUrgencyPrompt: DEFAULT_SETTINGS.urgencyPrompt,
+          ...cascadeMeta
         }
       }, 200, { "Cache-Control": "no-store" });
     }

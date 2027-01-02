@@ -3,7 +3,7 @@ import { invokeOpenAI } from "./openai.js";
 import { invokeAnthropic } from "./anthropic.js";
 import { invokeGemini } from "./gemini.js";
 import { invokeOllama, invokeOllamaCloud, ollamaKeyOrigin, ollamaCloudKeyOrigin } from "./ollama.js";
-import { createLocalDecisionProvider, normalizeDecisionOutput, createModelCascade } from "./decision.js";
+import { CASCADE_PRESETS, createLocalDecisionProvider, normalizeDecisionOutput, createModelCascade } from "./decision.js";
 import { DEFAULT_BASE_URLS, DEFAULT_PROVIDER_MODELS, RETIRED_MODELS, isForeignDefaultBaseUrl } from "./models.js";
 import { buildSystemOneRequest, isClefModel, parseSystemOneResponse, resolveSystemOneModel } from "./system-one.js";
 import { openAIKeyOrigin } from "./hosts.js";
@@ -148,6 +148,6 @@ export function createModelInvoker(settings = {}, env = {}) {
   };
 }
 
-export { invokeCloudflare, invokeOpenAI, invokeAnthropic, invokeGemini, invokeOllama, invokeOllamaCloud, createLocalDecisionProvider, normalizeDecisionOutput, createModelCascade, buildSystemOneRequest, isClefModel, parseSystemOneResponse, resolveSystemOneModel };
+export { invokeCloudflare, invokeOpenAI, invokeAnthropic, invokeGemini, invokeOllama, invokeOllamaCloud, CASCADE_PRESETS, createLocalDecisionProvider, normalizeDecisionOutput, createModelCascade, buildSystemOneRequest, isClefModel, parseSystemOneResponse, resolveSystemOneModel };
 export { AI_FAILURE_TYPES, classifyAiError, redactAiSecrets, isUnusableModelOutput, buildProviderHttpError, extractSafeErrorDetail, formatAiFailureText } from "./errors.js";
 export { resolveUnsavedAiConfig, listProviderModels, testProviderConnection, fetchBoundedText, MODEL_LIST_TIMEOUT_MS, MAX_PROBE_RESPONSE_BYTES } from "./probe.js";

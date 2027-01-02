@@ -290,7 +290,8 @@ export function parseSystemOneResponse(response, request, options = {}) {
         summary: "",
         priority: 0,
         category_id: "none",
-        confidence
+        confidence,
+        urgent_score: urgentScore
       };
     }
     reason = `Decision model classified as ${choiceAnswer.choice} (urgent: ${urgentScore.toFixed(2)}, confidence: ${choiceAnswer.confidence.toFixed(2)})`;
@@ -302,7 +303,8 @@ export function parseSystemOneResponse(response, request, options = {}) {
     reason,
     summary: "",
     category_id: categoryId,
-    confidence
+    confidence,
+    urgent_score: urgentScore
   };
   if (!isUrgent) {
     result.priority = 0;

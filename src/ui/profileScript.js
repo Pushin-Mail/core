@@ -380,7 +380,14 @@ export const settingsProfileScript = `
     if (!est) return;
     const hasSource = Boolean(el('previewSourceSelect')?.value);
     const modelCount = estimateConfiguredModelCount();
-    const maxCalls = 3 * modelCount;
+    const stage1On = Boolean(el('cascadeEnabled')?.checked);
+    const maxCalls = 3 * (modelCount + (stage1On ? 1 : 0));
+    if (stage1On) {
+      const scope = hasSource ? '3 latest emails' : '3 built-in sample emails';
+      const cursorNote = hasSource ? ', and the mailbox cursor does not move' : '';
+      est.textContent = 'Up to ' + maxCalls + ' model attempts across ' + scope + ' (1 Stage 1 decision + up to ' + modelCount + ' fallback LLM call' + (modelCount > 1 ? 's' : '') + ' per email) using your unsaved text (nothing is saved, stored, or sent' + cursorNote + '; retries may add extra requests).';
+      return;
+    }
     const modelNote = modelCount > 1 ? ' (' + modelCount + ' fallback models)' : '';
     est.textContent = hasSource
       ? 'Up to ' + maxCalls + ' model attempts across 3 latest emails' + modelNote + ' using your unsaved text (nothing is saved, stored, or sent, and the mailbox cursor does not move; retries or Stage 1 calls may add extra requests).'
@@ -417,9 +424,13 @@ export const settingsProfileScript = `
       const alertLabel = item.wouldAlert
         ? 'Would alert'
         : (item.isUrgent && item.suppressedByQuietHours ? 'Suppressed by quiet hours' : 'No alert');
+      const deciderLine = item.source === 'decision'
+        ? 'Decided by: Decision model' + (item.model ? ' (' + item.model + ')' : '')
+        : (item.escalated ? 'Decided by: LLM' + (item.model ? ' (' + item.model + ')' : '') + ' (escalated from decision model)' : '');
       const lines = [
         (item.subject || '(No Subject)') + (item.from ? ' (' + item.from + ')' : ''),
         'Box: ' + (item.box || "Don't notify me about") + ' | ' + alertLabel,
+        ...(deciderLine ? [deciderLine] : []),
         'Reason: ' + (item.reason || '')
       ];
       row.textContent = lines.join('\\n');

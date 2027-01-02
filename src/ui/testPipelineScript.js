@@ -17,8 +17,15 @@ export const settingsTestPipelineScript = `
       d._meta?.suppressedByCooldown ? 'suppressed=cooldown' : '',
       d._meta?.deduplicated ? 'deduplicated=true' : ''
     ].filter(Boolean).join(', ');
-    const summaryLine = d._meta?.summarized === false ? 'Mode: Full message (summarize off)' : ('Summary: ' + d.summary);
-    return label + ': ' + (d.is_urgent ? 'URGENT' : 'Not urgent') + ' [' + d.account_type + '] via ' + (d._meta?.model || 'unknown') + ' (' + (d._meta?.durationMs ?? 0) + 'ms)' + (flags ? ' | ' + flags : '') + '\\nReason: ' + d.reason + '\\n' + summaryLine;
+    const summaryLine = d._meta?.summarized === false
+      ? (d._meta?.source === 'decision' ? 'Mode: Full email text (decision models write no AI summary)' : 'Mode: Full message (summarize off)')
+      : ('Summary: ' + d.summary);
+    const decider = d._meta?.source === 'decision'
+      ? ('Decision model (' + (d._meta?.model || 'unknown') + ')')
+      : (d._meta?.source === 'ai' && d._meta?.cascade?.escalated
+        ? ('LLM (' + (d._meta?.model || 'unknown') + ', escalated from decision model: ' + (d._meta.cascade.escalationReason || 'uncertain') + ')')
+        : (d._meta?.model || 'unknown'));
+    return label + ': ' + (d.is_urgent ? 'URGENT' : 'Not urgent') + ' [' + d.account_type + '] via ' + decider + ' (' + (d._meta?.durationMs ?? 0) + 'ms)' + (flags ? ' | ' + flags : '') + '\\nReason: ' + d.reason + '\\n' + summaryLine;
   };
 
   const didDispatchFail = (res) => Boolean(res?.data?._meta?.dispatch?.failed > 0);

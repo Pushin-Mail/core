@@ -259,7 +259,7 @@ function extractDecisionText(input) {
   return `${input?.subject || ""}\n${input?.bodyText || ""}\n${sigs}`.trim();
 }
 
-async function runDecisionStage(env, settings, decisionText, activeProfile, options) {
+async function runDecisionStage(env, settings, input, decisionText, activeProfile, options) {
   const cascadeCfg = settings?.cascade || {};
   const enabled = Boolean(options.decisionInvoker || cascadeCfg.enabled);
   if (!enabled) return { resolved: null, cascadeMeta: null };
@@ -268,6 +268,7 @@ async function runDecisionStage(env, settings, decisionText, activeProfile, opti
   const lowThreshold = Number.isFinite(Number(cascadeCfg.lowThreshold)) ? Number(cascadeCfg.lowThreshold) : 0.3;
   const highThreshold = Number.isFinite(Number(cascadeCfg.highThreshold)) ? Number(cascadeCfg.highThreshold) : 0.75;
   const escalatedSet = new Set(Array.isArray(cascadeCfg.escalateCategories) ? cascadeCfg.escalateCategories : []);
+  const secrets = collectEnvAiSecrets(env, settings);
   let decisionInvoker = options.decisionInvoker;
   if (!decisionInvoker) {
     const { getProvider } = await import("../providers/index.js");
@@ -275,11 +276,18 @@ async function runDecisionStage(env, settings, decisionText, activeProfile, opti
     decisionInvoker = (runtimeEnv, model, text, opts) => prov.invoke(runtimeEnv, model, text, opts);
   }
   try {
-    const raw = await decisionInvoker(env, decisionModel, decisionText, { profile: activeProfile, threshold: highThreshold });
+    const raw = await decisionInvoker(env, decisionModel, decisionText, {
+      input,
+      profile: activeProfile,
+      threshold: highThreshold,
+      clefThreshold: highThreshold,
+      aiGatewayId: settings.aiGatewayId
+    });
     const normalized = normalizeDecisionOutput(raw, activeProfile, { threshold: highThreshold });
     const score = parseFiniteNumber(normalized?.score ?? normalized?.confidence);
     const label = normalized?.label ?? normalized?.category_id ?? null;
     const catId = typeof normalized?.category_id === "string" ? normalized.category_id : null;
+    const isSystemOne = parseFiniteNumber(normalized?.urgent_score) !== null;
     const escalationReason = getDecisionEscalationReason(normalized, activeProfile, lowThreshold, highThreshold, escalatedSet);
     if (escalationReason || !normalized || score === null) {
       return {
@@ -293,7 +301,7 @@ async function runDecisionStage(env, settings, decisionText, activeProfile, opti
         }
       };
     }
-    if (isBoxProfile(activeProfile) && score <= lowThreshold && catId) {
+    if (!isSystemOne && isBoxProfile(activeProfile) && score <= lowThreshold && catId) {
       const { inclusions, exclusions } = getActiveBoxCategories(activeProfile);
       const isKnownBox = inclusions.some((c) => c.id === catId) || exclusions.some((c) => c.id === catId) || catId === "dont_notify";
       if (isKnownBox) {
@@ -309,12 +317,13 @@ async function runDecisionStage(env, settings, decisionText, activeProfile, opti
         };
       }
     }
+    const forceSilent = !isSystemOne && score <= lowThreshold;
     const candidate = {
-      is_urgent: score <= lowThreshold ? false : Boolean(normalized.is_urgent),
+      is_urgent: forceSilent ? false : Boolean(normalized.is_urgent),
       account_type: VALID_ACCOUNT_TYPES.has(normalized.account_type) ? normalized.account_type : "OTHER",
       reason: typeof normalized.reason === "string" ? normalized.reason : `Decision model (${label || "unknown"}, score: ${score.toFixed(2)})`,
       summary: typeof normalized.summary === "string" ? normalized.summary : "",
-      priority: score <= lowThreshold ? 0 : (parseFiniteNumber(normalized.priority) ?? undefined),
+      priority: forceSilent ? 0 : (parseFiniteNumber(normalized.priority) ?? undefined),
       category_id: catId,
       confidence: score
     };
@@ -323,7 +332,7 @@ async function runDecisionStage(env, settings, decisionText, activeProfile, opti
       cascadeMeta: { stage: "decision", escalated: false, decisionScore: score, decisionLabel: label }
     };
   } catch (err) {
-    return { resolved: null, cascadeMeta: { stage: "llm", escalated: true, decisionScore: null, decisionLabel: null, escalationReason: `decision_error:${getErrorMessage(err)}` } };
+    return { resolved: null, cascadeMeta: { stage: "llm", escalated: true, decisionScore: null, decisionLabel: null, escalationReason: `decision_error:${redactAiSecrets(getErrorMessage(err), secrets)}` } };
   }
 }
 
@@ -592,7 +601,7 @@ export async function triageEnvelope(envelopeOrBatch, env, options = {}) {
         source = "hook";
         usedModel = hookModel.model || "hook:beforeModel";
       } else {
-        const decisionStage = await runDecisionStage(env, settings, extractDecisionText(input), activeProfile, options);
+        const decisionStage = await runDecisionStage(env, settings, input, extractDecisionText(input), activeProfile, options);
         cascadeMeta = decisionStage.cascadeMeta;
         if (decisionStage.resolved) {
           ({ triage, matchedCategory, usedModel, unmatched } = decisionStage.resolved);
