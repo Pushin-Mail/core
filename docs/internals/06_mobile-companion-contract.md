@@ -37,11 +37,12 @@ A saved notification target names only a `deviceId`. Core looks up the endpoint,
 
 The phone sends `connectionType` with every `pushEndpoint`: `"unifiedpush"` or `"mobile-e2ee"`, the same names as the channels. A wrong channel loses alerts: ntfy answers `507` to a `unifiedpush` request when the topic has had no recent subscriber.
 
-- **The type belongs to one endpoint.** Core keeps it with the endpoint it arrived with. An update without a type makes it unknown, and a type saved for an older endpoint is ignored, so a rollback to a server that does not know the field cannot leave a wrong type behind.
+- **The type belongs to one endpoint.** Core keeps it with the endpoint it arrived with. An update without a type makes it unknown, and a type saved for an older endpoint is ignored, so an address change handled by a server that does not know the field cannot leave a wrong type behind.
 - **An unusable type is unknown, not an error.** This covers a name core does not recognize, and `mobile-e2ee` with an address that is not an ntfy topic. Rejecting the request would stop a newer app from pairing with an older server.
 - **Unknown means the admin decides.** `/settings` then offers both channels, and the saved channel is used as is. This is how phones that never report a type keep working.
 - **A known type wins over the saved channel.** When the phone switches, its saved target follows it, whichever of the two channels it names. Adding the target is the admin's permission to alert that phone, and the phone already chooses the endpoint, so the type grants it nothing new: it only selects one of two fixed sets of request headers.
-- **Version mismatch.** Servers without this field ignore it. The phone sends the type again only when its address changes, so after such a server is updated, the type of an already paired phone stays unknown until then.
+- **Version mismatch.** Servers without this field ignore it. A phone paired by an older app sends its type once after the app is updated. Apart from that, it sends the type only when its address changes. If a server ignored the type and is updated later, the type therefore stays unknown until the next change.
+- **Rolling back core.** A server without this field sends through the saved channel again. For a phone that switched after its channel was added, change that channel by hand, or its alerts can fail.
 
 ### Alerts localize on the device
 

@@ -191,6 +191,21 @@ test("a phone that reports its connection gets one button, which adds the channe
   }
 });
 
+test("with an unknown connection both channels are offered, and a type reported before the click wins", async (t) => {
+  for (const [reported, expected] of [[undefined, "unifiedpush"], ["mobile-e2ee", "mobile-e2ee"]]) {
+    const page = openPage(t);
+    await page.load();
+    await page.pair();
+    const token = (await page.claim()).data.apiToken;
+    await page.advance(3000);
+    assert.ok(page.rowButton("Add with built-in connection"));
+    await page.connectThrough(token, reported);
+    await page.rowButton("Add with UnifiedPush").onclick();
+    assert.equal(page.el("targetsContainer").querySelector(".targetType").value, expected);
+    mock.timers.reset();
+  }
+});
+
 test("a channel added for another connection is explained, and a phone removed meanwhile is not added", async (t) => {
   const page = openPage(t);
   await page.load();

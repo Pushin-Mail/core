@@ -85,7 +85,9 @@ function describeConnection(type, pushEndpoint) {
   return { type, pushEndpoint };
 }
 
-const readConnectionType = ({ connection, pushEndpoint }) => (connection?.pushEndpoint === pushEndpoint && connection?.type) || null;
+const readConnectionType = ({ connection, pushEndpoint }) => (
+  connection?.pushEndpoint === pushEndpoint && describeConnection(connection?.type, pushEndpoint)?.type || null
+);
 
 export function isDeviceToken(token) {
   return typeof token === "string" && DEVICE_TOKEN_PATTERN.test(token);

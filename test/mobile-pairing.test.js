@@ -134,7 +134,7 @@ test("the phone's connection type is stored with its address, and anything unusa
   assert.equal(await update({ pushEndpoint: topic, connectionType: "mobile-e2ee" }), "mobile-e2ee");
 });
 
-test("a type saved for an earlier address is not trusted after an older server version changes the address", async () => {
+test("a saved type that another server version left for an earlier address, or that is unusable, is not trusted", async () => {
   const env = createEnv();
   const call = clientFor(env);
   const { pairing, token } = await pairPhone(call);
@@ -142,6 +142,12 @@ test("a type saved for an earlier address is not trusted after an older server v
   const key = `default:default:mobile-device:${pairing.deviceId}`;
   const record = await env.SETTINGS_STORE.getJson(key);
   await env.SETTINGS_STORE.putJson(key, { ...record, pushEndpoint: "https://ntfy.example.com/upAAAAAAAAAAAA" });
+  assert.equal((await resolveMobilePushTarget(env, pairing.deviceId, "default")).connectionType, null);
+  for (const [type, pushEndpoint] of [["webpush", ENDPOINT], ["toString", ENDPOINT], [undefined, ENDPOINT], ["mobile-e2ee", "https://push.example.com/a/b"]]) {
+    await env.SETTINGS_STORE.putJson(key, { ...record, pushEndpoint, connection: { type, pushEndpoint } });
+    assert.equal((await resolveMobilePushTarget(env, pairing.deviceId, "default")).connectionType, null, String(type));
+  }
+  await env.SETTINGS_STORE.putJson(key, { ...record, connection: "unifiedpush" });
   assert.equal((await resolveMobilePushTarget(env, pairing.deviceId, "default")).connectionType, null);
   const { connection: _connection, ...fromOlderServer } = record;
   await env.SETTINGS_STORE.putJson(key, fromOlderServer);
