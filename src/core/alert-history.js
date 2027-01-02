@@ -91,6 +91,10 @@ export async function recordAlert(env, tenant, settings, payload, suppressedReas
   }
 }
 
+export async function clearAlertHistory(env, tenant) {
+  await resolveAlertHistory(env)?.backend.clear(historyScope(tenant));
+}
+
 function decodeCursor(cursor) {
   if (!cursor) return "";
   try {

@@ -1,19 +1,25 @@
-import { ALERT_PAGE_LIMIT, getAlert, listAlerts } from "../core/alert-history.js";
+import { ALERT_PAGE_LIMIT, clearAlertHistory, getAlert, listAlerts } from "../core/alert-history.js";
 import { getErrorMessage } from "../core/errors.js";
-import { authorizeRequest, jsonResponse } from "./auth.js";
+import { authorizeRequest, isSameOriginRequest, jsonResponse } from "./auth.js";
 
 const reply = (data, status = 200) => jsonResponse(data, status, { "Cache-Control": "no-store" });
 
 async function dispatchAlertsRoute(request, env, url) {
+  const isClear = request.method === "DELETE" && url.pathname === "/alerts";
   const auth = await authorizeRequest(request, env, {
     scope: "admin",
     key: "ADMIN_TOKEN",
     headerName: "X-Admin-Token",
-    requiredRoles: ["org_admin", "member"],
+    requiredRoles: isClear ? ["org_admin"] : ["org_admin", "member"],
     route: url.pathname,
-    deviceAccess: "alerts"
+    deviceAccess: isClear ? undefined : "alerts"
   });
   if (!auth.ok) return reply({ error: auth.error }, auth.status);
+  if (isClear) {
+    if (auth.tokenSource === "cookie" && !isSameOriginRequest(request, { requireHeader: true })) return reply({ error: "Forbidden" }, 403);
+    await clearAlertHistory(env, auth.tenant);
+    return reply({ success: true });
+  }
   if (request.method !== "GET") return reply({ error: "Method not allowed" }, 405);
 
   if (url.pathname === "/alerts") {

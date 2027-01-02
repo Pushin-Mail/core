@@ -106,12 +106,13 @@ On Cloudflare KV, other locations can see a change up to about a minute late. A 
 
 ## Alert History (`/alerts`)
 
-The newest 200 alerts, newest first. Both routes return JSON with `Cache-Control: no-store` and accept `ADMIN_TOKEN` (`org_admin` or `member` when `AUTH_PROVIDER` is configured) or a claimed phone's token. `INGEST_TOKEN` is rejected.
+The newest 200 alerts, newest first. These routes return JSON with `Cache-Control: no-store`. Reading accepts `ADMIN_TOKEN` (`org_admin` or `member` when `AUTH_PROVIDER` is configured) or a claimed phone's token. Deleting needs `ADMIN_TOKEN` (`org_admin` when `AUTH_PROVIDER` is configured) and enforces same-origin checks on cookie-authenticated requests. `INGEST_TOKEN` is rejected.
 
 | Method | Path | Behavior |
 |--------|------|----------|
 | `GET` | `/alerts` | `{ "alerts": [...], "nextCursor": "..." }`. Optional `limit` (default 50; higher values return 50) and `cursor` (the previous page's `nextCursor`, which is `null` on the last page). `body` is cut to 200 characters. Returns `400` for an invalid cursor or limit |
 | `GET` | `/alerts/:id` | One alert with its full stored text, or `404` if it is unknown or no longer kept |
+| `DELETE` | `/alerts` | Deletes every saved alert for the signed-in tenant and user and returns `{ "success": true }`. Returns `500` if some could not be deleted, and can be repeated. Does not change the `alertHistory` setting |
 
 Each alert has `type`, `alertId`, `sentAt`, `sourceKind`, `title`, `subtitle`, `body`, `summary`, `reason`, `accountType`, `priority`, `categoryId`, `quietHoursOverride`, `isUrgent`, `summarized`, `groupKey`, `conversationId`, `collapseId`, `suppressed`, and `suppressedReason` (`not_urgent`, `quiet_hours`, `cooldown`, `hook`, or `null` for an alert that was sent). A skipped message keeps at most 200 characters of its text.
 

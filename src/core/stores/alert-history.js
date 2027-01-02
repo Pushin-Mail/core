@@ -35,6 +35,10 @@ export function createSqlAlertHistory({ runStatement, getRows }) {
     async get(scope, id) {
       await ensureSchema();
       return parseRows(await getRows(`SELECT value FROM ${ALERT_TABLE} WHERE scope = ? AND id = ?`, [scope, id]))[0] || null;
+    },
+    async clear(scope) {
+      await ensureSchema();
+      await runStatement(`DELETE FROM ${ALERT_TABLE} WHERE scope = ?`, [scope]);
     }
   };
 }
@@ -57,6 +61,9 @@ export function createRedisAlertHistory(exec, fullKey) {
     },
     async get(scope, id) {
       return parseMembers(await exec(["ZRANGEBYLEX", fullKey(scope), `[${id}|`, `[${pastId(id)}`, "LIMIT", "0", "1"]))[0] || null;
+    },
+    async clear(scope) {
+      await exec(["DEL", fullKey(scope)]);
     }
   };
 }
@@ -104,6 +111,13 @@ export function createKeyedAlertHistory(env, store) {
     },
     async get(scope, id) {
       return store.getJson(entryKey(scope, id));
+    },
+    async clear(scope) {
+      const removeAll = async () => {
+        await Promise.all((await readIds(scope)).map((id) => store.delete(entryKey(scope, id))));
+        if (!hasNativeList) await store.delete(indexKey(scope));
+      };
+      await (hasNativeList ? removeAll() : withStoreLock(env, removeAll));
     }
   };
 }
