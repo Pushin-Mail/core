@@ -46,9 +46,9 @@ The server does not know the phone's language, so the encrypted payload carries 
 - **If the claim response is lost,** neither token is usable by the phone. Start a new pairing.
 - **Device token scope:** Claim or update its own pairing, and read `/alerts` once claimed. Nothing else, including `/settings`.
 - **Stale reads:** On Cloudflare KV a new token can return `401` from another location for about a minute after a claim. Retry before treating the phone as unpaired.
-- **QR payload:** `/settings` renders a short-lived, single-use pairing payload `{ "v": 1, "type": "pairing", "serverUrl": "<https-origin>", "deviceId": "<id>", "apiToken": "<per-device-token>", "e2eeKey": "<base64-32-bytes>", "pushEndpointHint?": "<url>" }`, where `apiToken` is a dedicated revocable per-device token (distinct from `ADMIN_TOKEN` / `INGEST_TOKEN`, including env-pinned tokens).
+- **QR payload:** An admin `POST /mobile/pair` returns a short-lived, single-use pairing payload, which the planned `/settings` screen will show as a QR code: `{ "v": 1, "type": "pairing", "serverUrl": "<https-origin>", "deviceId": "<id>", "apiToken": "<per-device-token>", "e2eeKey": "<base64-32-bytes>", "pushEndpointHint?": "<url>" }`, where `apiToken` is a dedicated revocable per-device token (distinct from `ADMIN_TOKEN` / `INGEST_TOKEN`, including env-pinned tokens).
 - **Secret isolation:** Store per-device `e2eeKey` entries in `SecretVault` ([secret-vault.js](../../src/core/secret-vault.js)), outside settings JSON. `"e2eeKey"` is in `FORBIDDEN_EXPORT_KEYS` in `secret-vault.js` so `sanitizeSettingsForExport()` already strips it from `/settings` and `/settings/export` automatically.
-- **Revocation:** Deleting a device immediately stops push dispatch and invalidates its per-device `apiToken`.
+- **Revocation:** Deleting a device stops push dispatch and invalidates its per-device `apiToken`. On Cloudflare KV, other locations can keep accepting both for about a minute.
 
 ## Agent-prepared configuration handoff
 

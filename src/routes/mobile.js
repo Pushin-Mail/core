@@ -27,8 +27,8 @@ async function handlePair(request, env, auth) {
   const body = await readObjectBody(request);
   if (body.error) return body.error;
   if (auth.device) return reply(await registerMobileDevice(env, auth.device, body.data));
-  const serverUrl = body.data.serverUrl || new URL(request.url).origin;
-  return reply(await createMobilePairing(env, { ...body.data, serverUrl }, auth.tenant), 201);
+  const input = { serverUrl: new URL(request.url).origin, ...body.data };
+  return reply(await createMobilePairing(env, input, auth.tenant), 201);
 }
 
 async function dispatchMobileRoute(request, env, pathname) {

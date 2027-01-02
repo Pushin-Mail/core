@@ -189,21 +189,37 @@ test("removing a phone stops its token, endpoint, and key from resolving", async
   assert.equal(await env.SETTINGS_STORE.getJson(`default:default:secret:mobile-device:${pairing.deviceId}:e2ee-key`), null);
 });
 
-test("a removal that fails partway still revokes the phone and can be repeated", async () => {
-  const store = createMemoryStore();
-  const env = createEnv({ SETTINGS_STORE: store });
-  const call = clientFor(env);
-  const { pairing, token } = await pairPhone(call);
-  const realDelete = store.delete;
-  store.delete = async (key) => {
-    if (key.startsWith("mobile-token:")) throw new Error("synthetic outage");
-    return realDelete(key);
-  };
-  assert.equal((await call("DELETE", `/mobile/devices/${pairing.deviceId}`, "adm")).status, 500);
-  assert.equal((await call("POST", "/mobile/pair", token, { pushEndpoint: ENDPOINT })).status, 401);
-  store.delete = realDelete;
-  assert.equal((await call("DELETE", `/mobile/devices/${pairing.deviceId}`, "adm")).status, 200);
-  assert.equal(await store.getJson(`default:default:secret:mobile-device:${pairing.deviceId}:e2ee-key`), null);
+for (const failingKey of ["mobile-token:", ":secret:mobile-device:", ":mobile-device:dev_"]) {
+  test(`a removal that fails on ${failingKey} still revokes the phone, and repeating it leaves nothing behind`, async () => {
+    const store = createMemoryStore();
+    const env = createEnv({ SETTINGS_STORE: store });
+    const call = clientFor(env);
+    const keys = new Set();
+    const realPut = store.putJson;
+    store.putJson = async (key, value, options) => { keys.add(key); return realPut(key, value, options); };
+    const { pairing, token } = await pairPhone(call);
+    const realDelete = store.delete;
+    store.delete = async (key) => {
+      if (key.includes(failingKey)) throw new Error("synthetic outage");
+      return realDelete(key);
+    };
+    assert.equal((await call("DELETE", `/mobile/devices/${pairing.deviceId}`, "adm")).status, 500);
+    assert.equal((await call("POST", "/mobile/pair", token, { pushEndpoint: ENDPOINT })).status, 401);
+    assert.equal(await resolveMobilePushTarget(env, pairing.deviceId, "default"), null);
+    store.delete = realDelete;
+    assert.equal((await call("DELETE", `/mobile/devices/${pairing.deviceId}`, "adm")).status, 200);
+    const left = [];
+    for (const key of keys) if (/mobile/.test(key) && await store.getJson(key)) left.push([key, await store.getJson(key)]);
+    assert.deepEqual(left, [["default:default:mobile-devices", []]]);
+  });
+}
+
+test("empty or non-text pairing addresses are rejected instead of ignored", async () => {
+  const call = clientFor(createEnv());
+  for (const value of ["", null, false, 0]) {
+    assert.equal((await call("POST", "/mobile/pair", "adm", { serverUrl: value })).status, 400);
+    assert.equal((await call("POST", "/mobile/pair", "adm", { pushEndpointHint: value })).status, 400);
+  }
 });
 
 test("a claim that fails to save leaves the pairing claimable", async () => {
@@ -211,11 +227,15 @@ test("a claim that fails to save leaves the pairing claimable", async () => {
   const call = clientFor(createEnv({ SETTINGS_STORE: store }));
   const { data } = await call("POST", "/mobile/pair", "adm", {});
   const realPut = store.putJson;
+  const tokenKeys = [];
   store.putJson = async (key, value) => {
+    if (key.startsWith("mobile-token:")) tokenKeys.push(key);
     if (key.includes("mobile-device:") && value.status === "claimed") throw new Error("synthetic outage");
     return realPut(key, value);
   };
   assert.equal((await call("POST", "/mobile/pair", data.apiToken, { pushEndpoint: ENDPOINT })).status, 500);
+  assert.equal(tokenKeys.length, 1);
+  assert.equal(await store.getJson(tokenKeys[0]), null);
   store.putJson = realPut;
   assert.equal((await call("POST", "/mobile/pair", data.apiToken, { pushEndpoint: ENDPOINT })).status, 200);
 });

@@ -81,6 +81,7 @@ export function isDeviceToken(token) {
 }
 
 const isExpired = (record, nowMs) => record.status === "pending" && !(nowMs < Number(record.expiresAt));
+const isInactive = (record, nowMs) => record.status === "revoked" || isExpired(record, nowMs);
 
 async function readDevice(store, tenant, deviceId) {
   if (!DEVICE_ID_PATTERN.test(String(deviceId || ""))) return null;
@@ -99,9 +100,16 @@ async function addDeviceId(store, tenant, deviceId) {
 }
 
 async function removeDevice(store, vault, tenant, deviceId, record) {
+  const cleanup = await Promise.allSettled([
+    record?.tokenHash ? store.delete(tokenKey(record.tokenHash)) : null,
+    vault ? vault.deleteSecret(vaultScope(tenant, deviceId)) : null
+  ]);
+  const failure = cleanup.find((result) => result.status === "rejected");
+  if (failure) {
+    if (record) await store.putJson(deviceKey(tenant, deviceId), { ...record, status: "revoked" });
+    throw failure.reason;
+  }
   await store.delete(deviceKey(tenant, deviceId));
-  if (record?.tokenHash) await store.delete(tokenKey(record.tokenHash));
-  if (vault) await vault.deleteSecret(vaultScope(tenant, deviceId));
   const ids = await readDeviceIds(store, tenant);
   if (ids.includes(deviceId)) await store.putJson(deviceListKey(tenant), ids.filter((id) => id !== deviceId));
 }
@@ -109,7 +117,7 @@ async function removeDevice(store, vault, tenant, deviceId, record) {
 async function removeStalePairings(store, vault, tenant, nowMs) {
   for (const deviceId of await readDeviceIds(store, tenant)) {
     const record = await readDevice(store, tenant, deviceId);
-    if (record && isExpired(record, nowMs - EXPIRED_PAIRING_GRACE_MS)) {
+    if (record && isInactive(record, nowMs - EXPIRED_PAIRING_GRACE_MS)) {
       await removeDevice(store, vault, tenant, deviceId, record);
     }
   }
@@ -119,7 +127,7 @@ export async function createMobilePairing(env, input, tenantInput) {
   const { store, vault } = requireMobileStorage(env);
   const tenant = resolveTenantContext(tenantInput);
   const serverUrl = normalizeServerOrigin(input.serverUrl);
-  const pushEndpointHint = input.pushEndpointHint ? normalizePushEndpoint(input.pushEndpointHint, "pushEndpointHint") : "";
+  const pushEndpointHint = input.pushEndpointHint === undefined ? "" : normalizePushEndpoint(input.pushEndpointHint, "pushEndpointHint");
   const deviceId = `dev_${toHex(randomBytes(16))}`;
   const e2eeKey = btoa(String.fromCharCode(...randomBytes(32)));
   const { token, hash } = await issueToken();
@@ -169,7 +177,7 @@ export async function authenticateDeviceToken(env, token) {
   if (!isPlainObject(pointer) || !pointer.tenant) return null;
   const tenant = resolveTenantContext(pointer.tenant);
   const record = await readDevice(store, tenant, pointer.deviceId);
-  if (!record || record.tokenHash !== hash || isExpired(record, Date.now())) return null;
+  if (!record || record.tokenHash !== hash || isInactive(record, Date.now())) return null;
   return { deviceId: record.deviceId, status: record.status, tokenHash: hash, tenant };
 }
 
@@ -179,7 +187,7 @@ export async function registerMobileDevice(env, device, input) {
   const { tenant, deviceId, tokenHash } = device;
   return withStoreLock(env, async () => {
     const record = await readDevice(store, tenant, deviceId);
-    if (!record || record.tokenHash !== tokenHash || isExpired(record, Date.now())) {
+    if (!record || record.tokenHash !== tokenHash || isInactive(record, Date.now())) {
       throw mobileError("Unauthorized", 401, "device_token_invalid");
     }
     const next = { ...record, pushEndpoint, name: normalizeDeviceName(input.name) || record.name };
@@ -190,13 +198,18 @@ export async function registerMobileDevice(env, device, input) {
     const { token, hash } = await issueToken();
     await addDeviceId(store, tenant, deviceId);
     await store.putJson(tokenKey(hash), { tenant, deviceId });
-    await store.putJson(deviceKey(tenant, deviceId), {
-      ...next,
-      status: "claimed",
-      tokenHash: hash,
-      claimedAt: new Date().toISOString(),
-      expiresAt: null
-    });
+    try {
+      await store.putJson(deviceKey(tenant, deviceId), {
+        ...next,
+        status: "claimed",
+        tokenHash: hash,
+        claimedAt: new Date().toISOString(),
+        expiresAt: null
+      });
+    } catch (err) {
+      await store.delete(tokenKey(hash)).catch(() => void 0);
+      throw err;
+    }
     await store.delete(tokenKey(tokenHash)).catch(() => void 0);
     return { deviceId, status: "claimed", apiToken: token };
   });
@@ -209,7 +222,7 @@ export async function listMobileDevices(env, tenantInput) {
   const ids = await readDeviceIds(store, tenant);
   const records = await Promise.all(ids.map((id) => readDevice(store, tenant, id)));
   const nowMs = Date.now();
-  return records.flatMap((record) => (record && !isExpired(record, nowMs) ? [{
+  return records.flatMap((record) => (record && !isInactive(record, nowMs) ? [{
     deviceId: record.deviceId,
     name: record.name,
     status: record.status,
