@@ -160,7 +160,7 @@ test("a phone token never reaches AUTH_PROVIDER, and tenants cannot see or remov
   const verify = async (request) => {
     const user = (request.headers.get("Authorization") || "").slice(7);
     seen.push(user);
-    return { authenticated: true, tenant: { orgId: user, userId: "u" }, roles: ["member"] };
+    return { authenticated: true, tenant: { orgId: user, userId: "u" }, roles: ["org_admin"] };
   };
   const env = createEnv({ AUTH_PROVIDER: createRbacAuthProvider({ verify }) });
   const call = clientFor(env);
@@ -175,6 +175,31 @@ test("a phone token never reaches AUTH_PROVIDER, and tenants cannot see or remov
   const orgA = (await call("GET", "/mobile/devices", "org-a")).data.devices;
   assert.deepEqual(orgA.map((d) => [d.deviceId, d.status]), [[pairing.deviceId, "claimed"]]);
   assert.equal(await resolveMobilePushTarget(env, pairing.deviceId, { orgId: "org-b", userId: "u" }), null);
+});
+
+test("with AUTH_PROVIDER only an org_admin can pair or remove a phone, and a member can still list them", async () => {
+  const verify = async (request) => {
+    const role = (request.headers.get("Authorization") || "").slice(7);
+    return { authenticated: Boolean(role), tenant: { orgId: "org-a", userId: "u" }, roles: [role] };
+  };
+  const call = clientFor(createEnv({ AUTH_PROVIDER: createRbacAuthProvider({ verify }) }));
+  for (const role of ["member", "viewer"]) {
+    assert.equal((await call("POST", "/mobile/pair", role, {})).status, 403);
+  }
+  const { pairing, token } = await pairPhone(call, "org_admin");
+  assert.deepEqual(await call("POST", "/mobile/pair", token, { pushEndpoint: `${ENDPOINT}-new` }).then((res) => [res.status, res.data.status]), [200, "claimed"]);
+
+  for (const role of ["member", "viewer"]) {
+    assert.equal((await call("DELETE", `/mobile/devices/${pairing.deviceId}`, role)).status, 403);
+  }
+  assert.equal((await call("DELETE", `/mobile/devices/${pairing.deviceId}`, token)).status, 401);
+  assert.equal((await call("GET", "/mobile/devices", "viewer")).status, 403);
+  const listed = await call("GET", "/mobile/devices", "member");
+  assert.deepEqual(listed.data.devices.map((d) => [d.deviceId, d.status]), [[pairing.deviceId, "claimed"]]);
+  for (const secret of [token, pairing.apiToken, pairing.e2eeKey, ENDPOINT]) assert.ok(!listed.text.includes(secret));
+
+  assert.equal((await call("DELETE", `/mobile/devices/${pairing.deviceId}`, "org_admin")).status, 200);
+  assert.deepEqual((await call("GET", "/mobile/devices", "member")).data.devices, []);
 });
 
 test("removing a phone stops its token, endpoint, and key from resolving", async () => {

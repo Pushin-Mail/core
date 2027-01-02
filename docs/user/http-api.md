@@ -91,7 +91,7 @@ Admin `/sources*` endpoints return `Cache-Control: no-store`, require `ADMIN_TOK
 
 ## Paired Phones (`/mobile/*`)
 
-These endpoints connect the companion app. They return JSON with `Cache-Control: no-store`. Admin calls use `ADMIN_TOKEN` (`org_admin` or `member` when `AUTH_PROVIDER` is configured) and enforce same-origin checks on cookie-authenticated changes. Pairing needs `SECRET_VAULT_KEY` and returns `503` (`code: "vault_required"`) without it.
+These endpoints connect the companion app. They return JSON with `Cache-Control: no-store`. Admin calls use `ADMIN_TOKEN` and enforce same-origin checks on cookie-authenticated changes. When `AUTH_PROVIDER` is configured, pairing and removing a phone need `org_admin` (`403` otherwise), and listing phones also allows `member`. Each call covers only phones under the signed-in person's own tenant and user. Pairing needs `SECRET_VAULT_KEY` and returns `503` (`code: "vault_required"`) without it.
 
 Each phone gets its own token, sent only as `Authorization: Bearer <token>`. It works only on the routes that say so below and is rejected with `401` everywhere else, including `/settings`.
 
