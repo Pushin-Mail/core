@@ -5,6 +5,7 @@ import { dispatchNotifications, getNotificationTargets, getSettings } from "../c
 import { sendTestToTarget, fetchTelegramChats } from "../notifiers/index.js";
 import { getErrorMessage, getErrorStatusCode } from "../core/errors.js";
 import { normalizeAiFailure } from "../core/ai-outage.js";
+import { listProviderModels, resolveUnsavedAiConfig, testProviderConnection } from "../providers/probe.js";
 import { authorizeRequest, jsonResponse } from "./auth.js";
 import { readEmailPayload } from "./inbound.js";
 
@@ -97,6 +98,31 @@ export async function handleTestRoute(request, env) {
     } catch (err) {
       return aiErrorResponse(err, settings, env);
     }
+  }
+
+  if (url.pathname === "/test/ai/connection" && request.method === "POST") {
+    const settings = await getSettings(env, tenant);
+    const body = await parseOptionalObjectBody(request);
+    const config = resolveUnsavedAiConfig(body, settings, env);
+    if ("error" in config) {
+      return jsonResponse({ ok: false, status: "error", error: config.error }, config.status || 400, { "Cache-Control": "no-store" });
+    }
+    const result = await testProviderConnection(config, env);
+    const { status, ...payload } = result;
+    return jsonResponse(payload, status, { "Cache-Control": "no-store" });
+  }
+
+  if (url.pathname === "/test/ai/models" && request.method === "POST") {
+    const settings = await getSettings(env, tenant);
+    const body = await parseOptionalObjectBody(request);
+    const config = resolveUnsavedAiConfig(body, settings, env);
+    if ("error" in config) {
+      return jsonResponse({ ok: false, status: "error", error: config.error }, config.status || 400, { "Cache-Control": "no-store" });
+    }
+    const result = await listProviderModels(config);
+    const status = result.ok ? 200 : (result.status || 502);
+    const { status: _s, ...payload } = result;
+    return jsonResponse(payload, status, { "Cache-Control": "no-store" });
   }
 
   if (url.pathname === "/test/ai") {

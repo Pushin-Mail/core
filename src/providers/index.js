@@ -118,3 +118,4 @@ export function createModelInvoker(settings = {}, env = {}) {
 
 export { invokeCloudflare, invokeOpenAI, invokeAnthropic, invokeGemini, createLocalDecisionProvider, normalizeDecisionOutput, createModelCascade, buildSystemOneRequest, isClefModel, parseSystemOneResponse, resolveSystemOneModel };
 export { AI_FAILURE_TYPES, classifyAiError, redactAiSecrets, isUnusableModelOutput, buildProviderHttpError, extractSafeErrorDetail, formatAiFailureText } from "./errors.js";
+export { resolveUnsavedAiConfig, listProviderModels, testProviderConnection, fetchBoundedText, MODEL_LIST_TIMEOUT_MS, MAX_PROBE_RESPONSE_BYTES } from "./probe.js";

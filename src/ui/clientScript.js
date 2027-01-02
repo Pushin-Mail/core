@@ -138,6 +138,7 @@ export const settingsClientScript = `
       const next = el('aiModels').value.split(',').map((m) => replacements.get(m.trim()) || m.trim()).filter(Boolean);
       el('aiModels').value = Array.from(new Set(next)).join(',');
       aiModelsDirty = true;
+      if (typeof renderOrderedModels === 'function') renderOrderedModels();
       updateModelsHint();
       updateRetiredNote();
       markDirty();
@@ -166,6 +167,7 @@ export const settingsClientScript = `
     aiSavedBaseUrl = s.aiBaseUrl || 'https://api.openai.com/v1';
     aiKeyDrafts = aiKeyOwner ? { [aiKeyOwner]: { key: aiSavedKey, baseUrl: s.aiBaseUrl || '' } } : {};
     el('aiModels').value = s.aiModels || '';
+    if (typeof renderOrderedModels === 'function') renderOrderedModels();
     el('aiBaseUrl').value = s.aiBaseUrl || '';
     el('aiApiKey').value = aiSavedKey;
     aiForeignCredentials = false;
@@ -244,6 +246,7 @@ export const settingsClientScript = `
     el('aiBaseUrl').value = preset.baseUrl;
     el('aiModels').value = preset.model;
     aiModelsDirty = true;
+    if (typeof renderOrderedModels === 'function') renderOrderedModels();
     if (aiSavedKey && aiSavedOwner === 'openai' && !el('aiApiKey').value && comparableUrl(preset.baseUrl) === comparableUrl(aiSavedBaseUrl)) {
       el('aiApiKey').value = aiSavedKey;
       noteAiKeyInput();
@@ -297,6 +300,7 @@ export const settingsClientScript = `
       if (isDefaultModel) {
         el('aiModels').value = '';
         aiModelsDirty = true;
+        if (typeof renderOrderedModels === 'function') renderOrderedModels();
       }
       switchAiCredentials(selected);
       updateRetiredNote();
@@ -574,6 +578,7 @@ export const settingsClientScript = `
   };
 
   bindPipelineTests();
+  if (typeof bindAiControls === 'function') bindAiControls();
   if (typeof bindUpdateControls === 'function') bindUpdateControls();
   if (typeof bindSourceControls === 'function') bindSourceControls();
   el('toggleAuthDrawer').onclick = () => el('authDrawer').classList.toggle('hidden');
@@ -616,12 +621,13 @@ export const settingsClientScript = `
   });
 
   el('aiApiKey').oninput = () => { noteAiKeyInput(); markDirty(); };
-  el('aiModels').oninput = () => { aiModelsDirty = true; updateModelsHint(); updateRetiredNote(); markDirty(); };
+  el('aiModels').oninput = () => { aiModelsDirty = true; if (typeof renderOrderedModels === 'function') renderOrderedModels(); updateModelsHint(); updateRetiredNote(); markDirty(); };
   el('aiProvider').onchange = () => { updateProviderFields(true); markDirty(); };
   el('useDefaultModels').onclick = () => {
     const p = providerCatalog.find((item) => item.id === el('aiProvider').value);
     el('aiModels').value = '';
     aiModelsDirty = true;
+    if (typeof renderOrderedModels === 'function') renderOrderedModels();
     if (p?.defaultBaseUrl && !el('aiBaseUrl').value) el('aiBaseUrl').value = p.defaultBaseUrl;
     updateModelsHint();
     updateRetiredNote();

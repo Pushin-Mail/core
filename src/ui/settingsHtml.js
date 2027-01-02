@@ -8,6 +8,7 @@ import { settingsUpdateScript } from "./updateScript.js";
 import { settingsVaultSetupScript } from "./vaultSetupScript.js";
 import { settingsSourceGuidesScript } from "./sourceGuidesScript.js";
 import { settingsSourcesScript } from "./sourcesScript.js";
+import { settingsAiControlsScript } from "./aiControlsScript.js";
 import { settingsClientScript } from "./clientScript.js";
 
 export const settingsHtml = `<!DOCTYPE html>
@@ -426,8 +427,23 @@ export const settingsHtml = `<!DOCTYPE html>
           <label>Quick Host Presets:</label>
           <div class="preset-pills" id="openaiPresets"></div>
         </div>
-        <label>Models (comma-separated fallback order):</label>
-        <input type="text" id="aiModels" placeholder="Leave blank to use recommended models">
+        <div class="btn-bar">
+          <button type="button" id="testAiConnectionBtn">Test Connection</button>
+          <button type="button" class="secondary small" id="loadAiModelsBtn">Load Available Models</button>
+        </div>
+        <div id="aiConnectionResult"></div>
+        <label>Models (fallback order):</label>
+        <div id="aiModelList" class="model-list"></div>
+        <div class="inline-row" style="margin-top:6px;">
+          <input type="text" id="aiModelPickerInput" list="aiModelSuggestions" placeholder="Search loaded models or type a model name">
+          <button type="button" class="secondary small" id="addAiModelBtn">Add Model</button>
+        </div>
+        <datalist id="aiModelSuggestions"></datalist>
+        <div id="aiModelListResult"></div>
+        <details class="sub-details">
+          <summary>Manual comma-separated list</summary>
+          <input type="text" id="aiModels" placeholder="Leave blank to use recommended models">
+        </details>
         <div class="hint" id="aiModelsHint"></div>
         <button type="button" class="secondary small" id="useDefaultModels">Use Recommended Models</button>
         <div id="gatewayWrap">
@@ -610,6 +626,7 @@ ${settingsUpdateScript}
 ${settingsVaultSetupScript}
 ${settingsSourceGuidesScript}
 ${settingsSourcesScript}
+${settingsAiControlsScript}
 ${settingsClientScript}</script>
 </body>
 </html>`;
