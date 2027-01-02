@@ -17,6 +17,7 @@ export const settingsClientScript = `
   let aiResultsVersion = 0;
   let cascadeDirty = false;
   let cascadeState = null;
+  let cascadeLoadedUntouchedDefault = false;
 
   const el = (id) => document.getElementById(id);
   const getToken = () => el('adminToken').value.trim();
@@ -652,7 +653,7 @@ export const settingsClientScript = `
     const model = c.decisionModel || 'heuristic-v1';
     const isSystemOne = provider === 'system-one';
     const isLocalDecision = provider === 'local-decision';
-    const untouchedDefaults = isLegacyDefaultCascade(c);
+    const untouchedDefaults = cascadeLoadedUntouchedDefault && isLegacyDefaultCascade(c);
     if (providerSel) providerSel.value = isSystemOne ? 'system-one' : (isLocalDecision ? 'local-decision' : 'cloudflare');
     if (serverFields) serverFields.classList.toggle('hidden', !isSystemOne);
     if (destEl) {
@@ -719,6 +720,7 @@ export const settingsClientScript = `
       ? { ...c }
       : { enabled: false, lowThreshold: 0.3, highThreshold: 0.75, escalateCategories: [], decisionProvider: 'local-decision', decisionModel: 'heuristic-v1', decisionBaseUrl: '', decisionApiKey: '', decisionApiKeyOrigin: '' };
     cascadeDirty = false;
+    cascadeLoadedUntouchedDefault = isLegacyDefaultCascade(cascadeState);
     if (el('cascadeEnabled')) el('cascadeEnabled').checked = Boolean(cascadeState.enabled);
     if (el('cascadeBaseUrl')) el('cascadeBaseUrl').value = cascadeState.decisionBaseUrl || '';
     if (el('cascadeModel')) el('cascadeModel').value = cascadeState.decisionProvider === 'system-one' ? (cascadeState.decisionModel || 'opendecider-nano') : '';
@@ -961,7 +963,7 @@ export const settingsClientScript = `
     el('cascadeEnabled').onchange = () => {
       const nextEnabled = Boolean(el('cascadeEnabled').checked);
       if (!cascadeState) cascadeState = { enabled: false, lowThreshold: 0.3, highThreshold: 0.75, escalateCategories: [], decisionProvider: 'local-decision', decisionModel: 'heuristic-v1' };
-      if (nextEnabled && isLegacyDefaultCascade(cascadeState)) {
+      if (nextEnabled && cascadeLoadedUntouchedDefault && isLegacyDefaultCascade(cascadeState)) {
         const cautious = getCascadePresets().cautious;
         cascadeState = {
           ...cascadeState,
@@ -971,6 +973,7 @@ export const settingsClientScript = `
           lowThreshold: cautious.lowThreshold,
           highThreshold: cautious.highThreshold
         };
+        cascadeLoadedUntouchedDefault = false;
       } else {
         cascadeState = { ...cascadeState, enabled: nextEnabled };
       }
@@ -985,15 +988,14 @@ export const settingsClientScript = `
       const chosen = el('cascadePreset').value;
       const preset = getCascadePresets()[chosen];
       if (!preset) return;
+      const switchFromDefault = cascadeLoadedUntouchedDefault && isLegacyDefaultCascade(cascadeState);
       cascadeState = {
         ...(cascadeState || { enabled: false, escalateCategories: [], decisionProvider: 'cloudflare', decisionModel: '@cf/cloudflare/clef-flash' }),
         lowThreshold: preset.lowThreshold,
-        highThreshold: preset.highThreshold
+        highThreshold: preset.highThreshold,
+        ...(switchFromDefault ? { decisionProvider: 'cloudflare', decisionModel: '@cf/cloudflare/clef-flash' } : {})
       };
-      if (cascadeState.decisionProvider === 'local-decision' && cascadeState.decisionModel === 'heuristic-v1') {
-        cascadeState.decisionProvider = 'cloudflare';
-        cascadeState.decisionModel = '@cf/cloudflare/clef-flash';
-      }
+      cascadeLoadedUntouchedDefault = false;
       cascadeDirty = true;
       updateCascadeNotes();
       markDirty();
@@ -1014,6 +1016,7 @@ export const settingsClientScript = `
           : (chosen === 'local-decision' ? 'heuristic-v1' : '@cf/cloudflare/clef-flash'),
         ...(shouldApplyCautious ? { lowThreshold: cautious.lowThreshold, highThreshold: cautious.highThreshold } : {})
       };
+      cascadeLoadedUntouchedDefault = false;
       if (chosen === 'system-one' && el('cascadeModel') && !el('cascadeModel').value.trim()) {
         el('cascadeModel').value = 'opendecider-nano';
       }

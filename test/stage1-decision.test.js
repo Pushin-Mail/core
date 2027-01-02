@@ -453,7 +453,7 @@ test("settings UI cascade helper keeps custom API thresholds untouched on open a
   const snippet = settingsClientScript.slice(start, end);
   const run = new Function(
     "el", "document", "metaState", "cascadeStateRef",
-    `let cascadeState = cascadeStateRef.state; let cascadeDirty = false;\n${snippet}\nreturn { loadCascadeFields, getState: () => ({ cascadeState, cascadeDirty }), matchCascadePreset };`
+    `let cascadeState = cascadeStateRef.state; let cascadeDirty = false; let cascadeLoadedUntouchedDefault = false;\n${snippet}\nreturn { loadCascadeFields, getState: () => ({ cascadeState, cascadeDirty }), matchCascadePreset };`
   );
   const custom = { enabled: true, decisionProvider: "cloudflare", decisionModel: "@cf/cloudflare/clef-flash", lowThreshold: 0.03, highThreshold: 0.97, escalateCategories: [] };
   const api = run((id) => els[id] || null, doc, { cascadeLocked: false }, { state: null });
@@ -553,13 +553,14 @@ test("selecting self-hosted server before enabling Stage 1 still applies Cautiou
   const makeEl = () => {
     const children = [];
     const classes = new Set();
-    return {
+    const node = {
       value: "",
       checked: false,
       disabled: false,
       textContent: "",
       onchange: null,
       oninput: null,
+      parent: null,
       classList: {
         add: (c) => classes.add(c),
         remove: (c) => classes.delete(c),
@@ -567,8 +568,14 @@ test("selecting self-hosted server before enabling Stage 1 still applies Cautiou
         contains: (c) => classes.has(c)
       },
       querySelector: (sel) => (sel === 'option[value="custom"]' ? children.find((c) => c.value === "custom") || null : null),
-      appendChild: (child) => { children.push(child); return child; }
+      appendChild: (child) => { child.parent = children; children.push(child); return child; },
+      remove: () => {
+        if (!node.parent) return;
+        const idx = node.parent.indexOf(node);
+        if (idx >= 0) node.parent.splice(idx, 1);
+      }
     };
+    return node;
   };
   const els = {
     cascadeEnabled: makeEl(),
@@ -590,7 +597,7 @@ test("selecting self-hosted server before enabling Stage 1 still applies Cautiou
   const snippet = `${settingsClientScript.slice(helperStart, helperEnd)}\n${settingsClientScript.slice(handlerStart, handlerEnd)}`;
   const api = new Function(
     "el", "document", "metaState", "markDirty", "isLocalOrPrivateHost", "updatePreviewCallEstimate",
-    `let cascadeState = null; let cascadeDirty = false;\n${snippet}\nreturn { loadCascadeFields, getState: () => cascadeState };`
+    `let cascadeState = null; let cascadeDirty = false; let cascadeLoadedUntouchedDefault = false;\n${snippet}\nreturn { loadCascadeFields, getState: () => cascadeState };`
   )((id) => els[id] || null, { createElement: () => makeEl() }, { cascadeLocked: false, runtime: "node" }, () => {}, () => false, () => {});
   api.loadCascadeFields({ enabled: false, decisionProvider: "local-decision", decisionModel: "heuristic-v1", lowThreshold: 0.3, highThreshold: 0.75, escalateCategories: [] });
   els.cascadeProvider.value = "system-one";
@@ -603,6 +610,34 @@ test("selecting self-hosted server before enabling Stage 1 still applies Cautiou
   assert.equal(api.getState().enabled, true);
   assert.equal(api.getState().lowThreshold, 0.05);
   assert.equal(api.getState().highThreshold, 0.9);
+
+  api.loadCascadeFields({ enabled: false, decisionProvider: "local-decision", decisionModel: "heuristic-v1", lowThreshold: 0.3, highThreshold: 0.75, escalateCategories: [] });
+  els.cascadeEnabled.checked = true;
+  els.cascadeEnabled.onchange();
+  assert.equal(api.getState().decisionProvider, "cloudflare");
+  els.cascadeProvider.value = "local-decision";
+  els.cascadeProvider.onchange();
+  els.cascadePreset.value = "balanced";
+  els.cascadePreset.onchange();
+  assert.equal(api.getState().decisionProvider, "local-decision");
+  assert.equal(api.getState().lowThreshold, 0.08);
+  assert.equal(api.getState().highThreshold, 0.85);
+
+  api.loadCascadeFields({ enabled: true, decisionProvider: "local-decision", decisionModel: "heuristic-v1", lowThreshold: 0.3, highThreshold: 0.75, escalateCategories: [] });
+  els.cascadeEnabled.checked = false;
+  els.cascadeEnabled.onchange();
+  els.cascadeEnabled.checked = true;
+  els.cascadeEnabled.onchange();
+  assert.equal(api.getState().decisionProvider, "local-decision");
+  assert.equal(api.getState().lowThreshold, 0.3);
+  assert.equal(api.getState().highThreshold, 0.75);
+
+  api.loadCascadeFields({ enabled: false, decisionProvider: "local-decision", decisionModel: "heuristic-v1", lowThreshold: 0.3, highThreshold: 0.75, escalateCategories: [] });
+  els.cascadePreset.value = "balanced";
+  els.cascadePreset.onchange();
+  assert.equal(api.getState().decisionProvider, "cloudflare");
+  assert.equal(api.getState().lowThreshold, 0.08);
+  assert.equal(api.getState().highThreshold, 0.85);
 });
 
 test("updatePreviewCallEstimate follows saved Stage 1 setting rather than unsaved checkbox", () => {
