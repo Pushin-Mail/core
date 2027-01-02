@@ -381,7 +381,7 @@ export const settingsProfileScript = `
     const hasSource = Boolean(el('previewSourceSelect')?.value);
     const modelCount = estimateConfiguredModelCount();
     const maxCalls = 3 * modelCount;
-    const modelNote = modelCount > 1 ? ' (' + modelCount + ' saved fallback models)' : '';
+    const modelNote = modelCount > 1 ? ' (' + modelCount + ' fallback models)' : '';
     est.textContent = hasSource
       ? 'Up to ' + maxCalls + ' model attempts across 3 latest emails' + modelNote + ' using your unsaved text (nothing is saved, stored, or sent, and the mailbox cursor does not move; retries or Stage 1 calls may add extra requests).'
       : 'Up to ' + maxCalls + ' model attempts across 3 built-in sample emails' + modelNote + ' using your unsaved text (nothing is saved, stored, or sent; retries or Stage 1 calls may add extra requests).';

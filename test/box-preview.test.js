@@ -235,3 +235,37 @@ test("POST /test/preview enforces auth, tenant/role boundaries, and org-locked p
   );
   assert.equal(csrfBlocked.status, 403);
 });
+
+test("updatePreviewCallEstimate uses saved model settings instead of unsaved inputs and discloses retries", () => {
+  const makeEl = (value = "") => ({
+    value,
+    textContent: "",
+    addEventListener: () => {},
+    classList: { add: () => {}, remove: () => {}, toggle: () => {}, contains: () => false }
+  });
+  const els = {
+    previewAiCallEstimate: makeEl(),
+    previewSourceSelect: makeEl(""),
+    aiModels: makeEl("unsaved-single-model"),
+    aiProvider: makeEl("openai")
+  };
+  const metaState = { savedAiProvider: "cloudflare", savedAiModels: "m1,m2,m3", envAiModels: "" };
+  const providerCatalog = [{ id: "cloudflare", defaultModels: ["c1", "c2"] }, { id: "openai", defaultModels: ["o1"] }];
+  const ui = new Function(
+    "el", "metaState", "providerCatalog", "isPopulating", "markDirty",
+    `${settingsProfileScript}\nreturn { updatePreviewCallEstimate, estimateConfiguredModelCount };`
+  )((id) => els[id] || null, metaState, providerCatalog, false, () => {});
+
+  assert.equal(ui.estimateConfiguredModelCount(), 3);
+  ui.updatePreviewCallEstimate();
+  assert.match(els.previewAiCallEstimate.textContent, /Up to 9 model attempts/);
+  assert.match(els.previewAiCallEstimate.textContent, /3 fallback models/);
+  assert.match(els.previewAiCallEstimate.textContent, /retries or Stage 1 calls/);
+
+  els.previewSourceSelect.value = "src-1";
+  metaState.savedAiModels = "";
+  metaState.savedAiProvider = "cloudflare";
+  assert.equal(ui.estimateConfiguredModelCount(), 2);
+  ui.updatePreviewCallEstimate();
+  assert.match(els.previewAiCallEstimate.textContent, /Up to 6 model attempts across 3 latest emails/);
+});

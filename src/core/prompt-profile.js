@@ -311,10 +311,10 @@ function composeBoxPrompt(profile, batchOrEnvelope, settings) {
     inclusionHeading + "\n" + inclusions.map((c) => `- ${c.id} (${c.label}${priorityMode ? `, priority ${c.priority}` : ""}): ${c.promptGuidance}`).join("\n")
   );
   if (userExclusions.length > 0) {
-    sections.push("DON'T NOTIFY ME ABOUT:\n" + userExclusions.map((c) => `- ${c.id} (${c.label}): ${c.promptGuidance || c.label}`).join("\n"));
+    sections.push("DON'T NOTIFY ME ABOUT:\n" + userExclusions.map((c) => `- ${c.id} (${c.label}): ${String(c.promptGuidance || "").trim() ? c.promptGuidance : c.label}`).join("\n"));
   }
   if (lockedExclusions.length > 0) {
-    sections.push("MANDATORY ORG EXCLUSIONS (always do not alert; override all user boxes):\n" + lockedExclusions.map((c) => `- ${c.id} (${c.label}): ${c.promptGuidance || c.label}`).join("\n"));
+    sections.push("MANDATORY ORG EXCLUSIONS (always do not alert; override all user boxes):\n" + lockedExclusions.map((c) => `- ${c.id} (${c.label}): ${String(c.promptGuidance || "").trim() ? c.promptGuidance : c.label}`).join("\n"));
   }
   const rules = [
     "DECISION RULES:",

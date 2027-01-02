@@ -135,14 +135,14 @@ function buildSystemOneState(input) {
 function buildSystemOneQuestions(profile) {
   if (isBoxProfile(profile)) {
     const { inclusions, exclusions, lockedExclusions, userExclusions } = getActiveBoxCategories(profile);
-    const trueCriteria = inclusions.map((c) => c.promptGuidance || c.label).filter(Boolean).join(" ");
-    const falseCriteria = exclusions.map((c) => c.promptGuidance || c.label).filter(Boolean).join(" ");
+    const trueCriteria = inclusions.map((c) => String(c.promptGuidance || "").trim() || c.label).filter(Boolean).join(" ");
+    const falseCriteria = exclusions.map((c) => String(c.promptGuidance || "").trim() || c.label).filter(Boolean).join(" ");
     const criteria = {};
     let count = 0;
     for (const cat of [...inclusions, ...exclusions]) {
       const id = String(cat.id || "").trim();
       if (!id || UNSAFE_KEYS.has(id) || hasOwn(criteria, id)) continue;
-      criteria[id] = cat.promptGuidance || cat.label || id;
+      criteria[id] = String(cat.promptGuidance || "").trim() || cat.label || id;
       count++;
       if (count >= MAX_CHOICE_OPTIONS - 1) break;
     }

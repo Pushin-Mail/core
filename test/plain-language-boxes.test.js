@@ -564,7 +564,7 @@ test("org-locked exclusions stay in box prompt, always win over user boxes, and 
   assert.equal(legacyNeitherParsed.category_id, "neither");
 });
 
-test("box mode falls back to category_id and is_urgent when box fields are missing or unrecognized, and escalates low-confidence Stage 1 inclusions", async () => {
+test("box mode falls back to category_id and is_urgent when box fields are missing or unrecognized, escalates low-confidence Stage 1 labels, and honors contradictory inclusions", async () => {
   const profile = buildBoxPromptProfile({ notifyMe: "Deliveries", dontNotify: "Newsletters" });
   const env = { SETTINGS_STORE: createMemoryStore({ settings: { promptProfile: profile, preferPromptProfile: true } }), AI_MODELS: "m1" };
   const email = { source: { kind: "email", provider: "imap" }, from: "a@b.test", subject: "Sub", bodyText: "Body" };
