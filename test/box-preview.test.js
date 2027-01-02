@@ -145,6 +145,24 @@ test("previewEmailBoxes isolates per-email failures without hiding other results
   assert.equal(res.emails[2].ok, true);
 });
 
+test("preview never searches the live model list, so AI calls stay within the shown cap", async () => {
+  const env = { SETTINGS_STORE: createMemoryStore(), AI_PROVIDER: "openai", AI_MODELS: "gone-model", OPENAI_API_KEY: "k" };
+  await saveSettings(env, { aiProvider: "openai", aiModels: "gone-model", aiAutoSelectModel: true });
+  let aiCalls = 0;
+  let listCalls = 0;
+  const res = await previewEmailBoxes(null, env, {
+    promptProfile: buildBoxPromptProfile({ notifyMe: "deliveries" }),
+    preferPromptProfile: true,
+    triageOptions: {
+      listModels: async () => { listCalls++; return { ok: true, supported: true, models: ["gpt-6-luna", "gpt-6-mini"] }; },
+      invokeModel: async () => { aiCalls++; throw new Error("OpenAI error (404): model_not_found"); }
+    }
+  });
+  assert.equal(listCalls, 0);
+  assert.equal(aiCalls, res.aiCallCap);
+  assert.ok(res.emails.every((e) => e.ok === false));
+});
+
 test("POST /test/preview enforces auth, tenant/role boundaries, and org-locked policies", async () => {
   const store = createMemoryStore();
   const orgEnv = {

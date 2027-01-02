@@ -136,6 +136,25 @@ export const settingsClientScript = `
     if (typeof updatePreviewCallEstimate === 'function') updatePreviewCallEstimate();
   };
 
+  const updateActiveModelNote = () => {
+    const note = el('aiActiveModelNote');
+    if (!note) return;
+    const status = metaState?.aiModelStatus;
+    const parts = [];
+    if (status?.swap?.summary) {
+      parts.push(status.swap.summary);
+    }
+    if (Array.isArray(status?.upcomingRetirements) && status.upcomingRetirements.length > 0) {
+      parts.push(status.upcomingRetirements.map((r) => (
+        r.shutdownDate
+          ? (r.model + ' retires on ' + r.shutdownDate + (r.replacement ? ' (replacement: ' + r.replacement + ')' : '') + '. No swap happens before that date.')
+          : (r.model + ' is marked as retired (shutdown date not published)' + (r.replacement ? ' (replacement: ' + r.replacement + ')' : '') + '.')
+      )).join(' '));
+    }
+    note.textContent = parts.join(' ');
+    note.classList.toggle('hidden', parts.length === 0);
+  };
+
   const updateRetiredNote = () => {
     const swaps = retiredModelSwaps();
     el('aiRetiredNote').classList.toggle('hidden', swaps.length === 0);
@@ -151,6 +170,7 @@ export const settingsClientScript = `
       markDirty();
     };
     if (swaps.length > 0) el('aiConfigSection').open = true;
+    updateActiveModelNote();
   };
 
   const noteAiKeyInput = () => {
@@ -585,6 +605,10 @@ export const settingsClientScript = `
     el('aiGatewayId').value = s.aiGatewayId || '';
     el('aiTemperature').value = s.aiTemperature ?? 0.1;
     if (el('aiFailureMode')) el('aiFailureMode').value = s.aiFailureMode || 'retry';
+    if (el('aiAutoSelectModel')) {
+      el('aiAutoSelectModel').checked = Boolean(s.aiAutoSelectModel);
+      el('aiAutoSelectModel').disabled = metaState?.aiModelStatus?.liveListAllowed === false;
+    }
     el('sensitivity').value = s.sensitivity || 'balanced';
     el('maxBodyLength').value = s.maxBodyLength || 2000;
     el('urgencyPrompt').value = s.urgencyPrompt || '';
@@ -627,6 +651,7 @@ export const settingsClientScript = `
     ...buildAiCredentialFields(),
     aiTemperature: Number(el('aiTemperature').value),
     ...(el('aiFailureMode')?.value ? { aiFailureMode: el('aiFailureMode').value } : {}),
+    ...(el('aiAutoSelectModel') ? { aiAutoSelectModel: Boolean(el('aiAutoSelectModel').checked) } : {}),
     sensitivity: el('sensitivity').value,
     maxBodyLength: Number(el('maxBodyLength').value),
     summarize: el('summarize').checked,
@@ -689,6 +714,10 @@ export const settingsClientScript = `
       metaState.savedAiProvider = res.data.settings.aiProvider || metaState.savedAiProvider || 'cloudflare';
       metaState.savedAiModels = res.data.settings.aiModels || '';
       if (typeof updatePreviewCallEstimate === 'function') updatePreviewCallEstimate();
+    }
+    if (res.data?._meta && 'aiModelStatus' in res.data._meta) {
+      metaState.aiModelStatus = res.data._meta.aiModelStatus;
+      updateActiveModelNote();
     }
     aiProviderDirty = false;
     aiModelsDirty = false;
@@ -863,6 +892,9 @@ export const settingsClientScript = `
           if (res.data._meta && 'aiProviderError' in res.data._meta) {
             metaState.aiProviderError = res.data._meta.aiProviderError || '';
           }
+          if (res.data._meta && 'aiModelStatus' in res.data._meta) {
+            metaState.aiModelStatus = res.data._meta.aiModelStatus;
+          }
           populateSettings(res.data.settings);
           showResult('testResults', 'Settings imported successfully.', true);
         }
@@ -877,6 +909,9 @@ export const settingsClientScript = `
     if (res.ok) {
       if (res.data._meta && 'aiProviderError' in res.data._meta) {
         metaState.aiProviderError = res.data._meta.aiProviderError || '';
+      }
+      if (res.data._meta && 'aiModelStatus' in res.data._meta) {
+        metaState.aiModelStatus = res.data._meta.aiModelStatus;
       }
       populateSettings(res.data.settings);
       showResult('testResults', 'Reset rules & prompt to defaults (targets kept)', true);

@@ -1,9 +1,12 @@
-import { getOrInitToken, isSetupPending, rotateToken } from "../core/config.js";
+import { getConfiguredModels, getOrInitToken, isSetupPending, rotateToken } from "../core/config.js";
 import { getErrorMessage } from "../core/errors.js";
 import { DEFAULT_SETTINGS, getSettings, hasStoredAiProvider, saveSettings, resetSettings } from "../core/settings.js";
+import { isAiModelsOrgLocked } from "../core/org-policy.js";
 import { detectEnvAiKeys, detectInitialAiProvider } from "../core/ai-detect.js";
 import { sanitizeSettingsForExport } from "../core/secret-vault.js";
 import { getProvider } from "../providers/index.js";
+import { resolveActiveModels, resolveEffectiveBaseUrl } from "../providers/model-lifecycle.js";
+import { getRememberedModel } from "../providers/live-model-swap.js";
 import { getOllamaRuntimeGuidance } from "../providers/ollama.js";
 import { detectRuntime } from "../core/update-adapters.js";
 import { settingsHtml } from "../ui/settingsHtml.js";
@@ -22,6 +25,71 @@ function getAiProviderError(settings) {
   } catch (err) {
     return getErrorMessage(err);
   }
+}
+
+async function buildAiModelStatus(env, settings, tenant) {
+  const provider = String(settings?.aiProvider || env?.AI_PROVIDER || "cloudflare").trim().toLowerCase();
+  const baseUrl = resolveEffectiveBaseUrl(provider, settings, env);
+  const liveListAllowed = !(await isAiModelsOrgLocked(env, tenant));
+  let configuredModels;
+  try {
+    configuredModels = getConfiguredModels(env, settings);
+  } catch {
+    return { provider, configuredModels: [], activeModels: [], activeModel: "", swap: null, upcomingRetirements: [], liveListAllowed };
+  }
+  const lifecycle = resolveActiveModels(provider, configuredModels, { baseUrl, env });
+  const remembered = liveListAllowed && settings?.aiAutoSelectModel === true
+    ? await getRememberedModel(env, tenant, {
+      provider,
+      baseUrl,
+      configuredModels,
+      listedReplacements: lifecycle.skippedReplacements || []
+    })
+    : null;
+  if (remembered) {
+    return {
+      provider,
+      configuredModels,
+      activeModels: [remembered.chosenModel],
+      activeModel: remembered.chosenModel,
+      swap: {
+        kind: "live_list",
+        from: configuredModels,
+        to: remembered.chosenModel,
+        chosenAt: remembered.chosenAt,
+        summary: `Using ${remembered.chosenModel} from the provider's live list because ${configuredModels.join(", ")} ${remembered.reason === "retired" ? "retired" : "was not found"}. Your saved list is unchanged.`
+      },
+      upcomingRetirements: lifecycle.upcomingRetirements,
+      liveListAllowed
+    };
+  }
+  let swap = null;
+  if (lifecycle.swapped) {
+    swap = {
+      kind: "listed_replacement",
+      from: configuredModels,
+      to: lifecycle.models[0] || "",
+      skipped: lifecycle.skippedRetired,
+      summary: `Using listed replacement ${lifecycle.models[0]} because ${configuredModels.join(", ")} passed its shutdown date. Your saved list is unchanged.`
+    };
+  } else if (lifecycle.skippedRetired.length > 0 && lifecycle.models.length > 0) {
+    swap = {
+      kind: "skipped_retired",
+      from: lifecycle.skippedRetired.map((s) => s.model),
+      to: lifecycle.models[0],
+      skipped: lifecycle.skippedRetired,
+      summary: `Skipping retired model(s) (${lifecycle.skippedRetired.map((s) => s.model).join(", ")}) and using ${lifecycle.models[0]}. Your saved list is unchanged.`
+    };
+  }
+  return {
+    provider,
+    configuredModels,
+    activeModels: lifecycle.models,
+    activeModel: lifecycle.models[0] || "",
+    swap,
+    upcomingRetirements: lifecycle.upcomingRetirements,
+    liveListAllowed
+  };
 }
 
 async function parseOptionalObjectBody(request) {
@@ -105,6 +173,7 @@ export async function handleSettingsRoute(request, env) {
           hasEnvPushover: Boolean(env?.PUSHOVER_APP_TOKEN && env?.PUSHOVER_USER_KEY),
           envAiModels: typeof env?.AI_MODELS === "string" && env.AI_MODELS.trim() ? env.AI_MODELS.trim() : "",
           aiProviderError: getAiProviderError(settings),
+          aiModelStatus: await buildAiModelStatus(env, settings, tenant),
           runtime,
           ollamaGuidance: getOllamaRuntimeGuidance(runtime, settings.aiBaseUrl),
           hasSavedAiProvider: savedProvider,
@@ -123,7 +192,7 @@ export async function handleSettingsRoute(request, env) {
       return jsonResponse({
         success: true,
         settings: sanitizeSettingsForExport(saved),
-        _meta: { aiProviderError: getAiProviderError(saved) }
+        _meta: { aiProviderError: getAiProviderError(saved), aiModelStatus: await buildAiModelStatus(env, saved, tenant) }
       });
     }
 
@@ -136,7 +205,7 @@ export async function handleSettingsRoute(request, env) {
     return jsonResponse({
       success: true,
       settings: sanitizeSettingsForExport(settings),
-      _meta: { aiProviderError: getAiProviderError(settings) }
+      _meta: { aiProviderError: getAiProviderError(settings), aiModelStatus: await buildAiModelStatus(env, settings, tenant) }
     });
   }
 
@@ -159,7 +228,7 @@ export async function handleSettingsRoute(request, env) {
     return jsonResponse({
       success: true,
       settings: sanitizeSettingsForExport(saved),
-      _meta: { aiProviderError: getAiProviderError(saved) }
+      _meta: { aiProviderError: getAiProviderError(saved), aiModelStatus: await buildAiModelStatus(env, saved, tenant) }
     });
   }
 

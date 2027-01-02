@@ -489,6 +489,7 @@ export const settingsHtml = `<!DOCTYPE html>
           <span id="aiRetiredText"></span>
           <button type="button" class="secondary small" id="aiRetiredSwitch">Switch model</button>
         </div>
+        <div class="hint hidden" id="aiActiveModelNote"></div>
         <div id="openaiPresetsWrap" class="hidden">
           <label>Quick Host Presets:</label>
           <div class="preset-pills" id="openaiPresets"></div>
@@ -517,6 +518,8 @@ export const settingsHtml = `<!DOCTYPE html>
         </details>
         <div class="hint" id="aiModelsHint"></div>
         <button type="button" class="secondary small" id="useDefaultModels">Use Recommended Models</button>
+        <label class="inline-check" style="margin-top:8px;"><input type="checkbox" id="aiAutoSelectModel"> Allow picking a replacement from the provider's live model list</label>
+        <div class="hint" id="aiAutoSelectHint">Off by default. Cost and alert quality may change. Used only when every configured model is retired or not found and no listed replacement works. Not used for organization-locked models or Cloudflare Workers AI (no live model list).</div>
         <div id="gatewayWrap">
           <label>AI Gateway ID (optional — <a href="https://dash.cloudflare.com/?to=/:account/ai/ai-gateway" target="_blank" rel="noopener noreferrer">Cloudflare AI Gateway</a>):</label>
           <input type="text" id="aiGatewayId" placeholder="Optional — leave blank for direct Workers AI">

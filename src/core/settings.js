@@ -61,6 +61,7 @@ Return ONLY a valid, parseable JSON object (no markdown backticks) with these ex
   aiApiKeyOrigin: "",
   aiTemperature: 0.1,
   aiFailureMode: "retry",
+  aiAutoSelectModel: false,
   sensitivity: "balanced",
   maxBodyLength: 2000,
   notifyOnError: true,
@@ -172,6 +173,7 @@ function normalizeStoredSettings(env, stored, baseDefaults) {
     maxBodyLength: Number(stored.maxBodyLength) > 0 ? Number(stored.maxBodyLength) : DEFAULT_SETTINGS.maxBodyLength,
     aiTemperature: Number.isFinite(Number(stored.aiTemperature)) ? Number(stored.aiTemperature) : DEFAULT_SETTINGS.aiTemperature,
     aiFailureMode: normalizeAiFailureMode(stored.aiFailureMode),
+    aiAutoSelectModel: stored.aiAutoSelectModel === true,
     defaultPriority: Number.isFinite(Number(stored.defaultPriority)) ? Number(stored.defaultPriority) : DEFAULT_SETTINGS.defaultPriority,
     notifyOnError: stored.notifyOnError !== false,
     summarize: stored.summarize !== false,
@@ -244,6 +246,9 @@ export async function saveSettings(env, incoming, tenant) {
     aiFailureMode: incoming.aiFailureMode !== undefined
       ? normalizeAiFailureMode(incoming.aiFailureMode)
       : existing.aiFailureMode,
+    aiAutoSelectModel: incoming.aiAutoSelectModel !== undefined
+      ? incoming.aiAutoSelectModel === true
+      : existing.aiAutoSelectModel,
     cascade: incoming.cascade !== undefined ? normalizeCascade({ ...existing.cascade, ...incoming.cascade }) : existing.cascade,
     rules: incoming.rules !== undefined ? mergeRules({ ...existing.rules, ...incoming.rules }) : existing.rules,
     notificationTargets: incoming.notificationTargets !== undefined

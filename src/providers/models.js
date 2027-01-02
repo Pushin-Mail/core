@@ -29,23 +29,64 @@ export const DEFAULT_PROVIDER_MODELS = {
   "local-decision": ["heuristic-v1"]
 };
 
-export const RETIRED_MODELS = {
+export const RETIRED_MODEL_ENTRIES = {
   cloudflare: {
-    "@cf/meta/llama-3.1-8b-instruct": "@cf/google/gemma-4-26b-a4b-it"
+    "@cf/meta/llama-3.1-8b-instruct": {
+      replacement: "@cf/google/gemma-4-26b-a4b-it",
+      shutdownDate: "2026-05-30",
+      source: "https://developers.cloudflare.com/workers-ai/changelog/"
+    }
   },
   openai: {
-    "gpt-4o-mini": "gpt-6-luna",
-    "openai/gpt-4o-mini": "openai/gpt-6-luna",
-    "llama-3.3-70b-versatile": "openai/gpt-oss-120b"
+    "gpt-4o-mini": {
+      replacement: "gpt-6-luna",
+      shutdownDate: "2027-01-14",
+      source: "https://developers.openai.com/api/docs/deprecations",
+      hosts: ["api.openai.com"]
+    },
+    "openai/gpt-4o-mini": {
+      replacement: "openai/gpt-6-luna",
+      shutdownDate: null,
+      source: "https://openrouter.ai/api/v1/models",
+      hosts: ["openrouter.ai"]
+    },
+    "llama-3.3-70b-versatile": {
+      replacement: "openai/gpt-oss-120b",
+      shutdownDate: "2026-08-16",
+      source: "https://console.groq.com/docs/deprecations",
+      hosts: ["api.groq.com"]
+    }
   },
   anthropic: {
-    "claude-3-5-haiku-latest": "claude-haiku-5-5",
-    "claude-3-5-haiku-20241022": "claude-haiku-5-5"
+    "claude-3-5-haiku-latest": {
+      replacement: "claude-haiku-5-5",
+      shutdownDate: "2026-02-19",
+      source: "https://platform.claude.com/docs/en/about-claude/model-deprecations",
+      hosts: ["api.anthropic.com"]
+    },
+    "claude-3-5-haiku-20241022": {
+      replacement: "claude-haiku-5-5",
+      shutdownDate: "2026-02-19",
+      source: "https://platform.claude.com/docs/en/about-claude/model-deprecations",
+      hosts: ["api.anthropic.com"]
+    }
   },
   gemini: {
-    "gemini-2.5-flash": "gemini-3.5-flash-lite"
+    "gemini-2.5-flash": {
+      replacement: "gemini-3.5-flash-lite",
+      shutdownDate: "2026-12-01",
+      source: "https://ai.google.dev/gemini-api/docs/deprecations",
+      hosts: ["generativelanguage.googleapis.com"]
+    }
   }
 };
+
+export const RETIRED_MODELS = Object.fromEntries(
+  Object.entries(RETIRED_MODEL_ENTRIES).map(([provider, entries]) => [
+    provider,
+    Object.fromEntries(Object.entries(entries).map(([model, meta]) => [model, meta.replacement]))
+  ])
+);
 
 export function getDefaultModels(provider = DEFAULT_LLM_PROVIDER) {
   const key = String(provider || DEFAULT_LLM_PROVIDER).trim().toLowerCase();
