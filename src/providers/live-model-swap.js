@@ -251,33 +251,37 @@ export async function clearRememberedModel(env, tenant) {
   await store.delete(swapStorageKey(tenant)).catch(() => void 0);
 }
 
-export async function notifySwapOnceIfPending(env, tenant, settings, record, dispatchNotifications) {
+async function sendSwapNoticeUnlocked(env, tenant, settings, record, dispatchNotifications) {
   if (!isPlainObject(record) || !record.chosenModel || record.notifiedAt) return record;
   if (settings?.notifyOnError === false || typeof dispatchNotifications !== "function") return record;
   const key = swapStorageKey(tenant);
-  return withSwapLock(env, key, async () => {
-    const store = resolveStore(env);
-    const current = store ? await store.getJson(key).catch(() => null) : record;
-    const active = isPlainObject(current) && current.chosenModel === record.chosenModel ? current : record;
-    if (active.notifiedAt) return active;
-    const label = getProviderLabel(active.provider);
-    try {
-      const result = await dispatchNotifications(env, {
-        title: `AI Model Switched: ${label}`,
-        message: `Switched from ${active.configuredModels} to ${active.chosenModel} because the configured model(s) were ${active.reason === "retired" ? "retired" : "not found"}. Cost and alert quality may change. Review Settings -> AI Configuration.`,
-        priority: 1,
-        accountType: "AUTOMATED",
-        groupKey: "ai-provider"
-      }, { tenant });
-      if (result && result.sent === 0) return active;
-    } catch (err) {
-      console.error("Failed to send AI model swap notification:", getErrorMessage(err));
-      return active;
-    }
-    const next = { ...active, notifiedAt: new Date().toISOString() };
-    await saveRememberedModel(env, tenant, next).catch(() => void 0);
-    return next;
-  });
+  const store = resolveStore(env);
+  const current = store ? await store.getJson(key).catch(() => null) : record;
+  const active = isPlainObject(current) && current.chosenModel === record.chosenModel ? current : record;
+  if (active.notifiedAt) return active;
+  const label = getProviderLabel(active.provider);
+  try {
+    const result = await dispatchNotifications(env, {
+      title: `AI Model Switched: ${label}`,
+      message: `Switched from ${active.configuredModels} to ${active.chosenModel} because the configured model(s) were ${active.reason === "retired" ? "retired" : "not found"}. Cost and alert quality may change. Review Settings -> AI Configuration.`,
+      priority: 1,
+      accountType: "AUTOMATED",
+      groupKey: "ai-provider"
+    }, { tenant });
+    if (result && result.sent === 0) return active;
+  } catch (err) {
+    console.error("Failed to send AI model swap notification:", getErrorMessage(err));
+    return active;
+  }
+  const next = { ...active, notifiedAt: new Date().toISOString() };
+  await saveRememberedModel(env, tenant, next).catch(() => void 0);
+  return next;
+}
+
+export async function notifySwapOnceIfPending(env, tenant, settings, record, dispatchNotifications) {
+  if (!isPlainObject(record) || !record.chosenModel || record.notifiedAt) return record;
+  if (settings?.notifyOnError === false || typeof dispatchNotifications !== "function") return record;
+  return withSwapLock(env, swapStorageKey(tenant), () => sendSwapNoticeUnlocked(env, tenant, settings, record, dispatchNotifications));
 }
 
 export async function selectLiveReplacement(params) {
@@ -287,91 +291,101 @@ export async function selectLiveReplacement(params) {
   const origin = resolveProviderOrigin(provider, baseUrl, env);
   const nowDate = now instanceof Date ? now : new Date();
   const replList = Array.isArray(listedReplacements) ? [...listedReplacements].sort() : [];
-  if (!dryRun && await isSelectionCoolingDown(env, tenant, { provider, baseUrl, configuredModels, listedReplacements: replList, now: nowDate })) {
-    throw Object.assign(new Error("Live-list model selection is cooling down after a recent failed attempt."), { code: "live_list_cooldown" });
-  }
-  const resolved = resolveUnsavedAiConfig({ aiProvider: provider, aiBaseUrl: baseUrl }, settings, env);
-  if ("error" in resolved) {
-    throw new Error(resolved.error);
-  }
-  const listConfig = {
-    ...resolved,
-    secrets: Array.isArray(secrets) && secrets.length > 0 ? secrets : resolved.secrets
-  };
-  const listFn = typeof params.listModels === "function"
-    ? params.listModels
-    : (cfg) => listProviderModels(cfg, {
-      ...(origin === "https://openrouter.ai" ? { maxBytes: OPENROUTER_MODEL_LIST_MAX_BYTES } : {})
-    });
-  const listRes = await listFn(listConfig);
-  if (!listRes?.ok || !listRes?.supported || !Array.isArray(listRes.models)) {
-    throw Object.assign(
-      new Error(listRes?.aiError?.summary || listRes?.message || "Provider live model list is unavailable."),
-      { ...(listRes?.aiError ? { aiFailure: listRes.aiError } : {}) }
-    );
-  }
-  const candidates = rankLiveCandidates(listRes.models, {
-    provider,
-    baseUrl,
-    env,
-    now: nowDate,
-    configuredModels,
-    excludeModels
-  }).slice(0, MAX_CANDIDATE_PROBES);
-
-  const probeErrors = [];
-  let chosenId = "";
-  for (const candidate of candidates) {
-    try {
-      const raw = await invokeModel(env, candidate.id, SYNTHETIC_TRIAGE_PROMPT, { syntheticProbe: true });
-      if (!isValidSyntheticTriage(raw)) {
-        probeErrors.push(`${candidate.id}: invalid triage JSON`);
-        continue;
-      }
-      chosenId = candidate.id;
-      break;
-    } catch (err) {
-      const classified = classifyAiError(err, { provider, model: candidate.id, secrets: listConfig.secrets });
-      probeErrors.push(`${candidate.id}: ${redactAiSecrets(getErrorMessage(err), listConfig.secrets)}`);
-      if (
-        classified.type === "invalid_key"
-        || classified.type === "no_credit"
-        || classified.type === "rate_limited"
-        || classified.type === "unreachable"
-        || classified.type === "timed_out"
-      ) {
-        throw err;
-      }
-    }
-  }
-
-  if (!chosenId) {
+  const match = { provider, baseUrl, configuredModels, listedReplacements: replList, now: nowDate };
+  const runSelection = async () => {
     if (!dryRun) {
-      await saveRememberedModel(env, tenant, {
-        provider,
-        origin,
-        configuredModels: configuredListKey(configuredModels),
-        listedReplacements: replList,
-        chosenModel: "",
-        failedAt: nowDate.toISOString(),
-        reason: reason === "retired" ? "retired" : "unknown_model",
-        notifiedAt: null
-      }).catch(() => void 0);
+      const existing = await getRememberedModel(env, tenant, match);
+      if (existing) {
+        return sendSwapNoticeUnlocked(env, tenant, settings, existing, dispatchNotifications);
+      }
+      if (await isSelectionCoolingDown(env, tenant, match)) {
+        throw Object.assign(new Error("Live-list model selection is cooling down after a recent failed attempt."), { code: "live_list_cooldown" });
+      }
     }
-    throw new Error(`No valid candidate passed synthetic triage check (${probeErrors.join(" | ") || "no eligible candidates"}).`);
-  }
+    const resolved = resolveUnsavedAiConfig({ aiProvider: provider, aiBaseUrl: baseUrl }, settings, env);
+    if ("error" in resolved) {
+      throw new Error(resolved.error);
+    }
+    const listConfig = {
+      ...resolved,
+      secrets: Array.isArray(secrets) && secrets.length > 0 ? secrets : resolved.secrets
+    };
+    const listFn = typeof params.listModels === "function"
+      ? params.listModels
+      : (cfg) => listProviderModels(cfg, {
+        ...(origin === "https://openrouter.ai" ? { maxBytes: OPENROUTER_MODEL_LIST_MAX_BYTES } : {})
+      });
+    const listRes = await listFn(listConfig);
+    if (!listRes?.ok || !listRes?.supported || !Array.isArray(listRes.models)) {
+      throw Object.assign(
+        new Error(listRes?.aiError?.summary || listRes?.message || "Provider live model list is unavailable."),
+        { ...(listRes?.aiError ? { aiFailure: listRes.aiError } : {}) }
+      );
+    }
+    const candidates = rankLiveCandidates(listRes.models, {
+      provider,
+      baseUrl,
+      env,
+      now: nowDate,
+      configuredModels,
+      excludeModels
+    }).slice(0, MAX_CANDIDATE_PROBES);
 
-  const record = {
-    provider,
-    origin,
-    configuredModels: configuredListKey(configuredModels),
-    listedReplacements: replList,
-    chosenModel: chosenId,
-    reason: reason === "retired" ? "retired" : "unknown_model",
-    chosenAt: nowDate.toISOString(),
-    notifiedAt: null
+    const probeErrors = [];
+    let chosenId = "";
+    for (const candidate of candidates) {
+      try {
+        const raw = await invokeModel(env, candidate.id, SYNTHETIC_TRIAGE_PROMPT, { syntheticProbe: true });
+        if (!isValidSyntheticTriage(raw)) {
+          probeErrors.push(`${candidate.id}: invalid triage JSON`);
+          continue;
+        }
+        chosenId = candidate.id;
+        break;
+      } catch (err) {
+        const classified = classifyAiError(err, { provider, model: candidate.id, secrets: listConfig.secrets });
+        probeErrors.push(`${candidate.id}: ${redactAiSecrets(getErrorMessage(err), listConfig.secrets)}`);
+        if (
+          classified.type === "invalid_key"
+          || classified.type === "no_credit"
+          || classified.type === "rate_limited"
+          || classified.type === "unreachable"
+          || classified.type === "timed_out"
+        ) {
+          throw err;
+        }
+      }
+    }
+
+    if (!chosenId) {
+      if (!dryRun) {
+        await saveRememberedModel(env, tenant, {
+          provider,
+          origin,
+          configuredModels: configuredListKey(configuredModels),
+          listedReplacements: replList,
+          chosenModel: "",
+          failedAt: nowDate.toISOString(),
+          reason: reason === "retired" ? "retired" : "unknown_model",
+          notifiedAt: null
+        }).catch(() => void 0);
+      }
+      throw new Error(`No valid candidate passed synthetic triage check (${probeErrors.join(" | ") || "no eligible candidates"}).`);
+    }
+
+    const record = {
+      provider,
+      origin,
+      configuredModels: configuredListKey(configuredModels),
+      listedReplacements: replList,
+      chosenModel: chosenId,
+      reason: reason === "retired" ? "retired" : "unknown_model",
+      chosenAt: nowDate.toISOString(),
+      notifiedAt: null
+    };
+    if (dryRun) return record;
+    await saveRememberedModel(env, tenant, record);
+    return sendSwapNoticeUnlocked(env, tenant, settings, record, dispatchNotifications);
   };
-  if (dryRun) return record;
-  await saveRememberedModel(env, tenant, record);
-  return notifySwapOnceIfPending(env, tenant, settings, record, dispatchNotifications);
+  return dryRun ? runSelection() : withSwapLock(env, swapStorageKey(tenant), runSelection);
 }

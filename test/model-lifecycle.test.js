@@ -681,3 +681,37 @@ test("settings UI never renders 'retires on null' for undated retired models", (
   assert.equal(text.includes("null"), false);
   assert.match(text, /shutdown date not published/);
 });
+
+test("concurrent live-list selections run once and send only one switch notice", async () => {
+  const env = envWithStore();
+  await saveSettings(env, {
+    aiProvider: "openai",
+    aiBaseUrl: "https://api.openai.com/v1",
+    aiApiKey: "sk-test",
+    aiModels: "missing-concurrent",
+    aiAutoSelectModel: true
+  });
+  let listCalls = 0;
+  let notices = 0;
+  const listModels = async () => {
+    const call = ++listCalls;
+    await new Promise((resolve) => setTimeout(resolve, call === 1 ? 5 : 40));
+    return { ok: true, supported: true, models: [{ id: "gpt-6-luna" }] };
+  };
+  const invokeModel = async (_e, model) => {
+    if (model === "missing-concurrent") throw Object.assign(new Error("model_not_found"), { statusCode: 404 });
+    return okVerdict;
+  };
+  const dispatchNotifications = async () => {
+    notices++;
+    return { total: 1, sent: 1, failed: 0, skipped: 0, results: [] };
+  };
+  const [a, b] = await Promise.all([
+    runTriage("a@b.com", "1", "b", env, { listModels, invokeModel, dispatchNotifications }),
+    runTriage("a@b.com", "2", "b", env, { listModels, invokeModel, dispatchNotifications })
+  ]);
+  assert.equal(a._meta.model, "gpt-6-luna");
+  assert.equal(b._meta.model, "gpt-6-luna");
+  assert.equal(listCalls, 1);
+  assert.equal(notices, 1);
+});

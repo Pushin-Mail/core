@@ -111,16 +111,39 @@ export function parseOpenAIDeprecations(markdown) {
     throw new Error("OpenAI deprecation page layout changed: missing Upcoming deprecations section.");
   }
   const entries = [];
-  const parseTable = (section, replacementCol, sectionName) => {
+  const parseTable = (section, replacementCol, sectionName, requireHeader) => {
     if (!section) return;
+    let sawHeader = false;
     for (const line of section.split(/\r?\n/)) {
-      if (!line.trim().startsWith("|")) continue;
-      if (/^\|\s*:?-{2,}/.test(line.trim())) continue;
-      const cells = splitMarkdownRow(line);
-      if (/^shutdown date$/i.test(cells[0] || "")) continue;
-      if (cells.length <= replacementCol) continue;
+      const trimmed = line.trim();
+      if (!trimmed.startsWith("|")) continue;
+      if (/^\|\s*:?-{2,}/.test(trimmed)) continue;
+      const cells = splitMarkdownRow(trimmed);
+      if (/^shutdown date$/i.test(cells[0] || "")) {
+        const modelColHeader = (cells[1] || "").toLowerCase();
+        const replColHeader = (cells[replacementCol] || "").toLowerCase();
+        if (!/affected model/.test(modelColHeader) || !/replacement/.test(replColHeader)) {
+          throw new Error(`OpenAI ${sectionName} table columns changed: ${trimmed}`);
+        }
+        sawHeader = true;
+        continue;
+      }
+      if (requireHeader && !sawHeader) {
+        throw new Error(`OpenAI ${sectionName} table header missing or changed.`);
+      }
+      if (cells.length <= replacementCol) {
+        if (requireHeader) {
+          throw new Error(`OpenAI ${sectionName} row has too few columns: ${trimmed}`);
+        }
+        continue;
+      }
       const models = extractBacktickIds(cells[1]);
-      if (models.length === 0) continue;
+      if (models.length === 0) {
+        if (requireHeader && !/`\/v1\//.test(cells[1] || "")) {
+          throw new Error(`OpenAI ${sectionName} row has no recognizable model ID: ${cells[1] || ""}`);
+        }
+        continue;
+      }
       const date = parseMonthDayYear(cells[0]);
       if (!date) {
         throw new Error(`OpenAI ${sectionName} row has unreadable shutdown date: ${cells[0] || ""}`);
@@ -130,9 +153,12 @@ export function parseOpenAIDeprecations(markdown) {
         entries.push({ model, shutdownDate: date, replacement });
       }
     }
+    if (requireHeader && !sawHeader) {
+      throw new Error(`OpenAI ${sectionName} table header missing.`);
+    }
   };
-  parseTable(upcoming, 3, "Upcoming deprecations");
-  parseTable(past, 2, "Past deprecations");
+  parseTable(upcoming, 3, "Upcoming deprecations", true);
+  parseTable(past, 2, "Past deprecations", false);
   if (entries.length === 0) {
     throw new Error("OpenAI deprecation page layout changed: parsed zero model rows.");
   }
@@ -265,7 +291,10 @@ export function parseCloudflareChangelog(markdown) {
     if (/deprecat/i.test(line)) {
       const foundDate = parseMonthDayYear(line);
       if (foundDate) activeDate = foundDate;
-      if (/following models/i.test(line) && activeDate) {
+      if (/following models/i.test(line)) {
+        if (!foundDate) {
+          throw new Error(`Cloudflare changelog deprecation line has unreadable date: ${line.trim()}`);
+        }
         inList = true;
         continue;
       }
@@ -304,7 +333,9 @@ export function parseOpenRouterModels(rawJson) {
     presentIds.add(id);
     if (item.expiration_date === null || item.expiration_date === undefined || item.expiration_date === "") continue;
     const shutdownDate = validateDateIso(String(item.expiration_date).slice(0, 10));
-    if (!shutdownDate) continue;
+    if (!shutdownDate) {
+      throw new Error(`OpenRouter model ${id} has unreadable expiration_date: ${String(item.expiration_date)}`);
+    }
     entries.push({ model: id, shutdownDate, replacement: null });
   }
   return { presentIds, entries };

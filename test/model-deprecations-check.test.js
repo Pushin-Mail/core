@@ -60,12 +60,16 @@ test("parsers fail closed on empty, partial, or changed pages", () => {
   assert.throws(() => parseOpenAIDeprecations("<html>moved</html>"));
   assert.throws(() => parseOpenAIDeprecations(fixture("openai.md").replace("## Upcoming deprecations", "## Future changes")));
   assert.throws(() => parseOpenAIDeprecations(fixture("openai.md").replace("**Jan 14, 2027**", "2027-01-14")));
+  assert.throws(() => parseOpenAIDeprecations(fixture("openai.md").replace("`gpt-4o-mini`, `gpt-4o-mini-2024-07-18`", "gpt-4o-mini, gpt-4o-mini-2024-07-18")));
+  assert.throws(() => parseOpenAIDeprecations(fixture("openai.md").replace("| Shutdown date    | Affected model |", "| Extra | Shutdown date | Affected model |")));
   assert.throws(() => parseAnthropicDeprecations("<html>moved</html>"));
   assert.throws(() => parseGeminiDeprecations("<html>moved</html>"));
   assert.throws(() => parseGeminiDeprecations(fixture("gemini.md").replace("December 1, 2026", "Earliest March 2027")));
   assert.throws(() => parseGroqDeprecations("<html>moved</html>"));
   assert.throws(() => parseCloudflareChangelog("# Empty changelog"));
+  assert.throws(() => parseCloudflareChangelog(fixture("cloudflare.md").replace("May 30, 2026", "2026-05-30")));
   assert.throws(() => parseOpenRouterModels("{}"));
+  assert.throws(() => parseOpenRouterModels(fixture("openrouter.json").replace("2027-01-28", "March 2027")));
 });
 
 test("validators reject unsafe untrusted values before building issues", () => {
