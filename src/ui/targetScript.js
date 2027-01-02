@@ -123,12 +123,14 @@ export const settingsTargetScript = `
       detectBtn.className = 'secondary small';
       detectBtn.textContent = 'Detect Chat ID';
       detectBtn.onclick = () => withButtonLoading(detectBtn, 'Detecting...', async () => {
-        const botToken = card.querySelector('[data-field-key="botToken"]')?.value.trim();
+        const tokenInput = card.querySelector('[data-field-key="botToken"]');
+        const botToken = tokenInput?.value.trim();
         if (!botToken) {
           showCardResult(card, 'Enter your Bot Token first, then click Detect Chat ID.', false);
           return;
         }
         const res = await apiCall('/test/telegram/chats', { method: 'POST', body: JSON.stringify({ botToken }) });
+        if (card.querySelector('[data-field-key="botToken"]') !== tokenInput || tokenInput.value.trim() !== botToken) return;
         if (!res.ok || !res.data.chats?.length) {
           const msg = 'Telegram: ' + (res.data.message || 'No chats found. Send /start to your bot first.');
           showCardResult(card, msg, false);

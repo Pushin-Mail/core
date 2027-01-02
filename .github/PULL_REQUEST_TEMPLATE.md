@@ -31,6 +31,7 @@ Provide sanitized verification output (synthetic values only — keep real token
 - [ ] Zero JS comments (`local/no-comments`) and unused bindings prefixed with `_`
 - [ ] Tests run 100% **offline** using **synthetic** emails, `createMemoryStore()`, and mocked `fetch` / `env.AI`
 - [ ] [Author self-check](https://github.com/Pushin-Mail/core/blob/main/docs/internals/05_testing-and-review.md#author-self-check) answered for the final diff, including review fixes
+- [ ] Each fix and guard was removed once to confirm that a test fails, including fixes made after review
 - [ ] New external API use is built on a captured, sanitized reply, or its unverified assumptions are listed above
 - [ ] Independent **clean-context review** completed against [`REVIEW.md`](https://github.com/Pushin-Mail/core/blob/main/REVIEW.md)
 - [ ] Existing docs checked for accuracy (`docs/user/`, `docs/internals/`, `docs/operations/`, `README.md`) per [`AGENTS.md#documentation`](https://github.com/Pushin-Mail/core/blob/main/AGENTS.md#documentation)

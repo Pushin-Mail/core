@@ -101,7 +101,7 @@ test("settings UI scopes target and category selectors, guards _meta on reset, a
     "updateUseOnce",
     "e.target.closest('#softwareUpdatesSection')",
     "!info.previewOnly",
-    "clearAllCredentialInputs"
+    "clearSentCredentials"
   ]) {
     assert.ok(html.includes(uxMarker), `Missing UX marker: ${uxMarker}`);
   }

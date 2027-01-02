@@ -2,8 +2,10 @@ export const settingsVaultSetupScript = `
   let generatedVaultKey = '';
   let vaultSetupState = { ready: false, runtime: 'cloudflare', canAutoConfigure: false };
   let vaultPollTimer = null;
+  let vaultPollRun = 0;
 
   const stopVaultPolling = () => {
+    vaultPollRun += 1;
     if (vaultPollTimer) { clearTimeout(vaultPollTimer); vaultPollTimer = null; }
   };
 
@@ -193,6 +195,7 @@ export const settingsVaultSetupScript = `
 
   const pollForVaultReady = (fromConflict = false) => {
     stopVaultPolling();
+    const run = vaultPollRun;
     let attempts = 0;
     const step = async () => {
       attempts++;
@@ -206,6 +209,7 @@ export const settingsVaultSetupScript = `
           return;
         }
       } catch {}
+      if (run !== vaultPollRun) return;
       if (attempts >= 8) {
         stopVaultPolling();
         const timeoutMsg = fromConflict
