@@ -44,6 +44,7 @@ The server does not know the phone's language, so the encrypted payload carries 
 ## QR pairing and paired device registry
 
 - **Routes:** `POST /mobile/pair`, `GET /mobile/devices`, and `DELETE /mobile/devices/:id`, gated through `authorizeRequest()` ([auth.js](../../src/routes/auth.js)) and scoped to `auth.tenant`.
+- **Roles:** With `AUTH_PROVIDER`, creating a pairing and removing a phone need `org_admin`. `member` can list phones, because a member can edit notification targets in `/settings` and the picker there needs the names. Tenant scope includes the user, so an admin pairs and removes phones only in the scope `AUTH_PROVIDER` returns for that admin.
 - **`POST /mobile/pair` has two callers.** An admin call creates a pending pairing. The phone then calls it with that pairing's `apiToken` and its `pushEndpoint` to claim it. The same phone calls again later to replace its endpoint, because UnifiedPush endpoints can change.
 - **Claiming replaces the token.** The claim response carries a new `apiToken` and the original stops working, so a photo of the QR code gives no API access afterwards. The photo still shows `e2eeKey`, which the claim does not replace: someone who has it and can also read the relay traffic can decrypt alerts. Remove the phone and pair again if the code was exposed.
 - **If the claim response is lost,** neither token is usable by the phone. Start a new pairing.

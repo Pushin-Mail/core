@@ -37,7 +37,7 @@ async function dispatchMobileRoute(request, env, pathname) {
     scope: "admin",
     key: "ADMIN_TOKEN",
     headerName: "X-Admin-Token",
-    requiredRoles: ["org_admin", "member"],
+    requiredRoles: pathname === "/mobile/devices" ? ["org_admin", "member"] : ["org_admin"],
     route: pathname,
     deviceAccess: isPairRoute ? "pairing" : undefined
   });
