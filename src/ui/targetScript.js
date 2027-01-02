@@ -12,7 +12,7 @@ export const settingsTargetScript = `
     select.innerHTML = '';
     addOption('', phones.length > 0 ? 'Choose a phone' : 'No paired phones yet');
     phones.forEach((device) => addOption(device.deviceId, phoneLabel(device)));
-    if (value && !phones.some((device) => device.deviceId === value)) addOption(value, 'Phone no longer paired');
+    if (value && !phones.some((device) => device.deviceId === value)) addOption(value, typeof phoneListFailed !== 'undefined' && phoneListFailed ? 'Paired phone (could not load its name)' : 'Phone no longer paired');
     select.value = value || '';
   };
 

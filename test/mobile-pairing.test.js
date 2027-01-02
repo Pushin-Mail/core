@@ -196,6 +196,8 @@ test("with AUTH_PROVIDER only an org_admin can pair or remove a phone, and a mem
   assert.equal((await call("GET", "/mobile/devices", "viewer")).status, 403);
   const listed = await call("GET", "/mobile/devices", "member");
   assert.deepEqual(listed.data.devices.map((d) => [d.deviceId, d.status]), [[pairing.deviceId, "claimed"]]);
+  assert.equal(listed.data.canManage, false);
+  assert.equal((await call("GET", "/mobile/devices", "org_admin")).data.canManage, true);
   for (const secret of [token, pairing.apiToken, pairing.e2eeKey, ENDPOINT]) assert.ok(!listed.text.includes(secret));
 
   assert.equal((await call("DELETE", `/mobile/devices/${pairing.deviceId}`, "org_admin")).status, 200);

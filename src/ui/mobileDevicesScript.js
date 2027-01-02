@@ -12,6 +12,9 @@ export const settingsMobileDevicesScript = `
   let canManagePhones = false;
   let phoneListFailed = false;
   let activePairing = null;
+  let pairingRun = 0;
+  let phoneListRequests = 0;
+  let phoneListApplied = 0;
   const removedPhoneIds = new Set();
 
   const setPhoneStatus = (message, kind = 'info') => {
@@ -136,10 +139,20 @@ export const settingsMobileDevicesScript = `
     return true;
   };
 
-  const refreshPhones = async () => applyPhoneList(await requestPhones('/mobile/devices'));
+  const refreshPhones = async () => {
+    phoneListRequests += 1;
+    const requestNumber = phoneListRequests;
+    const res = await requestPhones('/mobile/devices');
+    if (requestNumber < phoneListApplied) return true;
+    const applied = applyPhoneList(res);
+    if (applied) phoneListApplied = requestNumber;
+    return applied;
+  };
 
   const loadPhones = (res) => {
     endPairing();
+    phoneListRequests += 1;
+    phoneListApplied = phoneListRequests;
     setPhoneStatus('');
     el('phoneVaultNotice').classList.add('hidden');
     mobileDevices = [];
@@ -152,7 +165,7 @@ export const settingsMobileDevicesScript = `
     if (res.status === 0) return 'Could not reach the server. Check your connection and try again.';
     if (res.status === 401) return 'Your sign-in has expired. Reload the page and sign in again.';
     if (res.status === 403) {
-      await refreshPhones();
+      if (!await refreshPhones()) return 'The server refused this request. Reload the page and sign in again.';
       return canManagePhones
         ? 'The server refused this request. If it runs behind an HTTPS proxy, open Token & Session, enter your ADMIN_TOKEN, click Load Settings, and try again.'
         : 'Only an organization admin can pair or remove phones.';
@@ -196,6 +209,7 @@ export const settingsMobileDevicesScript = `
   };
 
   const endPairing = () => {
+    pairingRun += 1;
     hidePairingCode();
     if (activePairing) clearInterval(activePairing.timer);
     activePairing = null;
@@ -219,7 +233,7 @@ export const settingsMobileDevicesScript = `
     const secondsLeft = Math.ceil((pairing.expiresAt - Date.now()) / 1000);
     if (secondsLeft <= 0 && pairing.visible) {
       hidePairingCode();
-      setPhoneStatus('The code expired. Click Pair a phone to show a new one. If you just scanned it, wait a minute for the phone to appear here.', 'warn');
+      setPhoneStatus('The code expired. Click Pair a Phone to show a new one. If you just scanned it, wait a minute for the phone to appear here.', 'warn');
     }
     if (pairing.visible) {
       el('pairingCountdown').textContent = 'Expires in ' + Math.floor(secondsLeft / 60) + ':' + String(secondsLeft % 60).padStart(2, '0');
@@ -238,25 +252,27 @@ export const settingsMobileDevicesScript = `
     endPairing();
     setPhoneStatus('');
     el('phoneVaultNotice').classList.add('hidden');
-    const requestedAt = Date.now();
+    const run = pairingRun;
+    const expiresAt = Date.now() + PAIRING_TTL_MS;
     const res = await requestPhones('/mobile/pair', { method: 'POST', body: JSON.stringify({ serverUrl: window.location.origin }) });
+    if (run !== pairingRun) return;
     if (res.data.code === 'vault_required') {
       el('phoneVaultNotice').classList.remove('hidden');
       el('phoneVaultBtn').focus();
       return;
     }
-    if (!res.ok || !isPairingPayload(res.data)) {
+    if (!res.ok || !isPairingPayload(res.data) || Date.now() >= expiresAt) {
       setPhoneStatus(await explainPhoneError(res, 'create a pairing code'), 'fail');
-      await refreshPhones();
+      refreshPhones();
       return;
     }
     drawQr(JSON.stringify(res.data));
-    activePairing = { deviceId: res.data.deviceId, expiresAt: requestedAt + PAIRING_TTL_MS, visible: true, checking: false, ticks: 0, timer: setInterval(tickPairing, PAIRING_TICK_MS) };
+    activePairing = { deviceId: res.data.deviceId, expiresAt, visible: true, checking: false, ticks: 0, timer: setInterval(tickPairing, PAIRING_TICK_MS) };
     el('pairingPanel').classList.remove('hidden');
     el('pairPhoneBtn').classList.add('hidden');
     tickPairing();
     el('hidePairingBtn').focus();
-    await refreshPhones();
+    refreshPhones();
   });
 
   const removePhone = async (device, btn) => {
@@ -285,15 +301,25 @@ export const settingsMobileDevicesScript = `
   };
 
   const openVaultSetup = async () => {
-    document.querySelector('[data-guide-tab="signin"]')?.click();
+    setPhoneStatus('');
+    const res = await requestPhones('/sources');
+    if (!res.ok) {
+      setPhoneStatus(await explainPhoneError(res, 'check the encryption key'), 'fail');
+      return;
+    }
     await loadEmailSources().catch(() => {});
-    const banner = el('sourceVaultBanner');
-    if (banner.classList.contains('hidden')) {
+    if (res.data.vaultReady) {
       el('phoneVaultNotice').classList.add('hidden');
-      setPhoneStatus('The encryption key is set. Click Pair a phone.', 'pass');
+      setPhoneStatus('The encryption key is set. Click Pair a Phone.', 'pass');
       el('pairPhoneBtn').focus();
       return;
     }
+    const banner = el('sourceVaultBanner');
+    if (banner.classList.contains('hidden')) {
+      setPhoneStatus('Could not load the setup steps. Reload the page and try again.', 'fail');
+      return;
+    }
+    document.querySelector('[data-guide-tab="signin"]')?.click();
     banner.scrollIntoView({ behavior: 'smooth', block: 'start' });
     banner.focus({ preventScroll: true });
   };

@@ -64,7 +64,7 @@ function createDocument() {
 
 const PAGE_NAMES = ["document", "window", "apiCall", "el", "mobileDevices", "addQuickTarget", "loadEmailSources", "showCardResult"];
 
-function openPage(t, { env = {}, token = "adm", origin = ORIGIN, confirmed = true, intercept = () => null } = {}) {
+function openPage(t, { env = {}, token = "adm", origin = ORIGIN, confirmed = true, intercept = () => null, setupBroken = false } = {}) {
   mock.timers.enable({ apis: ["Date", "setInterval"], now: START });
   t.after(() => mock.timers.reset());
   const server = { ADMIN_TOKEN: "adm", INGEST_TOKEN: "ing", SECRET_VAULT_KEY: "synthetic-vault-key", SETTINGS_STORE: createMemoryStore(), ...env };
@@ -96,6 +96,7 @@ function openPage(t, { env = {}, token = "adm", origin = ORIGIN, confirmed = tru
     const picker = Object.assign(document.createElement("select"), { value: type, className: "targetType" });
     const phone = Object.assign(document.createElement("select"), { value: values.deviceId });
     phone.dataset.fieldKey = "deviceId";
+    page.fillDeviceSelect(phone, values.deviceId);
     card.appendChild(picker);
     card.appendChild(phone);
     el("targetsContainer").appendChild(card);
@@ -104,11 +105,12 @@ function openPage(t, { env = {}, token = "adm", origin = ORIGIN, confirmed = tru
   };
   const cardNotes = [];
   const page = new Function(...PAGE_NAMES, `${settingsUiHelpers}\n${settingsTargetScript.replace("const showCardResult", "const unusedCardResult")}\n${settingsQrScript}\n${settingsMobileDevicesScript}
-    return { loadPhones, bindMobileDeviceControls, updatePhoneChannelHints };`)(
+    return { loadPhones, bindMobileDeviceControls, updatePhoneChannelHints, fillDeviceSelect };`)(
     document, window, apiCall, el, [], addQuickTarget,
-    async () => { el("sourceVaultBanner").classList.toggle("hidden", Boolean(server.SECRET_VAULT_KEY)); },
+    async () => { if (setupBroken) throw new Error("offline"); el("sourceVaultBanner").classList.toggle("hidden", Boolean(server.SECRET_VAULT_KEY)); },
     (_card, message) => cardNotes.push(message)
   );
+  el("sourceVaultBanner").classList.add("hidden");
   page.bindMobileDeviceControls();
   const settle = async () => { for (let i = 0; i < 40; i++) await new Promise((resolve) => { setImmediate(resolve); }); };
   const pairing = () => requests.findLast((request) => request.path === "/mobile/pair").reply.data;
@@ -234,6 +236,7 @@ test("cancelling a waiting pairing hides its code and stops it working", async (
   const page = openPage(t);
   await page.load();
   await page.pair();
+  await page.settle();
   await page.rowButton("Cancel").onclick();
   nothingSecretLeft(page);
   assert.equal(page.status(), "Pairing cancelled.");
@@ -270,7 +273,7 @@ test("a missing vault key leads to the setup steps, and plain HTTP explains itse
   page.server.SECRET_VAULT_KEY = "synthetic-vault-key";
   await page.el("phoneVaultBtn").onclick();
   assert.equal(page.shown("phoneVaultNotice"), false);
-  assert.match(page.status(), /Click Pair a phone/);
+  assert.match(page.status(), /Click Pair a Phone/);
   mock.timers.reset();
   const insecure = openPage(t, { origin: "http://mail.example.com" });
   await insecure.load();
@@ -327,4 +330,91 @@ test("pairing stays on the server's own origin and out of settings and exports",
   }
   assert.doesNotMatch(settingsMobileDevicesScript, /localStorage|sessionStorage|console\.|fetch\(|history\./);
   assert.doesNotMatch(settingsHtml, /<(script|link|img|iframe)[^>]+(src|href)="(https?:)?\/\//);
+});
+
+function holdReplies(shouldHold) {
+  const held = [];
+  return {
+    held,
+    intercept: (path, options) => (shouldHold(path, options, held.length) ? new Promise((resolve) => { held.push(resolve); }) : null)
+  };
+}
+
+test("an older phone list that arrives late cannot undo a claim", async (t) => {
+  let holdNext = false;
+  const gate = holdReplies((path, options) => {
+    const hold = holdNext && path === "/mobile/devices" && !options.method;
+    if (hold) holdNext = false;
+    return hold;
+  });
+  const page = openPage(t, { intercept: gate.intercept });
+  await page.load();
+  holdNext = true;
+  await page.pair();
+  const stale = await page.call("/mobile/devices");
+  assert.equal(stale.data.devices[0].status, "pending");
+  await page.claim();
+  await page.advance(3000);
+  assert.ok(page.rowButton("Remove"));
+  gate.held[0](stale);
+  await page.settle();
+  assert.ok(page.rowButton("Remove"));
+  assert.equal(page.rowButton("Cancel"), undefined);
+});
+
+test("a pairing reply that arrives after leaving, or after it expired, never shows a code", async (t) => {
+  const interruptions = {
+    left: (page) => page.window.listeners.pagehide(),
+    reloaded: (page) => page.load(),
+    expired: (page) => page.advance(PAIRING_TTL_MS)
+  };
+  for (const [name, interrupt] of Object.entries(interruptions)) {
+    const gate = holdReplies((path) => path === "/mobile/pair");
+    const page = openPage(t, { intercept: gate.intercept });
+    await page.load();
+    const pairing = page.pair();
+    await page.settle();
+    const reply = await page.call("/mobile/pair", { method: "POST", body: JSON.stringify({ serverUrl: ORIGIN }) });
+    await interrupt(page);
+    gate.held[0](reply);
+    await pairing;
+    nothingSecretLeft(page);
+    assert.equal(page.shown("pairPhoneBtn"), true, name);
+    mock.timers.reset();
+  }
+});
+
+test("a failed key check never claims that the key is set", async (t) => {
+  const offline = openPage(t, { env: { SECRET_VAULT_KEY: "" }, intercept: (path) => { if (path === "/sources") throw new Error("offline"); return null; } });
+  const broken = async (page, message) => {
+    await page.load();
+    await page.pair();
+    await page.el("phoneVaultBtn").onclick();
+    assert.match(page.status(), message);
+    assert.equal(page.shown("phoneVaultNotice"), true);
+  };
+  await broken(offline, /Could not reach the server/);
+  mock.timers.reset();
+  await broken(openPage(t, { env: { SECRET_VAULT_KEY: "" }, setupBroken: true }), /Could not load the setup steps/);
+});
+
+test("a removal that fails after cutting the phone off counts as removed, and its channel keeps its phone", async (t) => {
+  const page = openPage(t, { intercept: async (path, options) => {
+    if (options.method !== "DELETE") return null;
+    await page.call(path, options);
+    return { ok: false, status: 500, data: {} };
+  } });
+  await page.load();
+  await page.pair();
+  await page.claim();
+  await page.advance(3000);
+  const { deviceId } = page.pairing();
+  page.rowButton("Add with UnifiedPush").onclick();
+  const select = page.el("targetsContainer").querySelector('select[data-field-key="deviceId"]');
+  const labels = () => select.children.map((option) => option.textContent);
+  assert.deepEqual(labels(), ["Choose a phone", "Synthetic phone"]);
+  await page.rowButton("Remove").onclick();
+  assert.match(page.status(), /was removed/);
+  assert.equal(select.value, deviceId);
+  assert.deepEqual(labels(), ["No paired phones yet", "Phone no longer paired"]);
 });

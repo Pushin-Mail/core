@@ -824,8 +824,8 @@ export const settingsClientScript = `
     }
     providerCatalog = provRes.data.providers || [];
     notifierSchemas = notRes.data.notifiers || [];
-    populateSettings(setRes.data);
     loadPhones(devRes);
+    populateSettings(setRes.data);
     return true;
   };
 
