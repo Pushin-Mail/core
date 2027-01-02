@@ -12,6 +12,7 @@ export const settingsSourcesScript = `
   let deviceSignInRun = 0;
   let sourceListRequests = 0;
   let sourceListApplied = 0;
+  let oauthAppsVersion = 0;
   let activeReconnectId = '';
   let lastOAuthProviderKey = '';
   let lastOAuthDetailsKey = '';
@@ -39,6 +40,17 @@ export const settingsSourcesScript = `
     const list = String(raw || '').split(',').map((f) => f.trim()).filter(Boolean);
     return list.length > 0 ? list : ['INBOX'];
   };
+
+  const readInputs = (ids) => ids.map((id) => [id, el(id)?.value]);
+
+  const clearUnchangedInputs = (before) => {
+    before.forEach(([id, value]) => {
+      const input = el(id);
+      if (input && input.value === value) input.value = '';
+    });
+  };
+
+  const OAUTH_APP_INPUTS = ['sourceOAuthClientIdInput', 'sourceOAuthSecretInput', 'sourceOAuthTenantInput'];
 
   const stopDevicePolling = () => {
     deviceSignInRun += 1;
@@ -523,6 +535,7 @@ export const settingsSourcesScript = `
           return;
         }
         if (src.authMode === 'oauth_pkce' || src.authMode === 'oauth_device_code') {
+          stopDevicePolling();
           selectedProviderId = src.providerId;
           selectedAuthMode = src.authMode;
           activeReconnectId = src.id;
@@ -598,8 +611,14 @@ export const settingsSourcesScript = `
       devicePollTimer = setInterval(async () => {
         if (isChecking) return;
         isChecking = true;
-        const pollRes = await apiCall('/sources/oauth/ms_graph/device/poll', { method: 'POST', body: JSON.stringify({ flowId: res.data.flowId }) })
-          .finally(() => { isChecking = false; });
+        let pollRes = null;
+        try {
+          pollRes = await apiCall('/sources/oauth/ms_graph/device/poll', { method: 'POST', body: JSON.stringify({ flowId: res.data.flowId }) });
+        } catch {
+          return;
+        } finally {
+          isChecking = false;
+        }
         if (run !== deviceSignInRun) {
           if (pollRes.data?.status === 'authorized') await loadEmailSources();
           return;
@@ -628,13 +647,14 @@ export const settingsSourcesScript = `
   const loadEmailSources = async () => {
     sourceListRequests += 1;
     const requestNumber = sourceListRequests;
+    const startedAppsVersion = oauthAppsVersion;
     const [catRes, listRes] = await Promise.all([apiCall('/sources/catalog'), apiCall('/sources')]);
     if (requestNumber < sourceListApplied) return;
     if (listRes.ok) sourceListApplied = requestNumber;
     if (catRes.ok) {
       sourceCatalog = catRes.data.providers || [];
       sourceCapabilities = catRes.data.capabilities || sourceCapabilities;
-      sourceOAuthApps = catRes.data.oauthApps || {};
+      if (startedAppsVersion === oauthAppsVersion) sourceOAuthApps = catRes.data.oauthApps || {};
       sourceRuntime = catRes.data.runtime || sourceRuntime;
       if (catRes.data.vaultSetup) sourceVaultSetup = catRes.data.vaultSetup;
     }
@@ -715,6 +735,7 @@ export const settingsSourcesScript = `
       const res = await apiCall('/sources/discover', { method: 'POST', body: JSON.stringify({ email }) });
       if (el('sourceEmailInput').value.trim() !== email || selectedProviderId !== startedProvider) return;
       if (!res.ok) { renderSourceNotice('Could not look up that address. Choose your provider below.', false); return; }
+      stopDevicePolling();
       discoveredHint = res.data;
       selectedProviderId = res.data.providerId || 'custom_imap';
       const preset = getSelectedPreset();
@@ -740,9 +761,10 @@ export const settingsSourcesScript = `
           ? { token: el('sourcePasswordInput').value.trim(), origin: el('sourceOriginInput').value.trim() }
           : { password: el('sourcePasswordInput').value.trim(), host: el('sourceHostInput').value.trim(), port: Number(el('sourcePortInput').value) || 993, tls: el('sourceTlsInput').checked })
       };
+      const typed = readInputs(['sourcePasswordInput']);
       const res = await apiCall('/sources/connect', { method: 'POST', body: JSON.stringify(payload) });
       if (!res.ok) { renderSourceNotice('Connect failed: ' + (res.data?.error || res.status), false); return; }
-      el('sourcePasswordInput').value = '';
+      clearUnchangedInputs(typed);
       renderSourceNotice('Mailbox connected (cursor bootstrapped to now — zero backfill flood).', true);
       await loadEmailSources();
     });
@@ -763,6 +785,7 @@ export const settingsSourcesScript = `
         renderSourceNotice('Client Secret is required for this OAuth flow. Copy both Client ID and Client Secret from the provider console.', false);
         return;
       }
+      const typed = readInputs(OAUTH_APP_INPUTS);
       const res = await apiCall('/sources/oauth-apps', {
         method: 'POST',
         body: JSON.stringify({
@@ -773,11 +796,9 @@ export const settingsSourcesScript = `
         })
       });
       if (!res.ok) { renderSourceNotice('Could not save OAuth app: ' + (res.data?.error || res.status), false); return; }
-      el('sourceOAuthClientIdInput').value = '';
-      el('sourceOAuthSecretInput').value = '';
-      const tenantInputEl = el('sourceOAuthTenantInput');
-      if (tenantInputEl) tenantInputEl.value = '';
+      clearUnchangedInputs(typed);
       lastPrefilledTenantKey = '';
+      oauthAppsVersion += 1;
       sourceOAuthApps = res.data.oauthApps || sourceOAuthApps;
       renderSignInCard();
       renderSourceNotice('OAuth app saved encrypted! Click "' + el('sourceOAuthActionBtn').textContent + '" below to sign in.', true);
@@ -786,16 +807,15 @@ export const settingsSourcesScript = `
     if (clearOAuthBtn) {
       clearOAuthBtn.onclick = () => withButtonLoading(clearOAuthBtn, 'Removing...', async () => {
         const oauthKey = mapProviderToOAuthKey(selectedProviderId);
+        const typed = readInputs(OAUTH_APP_INPUTS);
         const res = await apiCall('/sources/oauth-apps', {
           method: 'POST',
           body: JSON.stringify({ provider: oauthKey, clear: true })
         });
         if (!res.ok) { renderSourceNotice('Could not remove OAuth app: ' + (res.data?.error || res.status), false); return; }
-        el('sourceOAuthClientIdInput').value = '';
-        el('sourceOAuthSecretInput').value = '';
-        const tenantInputEl = el('sourceOAuthTenantInput');
-        if (tenantInputEl) tenantInputEl.value = '';
+        clearUnchangedInputs(typed);
         lastPrefilledTenantKey = '';
+        oauthAppsVersion += 1;
         sourceOAuthApps = res.data.oauthApps || sourceOAuthApps;
         renderSignInCard();
         renderSourceNotice('Saved OAuth app credentials removed.', true);

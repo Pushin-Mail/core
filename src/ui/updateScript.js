@@ -83,18 +83,18 @@ export const settingsUpdateScript = `
     updateCredsDirty && !el('updateUseOnce')?.checked && Object.keys(collectUpdateCredentials()).length > 0
   );
 
-  const clearAllCredentialInputs = () => {
-    UPDATE_CRED_FIELDS.forEach(([id]) => {
+  const UPDATE_PASSWORD_FIELDS = ['cfApiToken', 'vercelDeployHookUrl', 'vercelToken', 'denoDeployToken', 'updateWebhookSecret'];
+
+  const clearSentCredentials = (sent, ids = UPDATE_PASSWORD_FIELDS) => {
+    UPDATE_CRED_FIELDS.forEach(([id, key]) => {
       const node = el(id);
-      if (node && !node.disabled) node.value = '';
+      if (ids.includes(id) && node && !node.disabled && node.value.trim() === (sent[key] || '')) node.value = '';
     });
   };
 
-  const clearPasswordInputs = () => {
-    ['cfApiToken', 'vercelDeployHookUrl', 'vercelToken', 'denoDeployToken', 'updateWebhookSecret'].forEach((id) => {
-      const node = el(id);
-      if (node) node.value = '';
-    });
+  const settleSentCredentials = (sent, ids) => {
+    if (JSON.stringify(collectUpdateCredentials()) === JSON.stringify(sent)) updateCredsDirty = false;
+    clearSentCredentials(sent, ids);
   };
 
   const renderUpdateStatus = (data) => {
@@ -236,9 +236,9 @@ export const settingsUpdateScript = `
     const isNewest = trackUpdateStatus();
     try {
       const res = await apiCall(force ? '/system/update/status?refresh=1' : '/system/update/status');
-      if (!isNewest()) return;
+      if (res.status === 401 || res.status === 403 || !isNewest()) return;
       if (res.ok) renderUpdateStatus(res.data);
-      else if (res.status !== 401 && res.status !== 403) {
+      else {
         el('updateAlertBox').textContent = 'Update check failed: ' + (res.data?.error || res.status);
         el('updateAlertBox').classList.remove('hidden');
       }
@@ -272,10 +272,7 @@ export const settingsUpdateScript = `
     const creds = collectUpdateCredentials();
     const res = await apiCall('/system/update/credentials', { method: 'POST', body: JSON.stringify(creds) });
     if (res.ok) {
-      if (JSON.stringify(collectUpdateCredentials()) === JSON.stringify(creds)) {
-        updateCredsDirty = false;
-        clearPasswordInputs();
-      }
+      settleSentCredentials(creds);
       await loadUpdateStatus(false);
       if (typeof loadEmailSources === 'function') await loadEmailSources();
     }
@@ -318,10 +315,10 @@ export const settingsUpdateScript = `
       }
     });
     el('updateClearCredsBtn').onclick = () => withButtonLoading(el('updateClearCredsBtn'), 'Clearing...', async () => {
+      const typed = collectUpdateCredentials();
       const res = await apiCall('/system/update/credentials', { method: 'POST', body: JSON.stringify({ clear: true }) });
       if (res.ok) {
-        updateCredsDirty = false;
-        clearAllCredentialInputs();
+        settleSentCredentials(typed, UPDATE_CRED_FIELDS.map(([id]) => id));
         showResult('updateActionResult', 'Saved update credentials cleared.', true);
         await loadUpdateStatus(false);
         if (typeof loadEmailSources === 'function') await loadEmailSources();
@@ -342,10 +339,7 @@ export const settingsUpdateScript = `
       const isNewest = trackUpdateStatus();
       const res = await apiCall('/system/update/config', { method: 'POST', body: JSON.stringify(payload) });
       if (res.ok) {
-        if (!useOnce) {
-          if (Object.keys(creds).length > 0) updateCredsDirty = false;
-          clearPasswordInputs();
-        }
+        if (!useOnce) settleSentCredentials(creds);
         if (isNewest()) renderUpdateStatus(res.data.status);
         if (!useOnce && Object.keys(creds).length > 0 && typeof loadEmailSources === 'function') {
           await loadEmailSources();
@@ -360,7 +354,7 @@ export const settingsUpdateScript = `
       const creds = useOnce ? collectUpdateCredentials() : {};
       const body = Object.keys(creds).length > 0 ? { credentials: creds } : {};
       const res = await apiCall('/system/update/apply', { method: 'POST', body: JSON.stringify(body) });
-      if (useOnce) clearPasswordInputs();
+      if (useOnce) clearSentCredentials(creds);
       if (!res.ok) {
         showResult('updateActionResult', 'Update failed: ' + (res.data?.error || res.status), false);
         return;
@@ -386,7 +380,7 @@ export const settingsUpdateScript = `
         const creds = useOnce ? collectUpdateCredentials() : {};
         const body = Object.keys(creds).length > 0 ? { credentials: creds } : {};
         const res = await apiCall('/system/update/rollback', { method: 'POST', body: JSON.stringify(body) });
-        if (useOnce) clearPasswordInputs();
+        if (useOnce) clearSentCredentials(creds);
         if (res.ok && res.data.rolledBack) {
           showResult('updateActionResult', 'Rollback completed (' + (res.data.targetSha || res.data.versionId || res.data.mode) + ').' + (res.data.autoUpdatePaused ? ' Auto-Update is now off so this version stays in place.' : ''), true);
           await loadUpdateStatus(false);

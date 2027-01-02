@@ -99,7 +99,8 @@ async function openSettings(t) {
     const entry = { path, method: options.method || "GET", body: options.body && JSON.parse(options.body) };
     requests.push(entry);
     const rule = replies.find((reply) => reply.path === path && reply.method === entry.method);
-    const reply = rule ? json(rule.data.length > 1 ? rule.data.shift() : rule.data[0]) : await request(path, options);
+    const data = rule && (rule.data.length > 1 ? rule.data.shift() : rule.data[0]);
+    const reply = rule ? (Array.isArray(data) ? json(data[1], data[0]) : json(data)) : await request(path, options);
     if (held.some((hold) => hold.path === path && hold.method === entry.method && hold.take())) await new Promise((resolve, reject) => {
       entry.release = async () => { resolve(); await settle(); };
       entry.fail = async () => { reject(new Error("offline")); await settle(); };
@@ -159,6 +160,30 @@ test("two saves never overlap, so the older one cannot land last", async (t) => 
   assert.equal(page.el("dirtyBadge").textContent, "Saved");
 });
 
+test("a save that fails on the way does not block the next one, and other writes wait for it", async (t) => {
+  const page = await openSettings(t);
+  page.type("urgentKeywords", "first");
+  page.hold("POST", "/settings");
+  const failed = page.el("saveSettings").onclick().catch((error) => error.message);
+  await page.settle();
+  page.el("updatePrompt").onclick();
+  page.el("resetSettings").onclick();
+  await page.settle();
+  assert.equal(page.sent("POST", "/settings").length + page.sent("POST", "/settings/reset").length, 1);
+  await page.sent("POST", "/settings")[0].fail();
+  assert.equal(await failed, "offline");
+  assert.equal(page.sent("POST", "/settings").length, 2);
+  assert.equal(page.sent("POST", "/settings/reset").length, 1);
+});
+
+test("a rejected key is cleared even when it was pasted with spaces", async (t) => {
+  const page = await openSettings(t);
+  page.type("aiApiKey", " synthetic-key ");
+  page.reply("POST", "/settings", { settings: { aiApiKey: "" } });
+  await page.click("saveSettings");
+  assert.equal(page.el("aiApiKey").value, "");
+});
+
 test("a key typed while another is being saved is not cleared", async (t) => {
   const page = await openSettings(t);
   page.type("aiApiKey", "synthetic-key-1");
@@ -182,6 +207,39 @@ test("a mailbox list that arrives late does not replace a newer one", async (t) 
   await late.release();
   assert.equal(page.el("connectedSourcesList").textContent.includes("Synthetic mailbox"), false);
   assert.equal(page.el("qsStep3").classList.contains("done"), false);
+});
+
+test("a mailbox list still appears when a newer request fails first", async (t) => {
+  const page = await openSettings(t);
+  page.reply("GET", "/sources", { sources: [{ id: "src-1", email: "ann@example.com", label: "Synthetic mailbox", status: "active" }], vaultReady: true }, [500, {}]);
+  page.hold("GET", "/sources");
+  await page.click("sourceVaultCheckBtn");
+  const first = page.sent("GET", "/sources").at(-1);
+  await page.click("sourceVaultCheckBtn");
+  await first.release();
+  assert.match(page.el("connectedSourcesList").textContent, /Synthetic mailbox/);
+});
+
+test("text typed and apps saved while a request is on its way are kept", async (t) => {
+  const page = await openSettings(t);
+  await page.pick("Outlook");
+  page.reply("POST", "/sources/oauth-apps", { oauthApps: { ms_graph: { configured: true, clientIdPreview: "synthetic" } } });
+  page.reply("POST", "/sources/connect", {});
+  page.hold("GET", "/sources/catalog");
+  await page.click("sourceVaultCheckBtn");
+  for (const [button, input, path] of [["sourceSaveOAuthAppBtn", "sourceOAuthClientIdInput", "/sources/oauth-apps"], ["sourceClearOAuthAppBtn", "sourceOAuthClientIdInput", "/sources/oauth-apps"], ["sourceConnectBtn", "sourcePasswordInput", "/sources/connect"]]) {
+    page.hold("POST", path);
+    page.el(input).value = "synthetic-1";
+    await page.click(button);
+    page.el(input).value = "synthetic-2";
+    await page.sent("POST", path).at(-1).release();
+    assert.equal(page.el(input).value, "synthetic-2", button);
+    if (button === "sourceSaveOAuthAppBtn") {
+      const configured = page.el("sourceSignInCard").textContent;
+      await page.sent("GET", "/sources/catalog").at(-1).release();
+      assert.equal(page.el("sourceSignInCard").textContent, configured);
+    }
+  }
 });
 
 test("a lookup for an address that has changed, or a provider picked meanwhile, is ignored", async (t) => {
@@ -227,6 +285,27 @@ test("a late answer about an old sign-in code neither stops nor ends the new one
   }
 });
 
+test("looking up another address or reconnecting another mailbox ends the sign-in code", async (t) => {
+  const mailbox = { id: "src-1", providerId: "gmail", authMode: "oauth_pkce", email: "ann@example.com", label: "Synthetic mailbox", status: "active" };
+  for (const leave of [
+    (page) => { page.type("sourceEmailInput", "ann@example.com"); return page.click("sourceDetectBtn"); },
+    (page) => { page.el("connectedSourcesList").querySelectorAll("button").find((button) => button.textContent === "Reconnect").onclick(); return page.settle(); }
+  ]) {
+    const page = await openSettings(t);
+    page.reply("GET", "/sources", { sources: [mailbox], vaultReady: true });
+    page.reply("POST", "/sources/discover", { matched: true, providerId: "gmail" });
+    page.reply("POST", "/sources/oauth/gmail/start", {});
+    await page.click("sourceVaultCheckBtn");
+    await startDeviceSignIn(page);
+    assert.equal(page.el("sourceDeviceBox").classList.contains("hidden"), false);
+    await leave(page);
+    assert.equal(page.el("sourceDeviceBox").classList.contains("hidden"), true);
+    await page.advance(20000);
+    assert.equal(page.sent("POST", "/sources/oauth/ms_graph/device/poll").length, 0);
+    mock.timers.reset();
+  }
+});
+
 test("a slow sign-in check is not sent again, and a code that arrives after leaving is not shown", async (t) => {
   const page = await openSettings(t);
   page.reply("POST", "/sources/oauth/ms_graph/device/poll", { status: "pending" });
@@ -235,7 +314,7 @@ test("a slow sign-in check is not sent again, and a code that arrives after leav
   await page.advance(5000);
   await page.advance(5000);
   assert.equal(page.sent("POST", "/sources/oauth/ms_graph/device/poll").length, 1);
-  await page.sent("POST", "/sources/oauth/ms_graph/device/poll")[0].release();
+  await page.sent("POST", "/sources/oauth/ms_graph/device/poll")[0].fail();
   await page.advance(5000);
   assert.equal(page.sent("POST", "/sources/oauth/ms_graph/device/poll").length, 2);
 
@@ -277,14 +356,23 @@ test("a credential typed while another is being saved is kept and stays unsaved"
   const page = await openSettings(t);
   page.reply("POST", "/system/update/credentials", {});
   page.hold("POST", "/system/update/credentials");
-  page.el("cfApiToken").value = "synthetic-token-1";
-  await page.click("updateSaveCredsBtn");
-  page.el("cfApiToken").value = "synthetic-token-2";
-  await page.sent("POST", "/system/update/credentials")[0].release();
-  assert.equal(page.el("cfApiToken").value, "synthetic-token-2");
-  await page.click("updateSaveCredsBtn");
-  assert.equal(page.sent("POST", "/system/update/credentials")[1].body.cloudflareApiToken, "synthetic-token-2");
-  assert.equal(page.el("cfApiToken").value, "");
+  page.reply("POST", "/system/update/config", { status: {} });
+  page.hold("POST", "/system/update/config");
+  const typeToken = (value) => {
+    page.el("cfApiToken").value = value;
+    page.el("cfApiToken").listeners.input.forEach((listener) => listener());
+  };
+  for (const [button, path] of [["updateSaveCredsBtn", "/system/update/credentials"], ["updateSaveConfigBtn", "/system/update/config"], ["updateClearCredsBtn", "/system/update/credentials"]]) {
+    if (button === "updateClearCredsBtn") page.hold("POST", path);
+    typeToken("synthetic-token-1");
+    await page.click(button);
+    typeToken("synthetic-token-2");
+    await page.sent("POST", path).at(-1).release();
+    assert.equal(page.el("cfApiToken").value, "synthetic-token-2", button);
+    await page.click("saveSettings");
+    assert.equal(page.sent("POST", "/system/update/credentials").at(-1).body.cloudflareApiToken, "synthetic-token-2", button);
+    assert.equal(page.el("cfApiToken").value, "", button);
+  }
 });
 
 test("a second upload replaces the first wait for the vault key", async (t) => {

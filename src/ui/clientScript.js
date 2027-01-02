@@ -223,7 +223,7 @@ export const settingsClientScript = `
     aiSavedKey = saved.aiApiKey || '';
     aiSavedOwner = saved.aiApiKeyProvider || '';
     aiSavedBaseUrl = saved.aiBaseUrl || 'https://api.openai.com/v1';
-    if (aiSavedKey || el('aiApiKey').value.trim() !== sent.aiApiKey) return;
+    if (aiSavedKey || el('aiApiKey').value !== sent.aiApiKey) return;
     el('aiApiKey').value = '';
     aiKeyDrafts = {};
     noteAiKeyInput();
@@ -764,11 +764,13 @@ export const settingsClientScript = `
     notificationTargets: Array.from(el('targetsContainer').querySelectorAll('.notification-target')).map(readTargetCard)
   });
 
-  const saveAllSettings = (btn) => {
-    const save = lastSave.then(() => saveOnce(btn));
+  const afterLastSave = (write) => {
+    const save = lastSave.then(write);
     lastSave = save.catch(() => {});
     return save;
   };
+
+  const saveAllSettings = (btn) => afterLastSave(() => saveOnce(btn));
 
   const saveOnce = async (btn) => withButtonLoading(btn, 'Saving...', async () => {
     const incompleteCard = Array.from(el('targetsContainer').querySelectorAll('.notification-target')).find((card) => isNtfyPrivateServerInvalid(card));
@@ -1061,7 +1063,7 @@ export const settingsClientScript = `
     markDirty();
   };
   el('updatePrompt').onclick = () => withButtonLoading(el('updatePrompt'), 'Updating...', async () => {
-    const res = await apiCall('/settings', { method: 'POST', body: JSON.stringify({ urgencyPrompt: el('urgencyPrompt').value }) });
+    const res = await afterLastSave(() => apiCall('/settings', { method: 'POST', body: JSON.stringify({ urgencyPrompt: el('urgencyPrompt').value }) }));
     showResult('testResults', res.ok ? 'Prompt updated successfully' : 'Error: ' + (res.data.error || res.status), res.ok);
   });
   el('saveSettings').onclick = () => saveAllSettings(el('saveSettings'));
@@ -1092,7 +1094,7 @@ export const settingsClientScript = `
     reader.onload = async () => {
       try {
         const parsed = JSON.parse(String(reader.result || '{}'));
-        const res = await apiCall('/settings/import', { method: 'POST', body: JSON.stringify(parsed) });
+        const res = await afterLastSave(() => apiCall('/settings/import', { method: 'POST', body: JSON.stringify(parsed) }));
         if (res.ok) {
           if (res.data._meta && 'aiProviderError' in res.data._meta) {
             metaState.aiProviderError = res.data._meta.aiProviderError || '';
@@ -1111,7 +1113,7 @@ export const settingsClientScript = `
   };
   el('deleteAlertHistory').onclick = () => deleteAlertHistory(el('deleteAlertHistory'), el('deleteAlertHistoryStatus'), apiCall);
   el('resetSettings').onclick = () => withButtonLoading(el('resetSettings'), 'Resetting...', async () => {
-    const res = await apiCall('/settings/reset', { method: 'POST', body: JSON.stringify({ keepTargets: true }) });
+    const res = await afterLastSave(() => apiCall('/settings/reset', { method: 'POST', body: JSON.stringify({ keepTargets: true }) }));
     if (res.ok) {
       if (res.data._meta && 'aiProviderError' in res.data._meta) {
         metaState.aiProviderError = res.data._meta.aiProviderError || '';
