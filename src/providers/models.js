@@ -60,7 +60,7 @@ export const RETIRED_MODEL_ENTRIES = {
   anthropic: {
     "claude-3-5-haiku-latest": {
       replacement: "claude-haiku-5-5",
-      shutdownDate: null,
+      shutdownDate: "2026-02-19",
       source: "https://platform.claude.com/docs/en/about-claude/model-deprecations",
       hosts: ["api.anthropic.com"]
     },

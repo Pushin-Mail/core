@@ -58,7 +58,8 @@ test("retired entries include verified shutdown dates, sources, and stay in sync
   assert.equal(RETIRED_MODEL_ENTRIES.openai["llama-3.3-70b-versatile"].shutdownDate, "2026-08-16");
   assert.equal(RETIRED_MODEL_ENTRIES.openai["openai/gpt-4o-mini"].shutdownDate, null);
   assert.equal(RETIRED_MODEL_ENTRIES.anthropic["claude-3-5-haiku-20241022"].shutdownDate, "2026-02-19");
-  assert.equal(RETIRED_MODEL_ENTRIES.anthropic["claude-3-5-haiku-latest"].shutdownDate, null);
+  assert.equal(RETIRED_MODEL_ENTRIES.anthropic["claude-3-5-haiku-latest"].shutdownDate, "2026-02-19");
+  assert.deepEqual(resolveActiveModels("anthropic", ["claude-3-5-haiku-latest"], { now: new Date("2026-02-19T00:00:00Z") }).models, ["claude-haiku-5-5"]);
   assert.equal(RETIRED_MODEL_ENTRIES.gemini["gemini-2.5-flash"].shutdownDate, "2026-12-01");
 });
 
