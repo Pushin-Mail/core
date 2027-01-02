@@ -1,3 +1,4 @@
+import { getConfiguredModels } from "./config.js";
 import { resolveTenantContext, tenantScopeKey } from "./context.js";
 import { getErrorMessage } from "./errors.js";
 import { getOrgPolicy, resolveEffectiveSettings } from "./org-policy.js";
@@ -380,11 +381,15 @@ export async function previewEmailBoxes(source, env, deps = {}) {
   const baseSettings = deps.settings || await getSettings(env, tenant);
   const unsavedSettings = {
     ...baseSettings,
-    ...(isPlainObject(deps.promptProfile) ? { promptProfile: deps.promptProfile } : {}),
-    ...(typeof deps.preferPromptProfile === "boolean" ? { preferPromptProfile: deps.preferPromptProfile } : {})
+    ...(deps.promptProfile === null ? { promptProfile: null } : (isPlainObject(deps.promptProfile) ? { promptProfile: deps.promptProfile } : {})),
+    ...(typeof deps.preferPromptProfile === "boolean" ? { preferPromptProfile: deps.preferPromptProfile } : {}),
+    ...(typeof deps.urgencyPrompt === "string" ? { urgencyPrompt: deps.urgencyPrompt } : {})
   };
   const orgPolicy = deps.orgPolicy !== undefined ? deps.orgPolicy : await getOrgPolicy(env, tenant.orgId);
   const effectiveSettings = buildEffectiveAccountSettings(unsavedSettings, source, orgPolicy);
+  const overriddenBySourceProfile = Boolean(isPlainObject(source?.promptProfileOverride));
+  const configuredModels = getConfiguredModels(env, effectiveSettings);
+  const modelCount = Math.max(1, configuredModels.length);
   const triageFn = deps.triageFn || triageEnvelope;
   const usedSamples = !source;
   let envelopes;
@@ -445,7 +450,10 @@ export async function previewEmailBoxes(source, env, deps = {}) {
     sourceId: source ? source.id : null,
     usedSamples,
     maxEmails: PREVIEW_MAX_EMAILS,
-    aiCallCap: envelopes.length,
+    emailCount: envelopes.length,
+    modelCount,
+    aiCallCap: envelopes.length * modelCount,
+    overriddenBySourceProfile,
     count: emails.length,
     emails
   };

@@ -371,7 +371,85 @@ test("settings UI priority toggle moves text to Normal, shows combined preview w
   els.usePriorityBoxes.listeners.change();
   els.priorityCombineConfirmBtn.onclick();
   assert.equal(els.usePriorityBoxes.checked, false);
+  assert.equal(els.boxCritical.value, "");
+  assert.equal(els.boxImportant.value, "");
+  assert.equal(els.boxNormal.value, "");
   assert.ok(els.boxNotifyMe.value.includes("Production outages"));
   assert.ok(els.boxNotifyMe.value.includes("Deliveries arriving today"));
   assert.equal(els.boxDontNotify.value, "Newsletters");
+
+  els.usePriorityBoxes.checked = true;
+  els.usePriorityBoxes.listeners.change();
+  assert.equal(els.boxNotifyMe.value, "");
+  assert.equal(els.boxNormal.value, "Production outages\n\nDeliveries arriving today");
+  assert.equal(els.boxCritical.value, "");
+
+  els.boxNormal.value = "";
+  els.usePriorityBoxes.checked = false;
+  els.usePriorityBoxes.listeners.change();
+  assert.equal(els.usePriorityBoxes.checked, false);
+  assert.equal(els.boxNotifyMe.value, "");
+});
+
+test("conflict fallback without matching box never escalates to Critical or breaks through quiet hours", async () => {
+  const priorityProfile = buildBoxPromptProfile({
+    priorityMode: true,
+    critical: "Site down",
+    important: "Client escalation",
+    normal: "Deliveries",
+    dontNotify: "Newsletters",
+    criticalQuietHoursOverride: true
+  });
+  const env = {
+    SETTINGS_STORE: createMemoryStore({
+      settings: {
+        promptProfile: priorityProfile,
+        preferPromptProfile: true,
+        rules: { quietHours: { enabled: true, start: "22:00", end: "07:00", timezoneOffsetMinutes: 0 } }
+      }
+    }),
+    AI_MODELS: "m1"
+  };
+
+  const explicitNormal = await triageEnvelope(
+    { source: { kind: "email", provider: "imap" }, from: "a@ex.test", subject: "Sub", bodyText: "Body" },
+    env,
+    {
+      now: new Date("2026-01-01T23:30:00Z"),
+      invokeModel: async () => ({
+        is_urgent: true,
+        account_type: "WORK",
+        reason: "Inclusion wins",
+        summary: "Normal alert",
+        category_id: "normal",
+        matched_boxes: ["dont_notify"],
+        conflict_resolution: "inclusion_more_specific"
+      })
+    }
+  );
+  assert.equal(explicitNormal.is_urgent, true);
+  assert.equal(explicitNormal.category_id, "normal");
+  assert.equal(explicitNormal.priority, 1);
+  assert.equal(explicitNormal._meta.quietHoursOverride, false);
+  assert.equal(explicitNormal._meta.suppressedByQuietHours, true);
+
+  const unclearNoCat = await triageEnvelope(
+    { source: { kind: "email", provider: "imap" }, from: "a@ex.test", subject: "Sub", bodyText: "Body" },
+    env,
+    {
+      now: new Date("2026-01-01T23:30:00Z"),
+      invokeModel: async () => ({
+        is_urgent: false,
+        account_type: "WORK",
+        reason: "Unclear",
+        summary: "Alert",
+        matched_boxes: ["dont_notify"],
+        conflict_resolution: "unclear"
+      })
+    }
+  );
+  assert.equal(unclearNoCat.is_urgent, true);
+  assert.equal(unclearNoCat.category_id, "normal");
+  assert.equal(unclearNoCat.priority, 1);
+  assert.equal(unclearNoCat._meta.quietHoursOverride, false);
 });

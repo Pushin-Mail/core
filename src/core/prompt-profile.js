@@ -116,12 +116,14 @@ function normalizeCategory(cat, index, preserveGuidance) {
   const priority = clampPriority(cat.priority);
   const rawNotify = String(cat.notify || "").toLowerCase();
   const notify = VALID_NOTIFY_POLICIES.has(rawNotify) ? rawNotify : (priority === 0 ? "never" : "if_urgent");
-  return {
+  const normalized = {
     id, label: String(cat.label || id).trim(), priority, notify,
     enabled: cat.enabled !== false, quietHoursOverride: Boolean(cat.quietHoursOverride),
     promptGuidance: preserveGuidance ? String(cat.promptGuidance ?? "") : String(cat.promptGuidance || "").trim(),
     targetFilter: cat.targetFilter && typeof cat.targetFilter === "object" ? { ...cat.targetFilter } : null
   };
+  if (cat.locked === true) normalized.locked = true;
+  return normalized;
 }
 
 export function normalizePromptProfile(profile) {
@@ -155,8 +157,18 @@ export function getActiveBoxCategories(profile) {
   const inclusions = usingDefaultInclusions
     ? DEFAULT_URGENT_BOX_CATEGORIES.map((c) => ({ ...c }))
     : rawInclusions;
-  const exclusion = enabled.find((c) => (c.priority === 0 || c.notify === "never") && String(c.promptGuidance || "").trim()) || null;
-  return { inclusions, exclusion, usingDefaultInclusions, priorityMode: Boolean(normalized.priorityMode) };
+  const exclusions = enabled.filter((c) => (c.priority === 0 || c.notify === "never") && String(c.promptGuidance || "").trim());
+  const lockedExclusions = exclusions.filter((c) => c.locked === true);
+  const userExclusions = exclusions.filter((c) => c.locked !== true);
+  return {
+    inclusions,
+    exclusions,
+    lockedExclusions,
+    userExclusions,
+    exclusion: exclusions[0] || null,
+    usingDefaultInclusions,
+    priorityMode: Boolean(normalized.priorityMode)
+  };
 }
 
 export function projectProfileForDecisionModel(profile) {
@@ -288,7 +300,7 @@ function renderInputSection(input) {
 }
 
 function composeBoxPrompt(profile, batchOrEnvelope, settings) {
-  const { inclusions, exclusion, usingDefaultInclusions, priorityMode } = getActiveBoxCategories(profile);
+  const { inclusions, lockedExclusions, userExclusions, usingDefaultInclusions, priorityMode } = getActiveBoxCategories(profile);
   const sections = [
     "You are a message triage assistant. Decide which box the incoming message matches using the user's descriptions below. Do NOT decide based on whether the message sounds urgent — a non-urgent message that matches a \"Notify me about\" box MUST alert."
   ];
@@ -298,15 +310,21 @@ function composeBoxPrompt(profile, batchOrEnvelope, settings) {
   sections.push(
     inclusionHeading + "\n" + inclusions.map((c) => `- ${c.id} (${c.label}${priorityMode ? `, priority ${c.priority}` : ""}): ${c.promptGuidance}`).join("\n")
   );
-  if (exclusion) {
-    sections.push(`DON'T NOTIFY ME ABOUT:\n- ${exclusion.id} (${exclusion.label}): ${exclusion.promptGuidance}`);
+  if (userExclusions.length > 0) {
+    sections.push("DON'T NOTIFY ME ABOUT:\n" + userExclusions.map((c) => `- ${c.id} (${c.label}): ${c.promptGuidance}`).join("\n"));
+  }
+  if (lockedExclusions.length > 0) {
+    sections.push("MANDATORY ORG EXCLUSIONS (always do not alert; override all user boxes):\n" + lockedExclusions.map((c) => `- ${c.id} (${c.label}): ${c.promptGuidance}`).join("\n"));
   }
   const rules = [
     "DECISION RULES:",
     "- If the message matches only one box, follow that box (alert for any \"Notify me about\" box; do not alert for \"Don't notify me about\").",
-    "- If the message matches both a \"Notify me about\" box and \"Don't notify me about\", the more specific instruction wins. Set conflict_resolution to \"inclusion_more_specific\" (alert), \"exclusion_more_specific\" (do not alert), or \"unclear\" (alert when unclear).",
-    "- If the message matches neither side, it counts as \"Don't notify me about\": set is_urgent to false, priority to 0, category_id to \"dont_notify\", and matched_boxes to []."
+    "- If the message matches both a \"Notify me about\" box and \"Don't notify me about\", the more specific instruction wins. Set conflict_resolution to \"inclusion_more_specific\" (alert), \"exclusion_more_specific\" (do not alert), or \"unclear\" (alert when unclear)."
   ];
+  if (lockedExclusions.length > 0) {
+    rules.push("- Mandatory org exclusions ALWAYS win over user boxes and conflict resolution: set is_urgent to false and priority to 0.");
+  }
+  rules.push("- If the message matches neither side, it counts as \"Don't notify me about\": set is_urgent to false, priority to 0, category_id to \"dont_notify\", and matched_boxes to [].");
   if (priorityMode) {
     rules.push("- If the message matches multiple \"Notify me about\" boxes, choose the highest priority matching box (critical > important > normal).");
   }

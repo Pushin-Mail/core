@@ -421,4 +421,130 @@ test("profileScript preserves saved box text verbatim, flags custom prompt overr
   els.urgencyPrompt.value = "Default prompt";
   ui.renderPromptProfile(makeBoxProfile("Clients", "Noise"), true);
   assert.equal(els.customPromptOverrideWarning.classList.contains("hidden"), true);
+
+  ui.renderPromptProfile({
+    id: "custom",
+    categories: [{ id: "legacy_cat", label: "Legacy", priority: 2, notify: "if_urgent", enabled: true, promptGuidance: "Keep me" }]
+  }, true);
+  assert.equal(els.advancedCategoriesNotice.classList.contains("hidden"), false);
+  els.boxNotifyMe.value = "accidental keystroke";
+  els.boxNotifyMe.listeners.input();
+  assert.equal(els.advancedCategoriesNotice.classList.contains("hidden"), false);
+});
+
+test("org-locked exclusions stay in box prompt, always win over user boxes, and ignore user-spoofed locked flags", async () => {
+  const { resolveEffectiveSettings } = await import("../src/core/org-policy.js");
+  const { buildSystemOneRequest, parseSystemOneResponse } = await import("../src/providers/system-one.js");
+
+  const userProfile = buildBoxPromptProfile({ notifyMe: "Stripe newsletter", dontNotify: "Never newsletters" });
+  userProfile.categories[1].locked = true;
+  const effective = resolveEffectiveSettings({
+    baseSettings: DEFAULT_SETTINGS,
+    userOverrides: { promptProfile: userProfile, preferPromptProfile: true },
+    orgLockedPolicies: {
+      promptProfile: {
+        id: "org-lock",
+        categories: [{ id: "org_block", label: "Org Block", priority: 0, notify: "never", enabled: true, promptGuidance: "Blocked legal mail" }]
+      }
+    }
+  });
+  assert.equal(effective.promptProfile.categories.find((c) => c.id === "dont_notify")?.locked, undefined);
+  assert.equal(effective.promptProfile.categories.find((c) => c.id === "org_block")?.locked, true);
+
+  const prompt = composePrompt(effective.promptProfile, { source: { kind: "email", provider: "imap" }, from: "a@b.test", subject: "Legal", bodyText: "Test" });
+  assert.ok(prompt.includes("MANDATORY ORG EXCLUSIONS"));
+  assert.ok(prompt.includes("Blocked legal mail"));
+  assert.ok(prompt.includes("Never newsletters"));
+
+  const lockedBlocked = await triageEnvelope(
+    { source: { kind: "email", provider: "imap" }, from: "legal@b.test", subject: "Stripe legal", bodyText: "Notice" },
+    { SETTINGS_STORE: createMemoryStore({ settings: effective }), AI_MODELS: "m1" },
+    {
+      invokeModel: async () => ({
+        is_urgent: true,
+        account_type: "WORK",
+        reason: "Matched both",
+        summary: "Notice",
+        category_id: "notify_me",
+        matched_boxes: ["notify_me", "org_block"],
+        conflict_resolution: "inclusion_more_specific"
+      })
+    }
+  );
+  assert.equal(lockedBlocked.is_urgent, false);
+  assert.equal(lockedBlocked.priority, 0);
+  assert.equal(lockedBlocked.category_id, "org_block");
+
+  const singleBoxReq = buildSystemOneRequest(
+    { source: { kind: "email", provider: "imap" }, from: "a@b.test", subject: "Delivery", bodyText: "Today" },
+    { profile: buildBoxPromptProfile({ notifyMe: "Deliveries arriving today", dontNotify: "" }) }
+  );
+  assert.ok(singleBoxReq.questions.category);
+  assert.ok(Object.keys(singleBoxReq.questions.category.criteria).includes("notify_me"));
+  assert.ok(Object.keys(singleBoxReq.questions.category.criteria).includes("neither"));
+  assert.ok(singleBoxReq.questions.urgent.instructions.includes("Notify me about"));
+  const neitherParsed = parseSystemOneResponse(
+    {
+      answers: {
+        urgent: { type: "noul", noul: 0.9 },
+        category: { type: "choice", choice: "neither", confidence: 0.85, probabilities: { notify_me: 0.2, neither: 0.8 } }
+      }
+    },
+    singleBoxReq
+  );
+  assert.equal(neitherParsed.is_urgent, false);
+  assert.equal(neitherParsed.category_id, "none");
+
+  const emptyNotifyReq = buildSystemOneRequest(
+    { source: { kind: "email", provider: "imap" }, from: "a@b.test", subject: "Outage", bodyText: "Down" },
+    { profile: buildBoxPromptProfile({ notifyMe: "", dontNotify: "Newsletters" }) }
+  );
+  assert.ok(Object.keys(emptyNotifyReq.questions.category.criteria).includes("critical_security"));
+  assert.ok(Object.keys(emptyNotifyReq.questions.category.criteria).includes("dont_notify"));
+  assert.ok(Object.keys(emptyNotifyReq.questions.category.criteria).includes("neither"));
+});
+
+test("box mode falls back to category_id and is_urgent when box fields are missing or unrecognized, and escalates low-confidence Stage 1 inclusions", async () => {
+  const profile = buildBoxPromptProfile({ notifyMe: "Deliveries", dontNotify: "Newsletters" });
+  const env = { SETTINGS_STORE: createMemoryStore({ settings: { promptProfile: profile, preferPromptProfile: true } }), AI_MODELS: "m1" };
+  const email = { source: { kind: "email", provider: "imap" }, from: "a@b.test", subject: "Sub", bodyText: "Body" };
+
+  const missingFields = await triageEnvelope(email, env, {
+    invokeModel: async () => ({ is_urgent: true, account_type: "WORK", reason: "Urgent", summary: "S" })
+  });
+  assert.equal(missingFields.is_urgent, true);
+
+  const labelInsteadOfId = await triageEnvelope(email, env, {
+    invokeModel: async () => ({ is_urgent: true, account_type: "WORK", reason: "Hit", summary: "S", category_id: "notify_me", matched_boxes: ["Notify me about"] })
+  });
+  assert.equal(labelInsteadOfId.is_urgent, true);
+  assert.equal(labelInsteadOfId.category_id, "notify_me");
+
+  const hookVerdict = await triageEnvelope(email, env, {
+    hooks: { beforeModel: () => ({ verdict: { is_urgent: true, account_type: "WORK", reason: "Hook", summary: "Hit" } }) }
+  });
+  assert.equal(hookVerdict.is_urgent, true);
+
+  const unclearDontNotify = await triageEnvelope(email, env, {
+    invokeModel: async () => ({ is_urgent: false, account_type: "OTHER", reason: "Unclear", summary: "S", matched_boxes: ["dont_notify"], conflict_resolution: "unclear" })
+  });
+  assert.equal(unclearDontNotify.is_urgent, true);
+
+  const stage1Env = {
+    SETTINGS_STORE: createMemoryStore({
+      settings: { promptProfile: profile, preferPromptProfile: true, cascade: { enabled: true, lowThreshold: 0.3, highThreshold: 0.75 } }
+    }),
+    AI_MODELS: "m1"
+  };
+  let llmCalled = false;
+  const escalated = await triageEnvelope(email, stage1Env, {
+    decisionInvoker: async () => ({ is_urgent: false, account_type: "OTHER", label: "notify_me", category_id: "notify_me", score: 0.1, confidence: 0.1 }),
+    invokeModel: async () => {
+      llmCalled = true;
+      return { is_urgent: false, account_type: "AUTOMATED", reason: "LLM decided", summary: "S", category_id: "dont_notify", matched_boxes: ["dont_notify"] };
+    }
+  });
+  assert.equal(llmCalled, true);
+  assert.equal(escalated.is_urgent, false);
+  assert.equal(escalated._meta.cascade.escalationReason, "box_low_confidence_inclusion");
 });

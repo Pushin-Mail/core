@@ -133,6 +133,7 @@ export const settingsClientScript = `
       hintEl.textContent = recommended ? 'Using recommended models: ' + recommended : '';
       el('aiModels').placeholder = recommended ? 'Recommended: ' + recommended : 'Leave blank to use recommended models';
     }
+    if (typeof updatePreviewCallEstimate === 'function') updatePreviewCallEstimate();
   };
 
   const updateRetiredNote = () => {

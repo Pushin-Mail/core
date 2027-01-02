@@ -40,7 +40,10 @@ test("previewEmailBoxes uses built-in samples when no mailbox source is provided
   assert.equal(BUILTIN_PREVIEW_SAMPLES.length, 3);
   assert.equal(res.usedSamples, true);
   assert.equal(res.maxEmails, PREVIEW_MAX_EMAILS);
+  assert.equal(res.emailCount, 3);
+  assert.equal(res.modelCount, 1);
   assert.equal(res.aiCallCap, 3);
+  assert.equal(res.overriddenBySourceProfile, false);
   assert.equal(res.emails.length, 3);
   assert.ok(seenPrompts.every((p) => p.includes("deliveries arriving today, upset clients")));
   assert.ok(seenPrompts.every((p) => !p.includes("saved text")));
@@ -186,4 +189,49 @@ test("POST /test/preview enforces auth, tenant/role boundaries, and org-locked p
   assert.ok(settingsHtml.includes('id="previewAiCallEstimate"'));
   assert.ok(settingsHtml.includes('id="previewBoxesResults"'));
   assert.ok(settingsProfileScript.includes("/test/preview"));
+
+  const multiModelEnv = { SETTINGS_STORE: createMemoryStore({ settings: { promptProfile: buildBoxPromptProfile({ notifyMe: "saved", dontNotify: "" }), preferPromptProfile: true } }), AI_MODELS: "m1,m2,m3" };
+  let seenNullPrompt = "";
+  const nullPreview = await previewEmailBoxes(null, multiModelEnv, {
+    promptProfile: null,
+    preferPromptProfile: false,
+    urgencyPrompt: "UNSAVED RAW PROMPT {{subject}}",
+    limit: 2,
+    triageOptions: {
+      invokeModel: async (_env, _model, prompt) => {
+        seenNullPrompt = prompt;
+        return { is_urgent: false, account_type: "OTHER", reason: "Raw", summary: "Raw" };
+      }
+    }
+  });
+  assert.equal(nullPreview.emailCount, 2);
+  assert.equal(nullPreview.modelCount, 3);
+  assert.equal(nullPreview.aiCallCap, 6);
+  assert.ok(seenNullPrompt.startsWith("UNSAVED RAW PROMPT "));
+
+  const overrideSource = await previewEmailBoxes(
+    { id: "src-ovr", label: "Override", connectorType: "imap", promptProfileOverride: buildBoxPromptProfile({ notifyMe: "Mailbox only", dontNotify: "" }) },
+    multiModelEnv,
+    {
+      connector: { fetchRecent: async () => [{ from: "a@ex.test", subject: "Hi", bodyText: "Body" }], disconnect: async () => {} },
+      promptProfile: buildBoxPromptProfile({ notifyMe: "Global", dontNotify: "" }),
+      preferPromptProfile: true,
+      triageOptions: { invokeModel: async () => ({ is_urgent: true, account_type: "WORK", reason: "Hit", summary: "Hit", category_id: "notify_me", matched_boxes: ["notify_me"] }) }
+    }
+  );
+  assert.equal(overrideSource.overriddenBySourceProfile, true);
+
+  const csrfBlocked = await handleTestRoute(
+    new Request("https://ex.test/test/preview", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "Cookie": "et_admin_token=admin-tok",
+        "Origin": "https://evil.example"
+      },
+      body: JSON.stringify({})
+    }),
+    { SETTINGS_STORE: createMemoryStore(), ADMIN_TOKEN: "admin-tok" }
+  );
+  assert.equal(csrfBlocked.status, 403);
 });

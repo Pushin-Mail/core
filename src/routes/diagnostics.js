@@ -160,6 +160,9 @@ export async function handleTestRoute(request, env) {
   }
 
   if (url.pathname === "/test/preview" && request.method === "POST") {
+    if (auth.tokenSource === "cookie" && !isSameOriginRequest(request, { requireHeader: true })) {
+      return jsonResponse({ status: "error", error: "Forbidden" }, 403, { "Cache-Control": "no-store" });
+    }
     const body = await parseOptionalObjectBody(request);
     const sourceId = typeof body.sourceId === "string" && body.sourceId.trim() ? body.sourceId.trim() : "";
     let source = null;
@@ -167,22 +170,23 @@ export async function handleTestRoute(request, env) {
       if (!auth.isCapabilityToken && !auth.principal?.roles?.includes("org_admin")) {
         return jsonResponse({ status: "error", error: "Forbidden" }, 403, { "Cache-Control": "no-store" });
       }
-      if (auth.tokenSource === "cookie" && !isSameOriginRequest(request, { requireHeader: true })) {
-        return jsonResponse({ status: "error", error: "Forbidden" }, 403, { "Cache-Control": "no-store" });
-      }
       source = await getEmailSource(env, sourceId, tenant);
       if (!source) {
         return jsonResponse({ status: "error", error: "Account not found" }, 404, { "Cache-Control": "no-store" });
       }
     }
-    const promptProfile = isPlainObject(body.promptProfile) ? body.promptProfile : undefined;
+    const promptProfile = body.promptProfile === null
+      ? null
+      : (isPlainObject(body.promptProfile) ? body.promptProfile : undefined);
     const preferPromptProfile = typeof body.preferPromptProfile === "boolean" ? body.preferPromptProfile : undefined;
+    const urgencyPrompt = typeof body.urgencyPrompt === "string" ? body.urgencyPrompt : undefined;
     const limit = body.limit !== undefined ? Math.max(1, Math.min(PREVIEW_MAX_EMAILS, Math.floor(Number(body.limit) || PREVIEW_MAX_EMAILS))) : PREVIEW_MAX_EMAILS;
     try {
       const preview = await previewEmailBoxes(source, env, {
         tenant,
         promptProfile,
         preferPromptProfile,
+        urgencyPrompt,
         limit
       });
       return jsonResponse(preview, 200, { "Cache-Control": "no-store" });

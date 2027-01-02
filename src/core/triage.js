@@ -44,10 +44,15 @@ function shouldUsePromptProfile(input, settings) {
 }
 
 function applyBoxCategoryPolicy(payload, profile, categoryId, confidence) {
-  const { inclusions, exclusion } = getActiveBoxCategories(profile);
+  const { inclusions, exclusions } = getActiveBoxCategories(profile);
   const inclusionMap = new Map(inclusions.map((c) => [c.id, c]));
-  const matchedBoxes = Array.isArray(payload.matched_boxes)
+  const exclusionMap = new Map(exclusions.map((c) => [c.id, c]));
+  const isKnownId = (id) => inclusionMap.has(id) || exclusionMap.has(id) || id === "dont_notify";
+  const rawMatchedBoxes = Array.isArray(payload.matched_boxes)
     ? payload.matched_boxes.map((id) => String(id || "").trim()).filter(Boolean)
+    : null;
+  const matchedBoxes = rawMatchedBoxes !== null && (rawMatchedBoxes.length === 0 || rawMatchedBoxes.some(isKnownId))
+    ? rawMatchedBoxes
     : null;
   const resolution = typeof payload.conflict_resolution === "string"
     ? payload.conflict_resolution.trim().toLowerCase()
@@ -65,16 +70,38 @@ function applyBoxCategoryPolicy(payload, profile, categoryId, confidence) {
     },
     unmatched
   });
+  const safeFallbackInclusion = () => {
+    if (categoryId && inclusionMap.has(categoryId)) return inclusionMap.get(categoryId);
+    const lowest = inclusions[inclusions.length - 1];
+    return lowest ? { ...lowest, quietHoursOverride: false } : null;
+  };
+  const fallbackExclusion = exclusions.find((c) => c.locked !== true) || exclusions[0] || null;
+  const lockedFromBoxes = matchedBoxes
+    ? matchedBoxes.map((id) => exclusionMap.get(id)).find((cat) => cat && cat.locked === true)
+    : null;
+  const lockedFromCategory = categoryId && exclusionMap.get(categoryId)?.locked === true
+    ? exclusionMap.get(categoryId)
+    : null;
+  const lockedExclusion = lockedFromBoxes || lockedFromCategory || null;
+  if (lockedExclusion) {
+    return build(lockedExclusion, false, 0, lockedExclusion.id, false);
+  }
 
   if (matchedBoxes !== null) {
+    if (matchedBoxes.length === 0) {
+      return build(fallbackExclusion, false, 0, "dont_notify", true);
+    }
     const matchedInclusions = matchedBoxes
       .map((id) => inclusionMap.get(id))
       .filter(Boolean)
       .sort((a, b) => b.priority - a.priority);
-    const matchedExclusion = Boolean(exclusion && matchedBoxes.includes(exclusion.id));
-    if (matchedInclusions.length > 0 && matchedExclusion) {
+    const matchedUserExclusion = matchedBoxes
+      .map((id) => exclusionMap.get(id))
+      .find((cat) => cat && cat.locked !== true) || (matchedBoxes.includes("dont_notify") ? (exclusionMap.get("dont_notify") || null) : null);
+    const hasExclusionMatch = Boolean(matchedUserExclusion || matchedBoxes.includes("dont_notify"));
+    if (matchedInclusions.length > 0 && hasExclusionMatch) {
       if (resolution === "exclusion_more_specific") {
-        return build(exclusion, false, 0, exclusion.id, false);
+        return build(matchedUserExclusion, false, 0, matchedUserExclusion?.id || "dont_notify", false);
       }
       const winner = matchedInclusions[0];
       return build(winner, true, winner.priority, winner.id, false);
@@ -83,27 +110,35 @@ function applyBoxCategoryPolicy(payload, profile, categoryId, confidence) {
       const winner = matchedInclusions[0];
       return build(winner, true, winner.priority, winner.id, false);
     }
-    if (matchedExclusion) {
-      if (resolution === "inclusion_more_specific" && inclusions[0]) {
-        return build(inclusions[0], true, inclusions[0].priority, inclusions[0].id, false);
+    if (hasExclusionMatch) {
+      if (resolution === "inclusion_more_specific" || resolution === "unclear") {
+        const winner = safeFallbackInclusion();
+        return build(winner, true, winner ? winner.priority : 1, winner ? winner.id : "notify_me", false);
       }
-      return build(exclusion, false, 0, exclusion.id, false);
+      return build(matchedUserExclusion, false, 0, matchedUserExclusion?.id || "dont_notify", false);
     }
-    return build(exclusion, false, 0, "dont_notify", true);
   }
 
   if (categoryId && inclusionMap.has(categoryId)) {
     const matched = inclusionMap.get(categoryId);
     return build(matched, true, matched.priority, matched.id, false);
   }
-  if (exclusion && categoryId === exclusion.id) {
+  const matchedExclusion = categoryId ? (exclusionMap.get(categoryId) || null) : null;
+  if (matchedExclusion || categoryId === "dont_notify") {
     if (resolution !== "exclusion_more_specific" && (payload.is_urgent === true || resolution === "inclusion_more_specific" || resolution === "unclear")) {
-      const winner = inclusions[0] || null;
+      const winner = safeFallbackInclusion();
       return build(winner, true, winner ? winner.priority : 1, winner ? winner.id : "notify_me", false);
     }
-    return build(exclusion, false, 0, exclusion.id, false);
+    return build(matchedExclusion, false, 0, matchedExclusion?.id || "dont_notify", false);
   }
-  return build(exclusion, false, 0, "dont_notify", true);
+  if (categoryId === "none" || categoryId === "unmatched") {
+    return build(fallbackExclusion, false, 0, "dont_notify", true);
+  }
+  if (payload.is_urgent === true) {
+    const winner = safeFallbackInclusion();
+    return build(winner, true, winner ? winner.priority : 1, winner ? winner.id : null, false);
+  }
+  return build(fallbackExclusion, false, 0, "dont_notify", true);
 }
 
 function applyCategoryPolicy(payload, profile, settings) {
@@ -249,6 +284,21 @@ async function runDecisionStage(env, settings, decisionText, activeProfile, opti
           escalationReason: escalationReason || "invalid_decision_output"
         }
       };
+    }
+    if (isBoxProfile(activeProfile) && score <= lowThreshold && catId) {
+      const { inclusions } = getActiveBoxCategories(activeProfile);
+      if (inclusions.some((c) => c.id === catId)) {
+        return {
+          resolved: null,
+          cascadeMeta: {
+            stage: "llm",
+            escalated: true,
+            decisionScore: score,
+            decisionLabel: label,
+            escalationReason: "box_low_confidence_inclusion"
+          }
+        };
+      }
     }
     const candidate = {
       is_urgent: score <= lowThreshold ? false : Boolean(normalized.is_urgent),

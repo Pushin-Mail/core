@@ -37,12 +37,15 @@ function mergeLockedProfile(currentProfile, lockedProfile) {
   if (!lockedProfile || typeof lockedProfile !== "object") return currentProfile;
   const base = currentProfile ? normalizePromptProfile(currentProfile) : { id: "org", name: "Org Profile", categories: [] };
   const locked = normalizePromptProfile(lockedProfile);
-  const byId = new Map(base.categories.map((cat) => [cat.id, { ...cat }]));
+  const byId = new Map(base.categories.map((cat) => {
+    const { locked: _ignored, ...clean } = cat;
+    return [cat.id, clean];
+  }));
 
   for (const lockedCat of locked.categories) {
     const existing = byId.get(lockedCat.id);
     if (!existing) {
-      byId.set(lockedCat.id, { ...lockedCat });
+      byId.set(lockedCat.id, { ...lockedCat, locked: true });
       continue;
     }
     const mergedNotify = (NOTIFY_STRENGTH[lockedCat.notify] ?? 1) >= (NOTIFY_STRENGTH[existing.notify] ?? 1)
@@ -55,7 +58,8 @@ function mergeLockedProfile(currentProfile, lockedProfile) {
       notify: lockedCat.notify === "never" ? "never" : mergedNotify,
       quietHoursOverride: Boolean(existing.quietHoursOverride || lockedCat.quietHoursOverride),
       promptGuidance: lockedCat.promptGuidance || existing.promptGuidance,
-      targetFilter: lockedCat.targetFilter || existing.targetFilter
+      targetFilter: lockedCat.targetFilter || existing.targetFilter,
+      locked: true
     });
   }
   return { ...base, categories: Array.from(byId.values()) };

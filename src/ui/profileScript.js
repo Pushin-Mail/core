@@ -203,8 +203,10 @@ export const settingsProfileScript = `
   const bindPlainBoxControls = () => {
     const onBoxInput = () => {
       if (isPopulating) return;
-      plainBoxModeActive = true;
-      advancedCategoriesEdited = false;
+      if (!plainBoxModeActive) {
+        updateBoxNotices();
+        return;
+      }
       plainBoxesDirty = true;
       if (!isCustomRawPromptActive() && el('preferPromptProfile')) {
         el('preferPromptProfile').checked = true;
@@ -232,14 +234,21 @@ export const settingsProfileScript = `
     if (toggleEl) {
       toggleEl.addEventListener('change', () => {
         if (isPopulating) return;
+        if (!plainBoxModeActive) {
+          toggleEl.checked = false;
+          updateBoxNotices();
+          return;
+        }
         if (toggleEl.checked) {
-          const existing = String(el('boxNotifyMe')?.value ?? '');
+          const notifyEl = el('boxNotifyMe');
+          const existing = String(notifyEl?.value ?? '');
           const normalEl = el('boxNormal');
           if (existing.trim() && normalEl) {
             const currentNormal = String(normalEl.value ?? '');
             if (!currentNormal.trim()) normalEl.value = existing;
             else if (currentNormal !== existing) normalEl.value = currentNormal + '\\n\\n' + existing;
           }
+          if (notifyEl) notifyEl.value = '';
           if (el('boxCriticalQuietOverride') && !String(el('boxCritical')?.value ?? '').trim()) {
             el('boxCriticalQuietOverride').checked = true;
           }
@@ -251,6 +260,9 @@ export const settingsProfileScript = `
         }
         const combined = combinePriorityTexts();
         if (!combined.trim()) {
+          if (el('boxCritical')) el('boxCritical').value = '';
+          if (el('boxImportant')) el('boxImportant').value = '';
+          if (el('boxNormal')) el('boxNormal').value = '';
           syncPriorityModeVisibility(false);
           onBoxInput();
           if (typeof markDirty === 'function') markDirty();
@@ -267,6 +279,9 @@ export const settingsProfileScript = `
       confirmBtn.onclick = () => {
         const combined = combinePriorityTexts();
         if (el('boxNotifyMe')) el('boxNotifyMe').value = combined;
+        if (el('boxCritical')) el('boxCritical').value = '';
+        if (el('boxImportant')) el('boxImportant').value = '';
+        if (el('boxNormal')) el('boxNormal').value = '';
         if (el('usePriorityBoxes')) el('usePriorityBoxes').checked = false;
         el('priorityCombineConfirm')?.classList.add('hidden');
         syncPriorityModeVisibility(false);
@@ -349,19 +364,39 @@ export const settingsProfileScript = `
     updatePreviewCallEstimate();
   };
 
+  const estimateConfiguredModelCount = () => {
+    const manual = String(el('aiModels')?.value || '').split(',').map((s) => s.trim()).filter(Boolean);
+    if (manual.length > 0) return manual.length;
+    const envRaw = String(metaState?.envAiModels || '').split(',').map((s) => s.trim()).filter(Boolean);
+    if (envRaw.length > 0) return envRaw.length;
+    const providerId = el('aiProvider')?.value || 'cloudflare';
+    const selected = typeof providerCatalog !== 'undefined' && Array.isArray(providerCatalog) ? providerCatalog.find((p) => p.id === providerId) : null;
+    const defaults = Array.isArray(selected?.defaultModels) ? selected.defaultModels.filter(Boolean) : [];
+    return Math.max(1, defaults.length || 3);
+  };
+
   const updatePreviewCallEstimate = () => {
     const est = el('previewAiCallEstimate');
     if (!est) return;
     const hasSource = Boolean(el('previewSourceSelect')?.value);
+    const modelCount = estimateConfiguredModelCount();
+    const maxCalls = 3 * modelCount;
+    const modelNote = modelCount > 1 ? ' (' + modelCount + ' fallback models)' : '';
     est.textContent = hasSource
-      ? 'Will make up to 3 AI calls on the latest 3 emails using your unsaved text (nothing is saved, stored, or sent, and the mailbox cursor does not move).'
-      : 'Will make 3 AI calls on built-in sample emails using your unsaved text (nothing is saved, stored, or sent).';
+      ? 'Will make up to ' + maxCalls + ' AI calls across 3 latest emails' + modelNote + ' using your unsaved text (nothing is saved, stored, or sent, and the mailbox cursor does not move).'
+      : 'Will make up to ' + maxCalls + ' AI calls across 3 built-in sample emails' + modelNote + ' using your unsaved text (nothing is saved, stored, or sent).';
   };
 
   const renderPreviewResults = (data) => {
     const out = el('previewBoxesResults');
     if (!out) return;
     out.innerHTML = '';
+    if (data?.overriddenBySourceProfile) {
+      const note = document.createElement('div');
+      note.className = 'test-result warn';
+      note.textContent = 'This mailbox has its own profile override, which replaced your unsaved boxes for this preview.';
+      out.appendChild(note);
+    }
     const items = Array.isArray(data?.emails) ? data.emails : [];
     if (items.length === 0) {
       const empty = document.createElement('div');
@@ -397,10 +432,12 @@ export const settingsProfileScript = `
     const sourceId = el('previewSourceSelect')?.value || '';
     const profile = resolveProfileForSave();
     const preferPromptProfile = resolvePreferPromptProfileForSave();
+    const urgencyPrompt = el('urgencyPrompt') ? String(el('urgencyPrompt').value ?? '') : undefined;
     const body = {
       ...(sourceId ? { sourceId } : {}),
-      ...(profile ? { promptProfile: profile } : {}),
+      promptProfile: profile,
       preferPromptProfile,
+      ...(urgencyPrompt !== undefined ? { urgencyPrompt } : {}),
       limit: 3
     };
     const res = await apiCall('/test/preview', { method: 'POST', body: JSON.stringify(body) });

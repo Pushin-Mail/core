@@ -1,5 +1,5 @@
 import { formatEnvelopeSender, isEnvelopeBatch, parseFiniteNumber } from "../core/envelope.js";
-import { projectProfileForDecisionModel } from "../core/prompt-profile.js";
+import { getActiveBoxCategories, isBoxProfile, projectProfileForDecisionModel } from "../core/prompt-profile.js";
 
 const CLEF_MODEL_PATTERN = /^(?:@cf\/cloudflare\/)?clef(?:-(?:flash|2))?$/i;
 const MAX_CHOICE_OPTIONS = 255;
@@ -132,6 +132,39 @@ function buildSystemOneState(input) {
 }
 
 function buildSystemOneQuestions(profile) {
+  if (isBoxProfile(profile)) {
+    const { inclusions, exclusions, lockedExclusions, userExclusions } = getActiveBoxCategories(profile);
+    const trueCriteria = inclusions.map((c) => c.promptGuidance || c.label).filter(Boolean).join(" ");
+    const falseCriteria = exclusions.map((c) => c.promptGuidance || c.label).filter(Boolean).join(" ");
+    const criteria = {};
+    let count = 0;
+    for (const cat of [...inclusions, ...exclusions]) {
+      const id = String(cat.id || "").trim();
+      if (!id || UNSAFE_KEYS.has(id) || hasOwn(criteria, id)) continue;
+      criteria[id] = cat.promptGuidance || cat.label || id;
+      count++;
+      if (count >= MAX_CHOICE_OPTIONS - 1) break;
+    }
+    criteria.neither = "Does not match any Notify me about or Don't notify me about box.";
+    const conflictNote = lockedExclusions.length > 0
+      ? " Mandatory org exclusions always win; for user boxes, the more specific instruction wins, and if unclear choose the matching Notify box."
+      : (userExclusions.length > 0 ? " If both match, the more specific instruction wins; if unclear choose the matching Notify box." : "");
+    return {
+      urgent: {
+        type: "noul",
+        instructions: "Does this message match any \"Notify me about\" box (even if it does not sound urgent)?" + conflictNote,
+        criteria: {
+          true: trueCriteria || "Critical security alerts, outages, blockers, or time-sensitive direct requests.",
+          false: falseCriteria || "Messages matching none of the Notify me about boxes."
+        }
+      },
+      category: {
+        type: "choice",
+        instructions: "Which box best matches this message? Choose 'neither' if none match." + conflictNote,
+        criteria
+      }
+    };
+  }
   const hasActiveProfile = isPlainObject(profile) || Array.isArray(profile);
   const projected = projectProfileForDecisionModel(profile);
   const sorted = [...projected.categories].sort((a, b) => b.priority - a.priority);
@@ -248,6 +281,17 @@ export function parseSystemOneResponse(response, request, options = {}) {
     const choiceAnswer = readChoiceAnswer(response.answers, "category", questions.category.criteria);
     categoryId = choiceAnswer.choice;
     confidence = choiceAnswer.confidence;
+    if (choiceAnswer.choice === "neither") {
+      return {
+        is_urgent: false,
+        account_type: "OTHER",
+        reason: `Decision model matched neither box (urgent: ${urgentScore.toFixed(2)}, confidence: ${choiceAnswer.confidence.toFixed(2)})`,
+        summary: "",
+        priority: 0,
+        category_id: "none",
+        confidence
+      };
+    }
     reason = `Decision model classified as ${choiceAnswer.choice} (urgent: ${urgentScore.toFixed(2)}, confidence: ${choiceAnswer.confidence.toFixed(2)})`;
   }
 
