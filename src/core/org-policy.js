@@ -2,6 +2,7 @@ import { normalizeRuleList } from "./rules.js";
 import { normalizePromptProfile } from "./prompt-profile.js";
 import { isDefaultTenant, resolveTenantContext } from "./context.js";
 import { resolveStore } from "./store.js";
+import { UNKNOWN_KEY_ORIGIN, httpUrlOrigin } from "../providers/hosts.js";
 
 const RULE_LIST_KEYS = [
   "alwaysUrgentSenders",
@@ -118,7 +119,12 @@ export function resolveEffectiveSettings(input = {}) {
     effective.preferPromptProfile = true;
   }
   if (orgLockedPolicies.cascade && typeof orgLockedPolicies.cascade === "object") {
-    effective.cascade = { ...(effective.cascade || {}), ...orgLockedPolicies.cascade };
+    const lockedCascade = { ...orgLockedPolicies.cascade };
+    if (typeof lockedCascade.decisionApiKey === "string" && lockedCascade.decisionApiKey) {
+      const explicitOrigin = typeof lockedCascade.decisionApiKeyOrigin === "string" ? lockedCascade.decisionApiKeyOrigin.trim() : "";
+      lockedCascade.decisionApiKeyOrigin = explicitOrigin || (lockedCascade.decisionBaseUrl ? httpUrlOrigin(lockedCascade.decisionBaseUrl) : UNKNOWN_KEY_ORIGIN);
+    }
+    effective.cascade = { ...(effective.cascade || {}), ...lockedCascade };
   }
 
   return effective;

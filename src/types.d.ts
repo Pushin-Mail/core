@@ -45,6 +45,9 @@ export interface CascadeConfig {
   escalateCategories: string[];
   decisionProvider: string;
   decisionModel: string;
+  decisionBaseUrl?: string;
+  decisionApiKey?: string;
+  decisionApiKeyOrigin?: string;
 }
 
 export interface NotificationTarget {
@@ -382,6 +385,7 @@ export interface RunTriageOptions {
   conversationBuffer?: ConversationBuffer;
   cooldownTracker?: Pick<ConversationBuffer, "shouldSuppressAlert" | "recordAlert">;
   decisionInvoker?: (env: Env, model: string, prompt: string, options?: Record<string, any>) => Promise<any>;
+  decisionTimeoutMs?: number;
   invokeModel?: (env: Env, model: string, prompt: string, options?: Record<string, any>) => Promise<any>;
   listModels?: (config: Record<string, any>) => Promise<Record<string, any>>;
   dispatchNotifications?: (env: Env, payload: NotificationPayload, options?: { tenant?: TenantContext; targets?: NotificationTarget[] }) => Promise<DispatchResult>;

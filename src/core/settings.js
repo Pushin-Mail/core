@@ -5,7 +5,7 @@ import { isDefaultTenant, tenantScopeKey } from "./context.js";
 import { applyOrgPolicyIfPresent, getOrgPolicy } from "./org-policy.js";
 import { isOtherProviderBaseUrl } from "../providers/models.js";
 import { detectDefaultProviderSync } from "./ai-detect.js";
-import { UNKNOWN_KEY_ORIGIN, isKeylessBaseUrl, openAIKeyOrigin } from "../providers/hosts.js";
+import { UNKNOWN_KEY_ORIGIN, httpUrlOrigin, isKeylessBaseUrl, openAIKeyOrigin } from "../providers/hosts.js";
 import { ollamaKeyOrigin, ollamaCloudKeyOrigin } from "../providers/ollama.js";
 
 export const DEFAULT_RULES = {
@@ -77,7 +77,10 @@ Return ONLY a valid, parseable JSON object (no markdown backticks) with these ex
     highThreshold: 0.75,
     escalateCategories: [],
     decisionProvider: "local-decision",
-    decisionModel: "heuristic-v1"
+    decisionModel: "heuristic-v1",
+    decisionBaseUrl: "",
+    decisionApiKey: "",
+    decisionApiKeyOrigin: ""
   },
   rules: DEFAULT_RULES,
   notificationTargets: []
@@ -111,14 +114,38 @@ function normalizeCascade(raw) {
   if (!raw || typeof raw !== "object") return { ...def, escalateCategories: [] };
   const low = Number(raw.lowThreshold);
   const high = Number(raw.highThreshold);
+  const decisionBaseUrl = typeof raw.decisionBaseUrl === "string" ? raw.decisionBaseUrl.trim() : "";
+  const decisionApiKey = typeof raw.decisionApiKey === "string" ? raw.decisionApiKey : "";
+  const storedOrigin = typeof raw.decisionApiKeyOrigin === "string" ? raw.decisionApiKeyOrigin.trim() : "";
+  const derivedDecisionOrigin = decisionApiKey ? (storedOrigin || httpUrlOrigin(decisionBaseUrl)) : "";
   return {
     enabled: Boolean(raw.enabled),
     lowThreshold: Number.isFinite(low) ? Math.max(0, Math.min(1, low)) : def.lowThreshold,
     highThreshold: Number.isFinite(high) ? Math.max(0, Math.min(1, high)) : def.highThreshold,
     escalateCategories: normalizeRuleList(raw.escalateCategories),
     decisionProvider: String(raw.decisionProvider || def.decisionProvider).trim() || def.decisionProvider,
-    decisionModel: String(raw.decisionModel || def.decisionModel).trim() || def.decisionModel
+    decisionModel: String(raw.decisionModel || def.decisionModel).trim() || def.decisionModel,
+    decisionBaseUrl,
+    decisionApiKey,
+    decisionApiKeyOrigin: derivedDecisionOrigin
   };
+}
+
+function applyDecisionKeyHostBinding(existingCascade, incomingCascade, nextCascade) {
+  if (!nextCascade.decisionApiKey) {
+    return { ...nextCascade, decisionApiKey: "", decisionApiKeyOrigin: "" };
+  }
+  const incomingObj = isPlainObject(incomingCascade) ? incomingCascade : {};
+  const replacesDecisionKey = incomingObj.decisionApiKey !== undefined && incomingObj.decisionApiKey !== existingCascade.decisionApiKey;
+  const targetOrigin = httpUrlOrigin(nextCascade.decisionBaseUrl);
+  const claimedOrigin = typeof incomingObj.decisionApiKeyOrigin === "string" ? incomingObj.decisionApiKeyOrigin.trim() : "";
+  const resolvedOrigin = replacesDecisionKey
+    ? (claimedOrigin && claimedOrigin !== existingCascade.decisionApiKeyOrigin ? claimedOrigin : targetOrigin)
+    : (existingCascade.decisionApiKeyOrigin || UNKNOWN_KEY_ORIGIN);
+  if (!resolvedOrigin || resolvedOrigin === UNKNOWN_KEY_ORIGIN || resolvedOrigin !== targetOrigin) {
+    return { ...nextCascade, decisionApiKey: "", decisionApiKeyOrigin: "" };
+  }
+  return { ...nextCascade, decisionApiKeyOrigin: resolvedOrigin };
 }
 
 function buildBaseDefaults(env) {
@@ -249,7 +276,13 @@ export async function saveSettings(env, incoming, tenant) {
     aiAutoSelectModel: incoming.aiAutoSelectModel !== undefined
       ? incoming.aiAutoSelectModel === true
       : existing.aiAutoSelectModel,
-    cascade: incoming.cascade !== undefined ? normalizeCascade({ ...existing.cascade, ...incoming.cascade }) : existing.cascade,
+    cascade: incoming.cascade !== undefined
+      ? applyDecisionKeyHostBinding(
+        existing.cascade,
+        incoming.cascade,
+        normalizeCascade({ ...existing.cascade, ...(isPlainObject(incoming.cascade) ? incoming.cascade : {}) })
+      )
+      : existing.cascade,
     rules: incoming.rules !== undefined ? mergeRules({ ...existing.rules, ...incoming.rules }) : existing.rules,
     notificationTargets: incoming.notificationTargets !== undefined
       ? (Array.isArray(incoming.notificationTargets) ? filterTargets(incoming.notificationTargets) : existing.notificationTargets)

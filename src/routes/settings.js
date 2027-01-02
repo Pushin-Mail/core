@@ -1,13 +1,14 @@
 import { getConfiguredModels, getOrInitToken, isSetupPending, rotateToken } from "../core/config.js";
 import { getErrorMessage } from "../core/errors.js";
 import { DEFAULT_SETTINGS, getSettings, hasStoredAiProvider, saveSettings, resetSettings } from "../core/settings.js";
-import { isAiModelsOrgLocked } from "../core/org-policy.js";
+import { getOrgPolicy, isAiModelsOrgLocked } from "../core/org-policy.js";
 import { detectEnvAiKeys, detectInitialAiProvider } from "../core/ai-detect.js";
 import { sanitizeSettingsForExport } from "../core/secret-vault.js";
-import { getProvider } from "../providers/index.js";
+import { getProvider, CASCADE_PRESETS } from "../providers/index.js";
 import { resolveActiveModels, resolveEffectiveBaseUrl } from "../providers/model-lifecycle.js";
 import { getRememberedModel } from "../providers/live-model-swap.js";
-import { getOllamaRuntimeGuidance } from "../providers/ollama.js";
+import { getOllamaRuntimeGuidance, isServerlessRuntime } from "../providers/ollama.js";
+import { isKeylessBaseUrl } from "../providers/hosts.js";
 import { detectRuntime } from "../core/update-adapters.js";
 import { settingsHtml } from "../ui/settingsHtml.js";
 import { renderSetupHtml } from "../ui/setupHtml.js";
@@ -92,6 +93,28 @@ async function buildAiModelStatus(env, settings, tenant) {
   };
 }
 
+async function buildCascadeMeta(env, tenant, runtime, settings) {
+  const orgId = typeof tenant === "object" && tenant?.orgId ? tenant.orgId : "default";
+  const policy = orgId && orgId !== "default" ? await getOrgPolicy(env, orgId).catch(() => null) : null;
+  const lockedCascade = policy?.orgLockedPolicies?.cascade;
+  const lockedCascadeFields = isPlainObject(lockedCascade) ? Object.keys(lockedCascade) : [];
+  const decisionUrl = String(settings?.cascade?.decisionBaseUrl || "").trim();
+  const isPrivateDecisionUrl = settings?.cascade?.decisionProvider === "system-one" && Boolean(decisionUrl) && isKeylessBaseUrl(decisionUrl);
+  const cascadeRuntimeWarning = isServerlessRuntime(runtime) && isPrivateDecisionUrl
+    ? {
+      level: "warn",
+      code: "serverless_private_url",
+      message: "This decision server address is localhost or a private network address, which cannot be reached from serverless hosts. Use Node/Docker on the same network or a public HTTPS tunnel with a key."
+    }
+    : null;
+  return {
+    cascadeLocked: lockedCascadeFields.length > 0,
+    lockedCascadeFields,
+    cascadePresets: CASCADE_PRESETS,
+    cascadeRuntimeWarning
+  };
+}
+
 async function parseOptionalObjectBody(request) {
   const body = await request.json().catch(() => null);
   return isPlainObject(body) ? body : {};
@@ -163,6 +186,7 @@ export async function handleSettingsRoute(request, env) {
       const aiDetection = savedProvider
         ? { configured: true, provider: settings.aiProvider, source: "saved", label: `Using saved provider: ${settings.aiProvider}` }
         : await detectInitialAiProvider(env, { probeLocal: false });
+      const cascadeMeta = await buildCascadeMeta(env, tenant, runtime, settings);
       return jsonResponse({
         ...settings,
         _meta: {
@@ -179,7 +203,8 @@ export async function handleSettingsRoute(request, env) {
           hasSavedAiProvider: savedProvider,
           envAiKeys: detectEnvAiKeys(env),
           aiDetection,
-          defaultUrgencyPrompt: DEFAULT_SETTINGS.urgencyPrompt
+          defaultUrgencyPrompt: DEFAULT_SETTINGS.urgencyPrompt,
+          ...cascadeMeta
         }
       }, 200, { "Cache-Control": "no-store" });
     }

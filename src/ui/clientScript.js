@@ -15,6 +15,9 @@ export const settingsClientScript = `
   let aiProviderDirty = false;
   let aiModelsDirty = false;
   let aiResultsVersion = 0;
+  let cascadeDirty = false;
+  let cascadeState = null;
+  let cascadeLoadedUntouchedDefault = false;
 
   const el = (id) => document.getElementById(id);
   const getToken = () => el('adminToken').value.trim();
@@ -591,6 +594,140 @@ export const settingsClientScript = `
     }
   };
 
+  const DEFAULT_CASCADE_PRESETS = {
+    cautious: { lowThreshold: 0.05, highThreshold: 0.9 },
+    balanced: { lowThreshold: 0.08, highThreshold: 0.85 },
+    aggressive: { lowThreshold: 0.12, highThreshold: 0.78 }
+  };
+
+  const getCascadePresets = () => (metaState?.cascadePresets && typeof metaState.cascadePresets === 'object' ? metaState.cascadePresets : DEFAULT_CASCADE_PRESETS);
+
+  const matchCascadePreset = (cascade) => {
+    const low = Number(cascade?.lowThreshold);
+    const high = Number(cascade?.highThreshold);
+    const presets = getCascadePresets();
+    for (const key of ['cautious', 'balanced', 'aggressive']) {
+      const p = presets[key];
+      if (p && Math.abs(low - Number(p.lowThreshold)) < 1e-9 && Math.abs(high - Number(p.highThreshold)) < 1e-9) {
+        return key;
+      }
+    }
+    return 'custom';
+  };
+
+  const isUntouchedLegacyThresholds = (c) => (
+    Math.abs(Number(c?.lowThreshold ?? 0.3) - 0.3) < 1e-9
+    && Math.abs(Number(c?.highThreshold ?? 0.75) - 0.75) < 1e-9
+  );
+
+  const isLegacyDefaultCascade = (c) => (
+    !c?.enabled
+    && (c?.decisionProvider || 'local-decision') === 'local-decision'
+    && (c?.decisionModel || 'heuristic-v1') === 'heuristic-v1'
+    && isUntouchedLegacyThresholds(c)
+  );
+
+  const updateCascadeBaseUrlWarning = () => {
+    const warn = el('cascadeBaseUrlWarning');
+    if (!warn) return;
+    const rt = String(metaState?.runtime || '').toLowerCase();
+    const serverless = rt === 'cloudflare' || rt === 'vercel' || rt === 'deno';
+    const url = el('cascadeBaseUrl')?.value.trim() || '';
+    const isSystemOne = (cascadeState?.decisionProvider || el('cascadeProvider')?.value) === 'system-one';
+    const show = Boolean(isSystemOne && serverless && url && isLocalOrPrivateHost(url));
+    warn.classList.toggle('hidden', !show);
+    if (show) {
+      warn.textContent = 'Warning: ' + url + ' is localhost or a private network address, which cannot be reached from ' + rt + '. Run Pushin Mail on Node/Docker on the same network, or expose the server over a public HTTPS tunnel with an API key.';
+    }
+  };
+
+  const updateCascadeNotes = () => {
+    const destEl = el('cascadeDestinationNote');
+    const customEl = el('cascadeCustomNote');
+    const lockedEl = el('cascadeLockedNote');
+    const presetSel = el('cascadePreset');
+    const providerSel = el('cascadeProvider');
+    const serverFields = el('cascadeServerFields');
+    const c = cascadeState || {};
+    const provider = c.decisionProvider || 'local-decision';
+    const model = c.decisionModel || 'heuristic-v1';
+    const isSystemOne = provider === 'system-one';
+    const isLocalDecision = provider === 'local-decision';
+    const untouchedDefaults = cascadeLoadedUntouchedDefault && isLegacyDefaultCascade(c);
+    if (providerSel) providerSel.value = isSystemOne ? 'system-one' : (isLocalDecision ? 'local-decision' : 'cloudflare');
+    if (serverFields) serverFields.classList.toggle('hidden', !isSystemOne);
+    if (destEl) {
+      const prefix = c.enabled ? '' : 'Currently off. ';
+      if (isSystemOne) {
+        const target = String(c.decisionBaseUrl || '').trim();
+        destEl.textContent = prefix + (target
+          ? ('Email text is sent to ' + target + ' (POST /v1/systemone, model ' + (model || 'opendecider-nano') + '). Uncertain emails and errors go to your configured LLM.')
+          : 'Enter a decision server URL (POST /v1/systemone). Uncertain emails and errors go to your configured LLM.');
+      } else if (provider === 'cloudflare') {
+        destEl.textContent = prefix + 'Email text is sent to Cloudflare Workers AI (' + model + '). Uncertain emails and errors go to your configured LLM.';
+      } else if (isLocalDecision) {
+        destEl.textContent = untouchedDefaults
+          ? 'Currently off. Turning this on starts with Cloudflare Workers AI (@cf/cloudflare/clef-flash) and Cautious cutoffs. Uncertain emails and errors go to your configured LLM.'
+          : (prefix + 'Email text stays on this server (built-in local keyword classifier). Uncertain emails go to your configured LLM.');
+      } else {
+        destEl.textContent = prefix + 'Email text is sent to decision provider "' + provider + '" (' + model + '). Uncertain emails and errors go to your configured LLM.';
+      }
+    }
+    updateCascadeBaseUrlWarning();
+    const matched = untouchedDefaults ? 'cautious' : matchCascadePreset(c);
+    if (presetSel && typeof presetSel.querySelector === 'function') {
+      let customOpt = presetSel.querySelector('option[value="custom"]');
+      if (matched === 'custom') {
+        if (!customOpt) {
+          customOpt = document.createElement('option');
+          customOpt.value = 'custom';
+          presetSel.appendChild(customOpt);
+        }
+        customOpt.textContent = 'Custom (silent <= ' + Math.round((1 - Number(c.lowThreshold)) * 100) + '% uncertain / low ' + c.lowThreshold + ', alert >= ' + c.highThreshold + ')';
+        presetSel.value = 'custom';
+      } else {
+        if (customOpt) customOpt.remove();
+        presetSel.value = matched;
+      }
+    } else if (presetSel) {
+      presetSel.value = matched;
+    }
+    if (customEl) {
+      if (untouchedDefaults) {
+        customEl.classList.remove('hidden');
+        customEl.textContent = 'Cautious cutoffs (silent >= 95%, alert >= 90%) will apply when you turn Stage 1 on.';
+      } else if (matched === 'custom') {
+        customEl.classList.remove('hidden');
+        customEl.textContent = 'Custom thresholds set via the API (lowThreshold=' + c.lowThreshold + ', highThreshold=' + c.highThreshold + ') are kept until you pick a preset above.';
+      } else {
+        customEl.classList.add('hidden');
+      }
+    }
+    const lockedFields = Array.isArray(metaState?.lockedCascadeFields) ? new Set(metaState.lockedCascadeFields) : null;
+    const lockAll = Boolean(metaState?.cascadeLocked && (!lockedFields || lockedFields.size === 0));
+    const isFieldLocked = (...keys) => lockAll || Boolean(lockedFields && keys.some((k) => lockedFields.has(k)));
+    if (lockedEl) lockedEl.classList.toggle('hidden', !metaState?.cascadeLocked);
+    if (el('cascadeEnabled')) el('cascadeEnabled').disabled = isFieldLocked('enabled');
+    if (el('cascadePreset')) el('cascadePreset').disabled = isFieldLocked('lowThreshold', 'highThreshold');
+    if (el('cascadeProvider')) el('cascadeProvider').disabled = isFieldLocked('decisionProvider');
+    if (el('cascadeBaseUrl')) el('cascadeBaseUrl').disabled = isFieldLocked('decisionBaseUrl');
+    if (el('cascadeModel')) el('cascadeModel').disabled = isFieldLocked('decisionModel');
+    if (el('cascadeApiKey')) el('cascadeApiKey').disabled = isFieldLocked('decisionApiKey');
+  };
+
+  const loadCascadeFields = (c) => {
+    cascadeState = c && typeof c === 'object'
+      ? { ...c }
+      : { enabled: false, lowThreshold: 0.3, highThreshold: 0.75, escalateCategories: [], decisionProvider: 'local-decision', decisionModel: 'heuristic-v1', decisionBaseUrl: '', decisionApiKey: '', decisionApiKeyOrigin: '' };
+    cascadeDirty = false;
+    cascadeLoadedUntouchedDefault = isLegacyDefaultCascade(cascadeState);
+    if (el('cascadeEnabled')) el('cascadeEnabled').checked = Boolean(cascadeState.enabled);
+    if (el('cascadeBaseUrl')) el('cascadeBaseUrl').value = cascadeState.decisionBaseUrl || '';
+    if (el('cascadeModel')) el('cascadeModel').value = cascadeState.decisionProvider === 'system-one' ? (cascadeState.decisionModel || 'opendecider-nano') : '';
+    if (el('cascadeApiKey')) el('cascadeApiKey').value = cascadeState.decisionApiKey || '';
+    updateCascadeNotes();
+  };
+
   const populateSettings = (s) => {
     isPopulating = true;
     el('settingsArea').classList.remove('hidden');
@@ -600,8 +737,10 @@ export const settingsClientScript = `
     }
     metaState.savedAiProvider = s.aiProvider || 'cloudflare';
     metaState.savedAiModels = s.aiModels || '';
+    metaState.savedCascadeEnabled = Boolean(s.cascade?.enabled);
     updateUrlDisplays();
     loadAiFields(s);
+    loadCascadeFields(s.cascade);
     el('aiGatewayId').value = s.aiGatewayId || '';
     el('aiTemperature').value = s.aiTemperature ?? 0.1;
     if (el('aiFailureMode')) el('aiFailureMode').value = s.aiFailureMode || 'retry';
@@ -641,6 +780,7 @@ export const settingsClientScript = `
     setSaveStatus('All changes saved');
     updateQuickStart();
     updateAiDetectionUi();
+    if (typeof updatePreviewCallEstimate === 'function') updatePreviewCallEstimate();
   };
 
   const buildSettingsPayload = () => ({
@@ -662,6 +802,7 @@ export const settingsClientScript = `
     defaultSound: el('defaultSound').value,
     preferPromptProfile: typeof resolvePreferPromptProfileForSave === 'function' ? resolvePreferPromptProfileForSave() : el('preferPromptProfile').checked,
     promptProfile: typeof resolveProfileForSave === 'function' ? resolveProfileForSave() : readPromptProfile(),
+    ...(cascadeDirty && cascadeState ? { cascade: { ...cascadeState } } : {}),
     rules: {
       alwaysUrgentSenders: el('alwaysUrgentSenders').value,
       neverUrgentSenders: el('neverUrgentSenders').value,
@@ -713,6 +854,10 @@ export const settingsClientScript = `
     if (res.data?.settings) {
       metaState.savedAiProvider = res.data.settings.aiProvider || metaState.savedAiProvider || 'cloudflare';
       metaState.savedAiModels = res.data.settings.aiModels || '';
+      if (res.data.settings.cascade && typeof res.data.settings.cascade === 'object') {
+        metaState.savedCascadeEnabled = Boolean(res.data.settings.cascade.enabled);
+        loadCascadeFields(res.data.settings.cascade);
+      }
       if (typeof updatePreviewCallEstimate === 'function') updatePreviewCallEstimate();
     }
     if (res.data?._meta && 'aiModelStatus' in res.data._meta) {
@@ -721,6 +866,7 @@ export const settingsClientScript = `
     }
     aiProviderDirty = false;
     aiModelsDirty = false;
+    cascadeDirty = false;
     isDirty = false;
     setSaveStatus('All changes saved ✓', 'ok');
     showResult('testResults', 'All settings saved successfully', true);
@@ -813,6 +959,108 @@ export const settingsClientScript = `
   el('aiBaseUrl').oninput = () => { updateBaseUrlWarning(); markDirty(); };
   el('aiModels').oninput = () => { aiModelsDirty = true; if (typeof renderOrderedModels === 'function') renderOrderedModels(); updateModelsHint(); updateRetiredNote(); markDirty(); };
   el('aiProvider').onchange = () => { updateProviderFields(true); markDirty(); };
+  if (el('cascadeEnabled')) {
+    el('cascadeEnabled').onchange = () => {
+      const nextEnabled = Boolean(el('cascadeEnabled').checked);
+      if (!cascadeState) cascadeState = { enabled: false, lowThreshold: 0.3, highThreshold: 0.75, escalateCategories: [], decisionProvider: 'local-decision', decisionModel: 'heuristic-v1' };
+      if (nextEnabled && cascadeLoadedUntouchedDefault && isLegacyDefaultCascade(cascadeState)) {
+        const cautious = getCascadePresets().cautious;
+        cascadeState = {
+          ...cascadeState,
+          enabled: true,
+          decisionProvider: 'cloudflare',
+          decisionModel: '@cf/cloudflare/clef-flash',
+          lowThreshold: cautious.lowThreshold,
+          highThreshold: cautious.highThreshold
+        };
+        cascadeLoadedUntouchedDefault = false;
+      } else {
+        cascadeState = { ...cascadeState, enabled: nextEnabled };
+      }
+      cascadeDirty = true;
+      updateCascadeNotes();
+      if (typeof updatePreviewCallEstimate === 'function') updatePreviewCallEstimate();
+      markDirty();
+    };
+  }
+  if (el('cascadePreset')) {
+    el('cascadePreset').onchange = () => {
+      const chosen = el('cascadePreset').value;
+      const preset = getCascadePresets()[chosen];
+      if (!preset) return;
+      const switchFromDefault = cascadeLoadedUntouchedDefault && isLegacyDefaultCascade(cascadeState);
+      cascadeState = {
+        ...(cascadeState || { enabled: false, escalateCategories: [], decisionProvider: 'cloudflare', decisionModel: '@cf/cloudflare/clef-flash' }),
+        lowThreshold: preset.lowThreshold,
+        highThreshold: preset.highThreshold,
+        ...(switchFromDefault ? { decisionProvider: 'cloudflare', decisionModel: '@cf/cloudflare/clef-flash' } : {})
+      };
+      cascadeLoadedUntouchedDefault = false;
+      cascadeDirty = true;
+      updateCascadeNotes();
+      markDirty();
+    };
+  }
+  if (el('cascadeProvider')) {
+    el('cascadeProvider').onchange = () => {
+      const raw = el('cascadeProvider').value;
+      const chosen = raw === 'system-one' ? 'system-one' : (raw === 'local-decision' ? 'local-decision' : 'cloudflare');
+      const prev = cascadeState || {};
+      const shouldApplyCautious = chosen !== 'local-decision' && (prev.decisionProvider || 'local-decision') === 'local-decision' && isUntouchedLegacyThresholds(prev);
+      const cautious = getCascadePresets().cautious;
+      cascadeState = {
+        ...prev,
+        decisionProvider: chosen,
+        decisionModel: chosen === 'system-one'
+          ? (el('cascadeModel')?.value.trim() || 'opendecider-nano')
+          : (chosen === 'local-decision' ? 'heuristic-v1' : '@cf/cloudflare/clef-flash'),
+        ...(shouldApplyCautious ? { lowThreshold: cautious.lowThreshold, highThreshold: cautious.highThreshold } : {})
+      };
+      cascadeLoadedUntouchedDefault = false;
+      if (chosen === 'system-one' && el('cascadeModel') && !el('cascadeModel').value.trim()) {
+        el('cascadeModel').value = 'opendecider-nano';
+      }
+      cascadeDirty = true;
+      updateCascadeNotes();
+      markDirty();
+    };
+  }
+  if (el('cascadeBaseUrl')) {
+    el('cascadeBaseUrl').oninput = () => {
+      const nextUrl = el('cascadeBaseUrl').value.trim();
+      const prevUrl = String(cascadeState?.decisionBaseUrl || '').trim();
+      const sameOrigin = (() => {
+        try { return new URL(nextUrl).origin === new URL(prevUrl).origin; } catch { return false; }
+      })();
+      cascadeState = {
+        ...(cascadeState || {}),
+        decisionProvider: 'system-one',
+        decisionBaseUrl: nextUrl,
+        ...(sameOrigin ? {} : { decisionApiKey: '', decisionApiKeyOrigin: '' })
+      };
+      if (!sameOrigin && el('cascadeApiKey') && el('cascadeApiKey').value) {
+        el('cascadeApiKey').value = '';
+      }
+      cascadeDirty = true;
+      updateCascadeNotes();
+      markDirty();
+    };
+  }
+  if (el('cascadeModel')) {
+    el('cascadeModel').oninput = () => {
+      cascadeState = { ...(cascadeState || {}), decisionProvider: 'system-one', decisionModel: el('cascadeModel').value.trim() || 'opendecider-nano' };
+      cascadeDirty = true;
+      updateCascadeNotes();
+      markDirty();
+    };
+  }
+  if (el('cascadeApiKey')) {
+    el('cascadeApiKey').oninput = () => {
+      cascadeState = { ...(cascadeState || {}), decisionProvider: 'system-one', decisionApiKey: el('cascadeApiKey').value };
+      cascadeDirty = true;
+      markDirty();
+    };
+  }
   el('useDefaultModels').onclick = () => {
     const p = providerCatalog.find((item) => item.id === el('aiProvider').value);
     el('aiModels').value = '';

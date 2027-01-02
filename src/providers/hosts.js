@@ -28,6 +28,10 @@ export function resolveOpenAIBaseUrl(env, baseUrl) {
   return String(baseUrl || "").trim() || String(env?.OPENAI_BASE_URL || "").trim() || DEFAULT_BASE_URLS.openai;
 }
 
+export function httpUrlOrigin(url) {
+  return parseHttpUrl(url)?.origin || UNKNOWN_KEY_ORIGIN;
+}
+
 export function openAIKeyOrigin(env, baseUrl) {
-  return parseHttpUrl(resolveOpenAIBaseUrl(env, baseUrl))?.origin || UNKNOWN_KEY_ORIGIN;
+  return httpUrlOrigin(resolveOpenAIBaseUrl(env, baseUrl));
 }

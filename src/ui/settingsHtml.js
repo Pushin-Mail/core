@@ -387,6 +387,50 @@ export const settingsHtml = `<!DOCTYPE html>
       <div id="previewBoxesResults"></div>
     </section>
 
+    <section class="section" id="stage1Section">
+      <h2>Skip the LLM for clear emails</h2>
+      <div class="hint">Off by default. Uses a fast Stage 1 decision model before your LLM. Decisions from this model have <strong>no AI summary</strong> — alerts show the email text instead.</div>
+      <label class="inline-check"><input type="checkbox" id="cascadeEnabled"> Skip the LLM for clear emails</label>
+      <div class="row" style="margin-top:8px;">
+        <div>
+          <label for="cascadeProvider">Decision model source:</label>
+          <select id="cascadeProvider">
+            <option value="local-decision">Local keyword classifier (built-in)</option>
+            <option value="cloudflare">Cloudflare Workers AI (@cf/cloudflare/clef-flash)</option>
+            <option value="system-one">Self-hosted System One server (POST /v1/systemone)</option>
+          </select>
+        </div>
+        <div>
+          <label for="cascadePreset">Confidence preset:</label>
+          <select id="cascadePreset">
+            <option value="cautious">Cautious (silent &gt;= 95%, alert &gt;= 90%)</option>
+            <option value="balanced">Balanced (silent &gt;= 92%, alert &gt;= 85%)</option>
+            <option value="aggressive">Aggressive (silent &gt;= 88%, alert &gt;= 78%)</option>
+          </select>
+          <div class="hint">Checked with Clef-flash on a small sample. Other decision models may save less or make more mistakes.</div>
+        </div>
+      </div>
+      <div id="cascadeServerFields" class="hidden">
+        <div class="row">
+          <div>
+            <label for="cascadeBaseUrl">Decision Server URL:</label>
+            <input type="text" id="cascadeBaseUrl" placeholder="http://127.0.0.1:8011">
+          </div>
+          <div>
+            <label for="cascadeModel">Decision Model:</label>
+            <input type="text" id="cascadeModel" placeholder="opendecider-nano">
+          </div>
+        </div>
+        <div id="cascadeBaseUrlWarning" class="test-result warn hidden"></div>
+        <label for="cascadeApiKey">Decision Server API Key (optional for localhost/private addresses):</label>
+        <input type="password" id="cascadeApiKey" placeholder="Required for public HTTPS servers">
+        <div class="hint">Servers do not give equal results (for example, Ollama&apos;s <code>/v1/systemone</code> builds a different prompt than OpenDecider). A saved key is only sent to the host it was saved for.</div>
+      </div>
+      <div class="hint" id="cascadeDestinationNote">When enabled, email text is sent to Cloudflare Workers AI (@cf/cloudflare/clef-flash). Uncertain emails and errors go to your configured LLM.</div>
+      <div class="hint hidden" id="cascadeCustomNote"></div>
+      <div class="test-result warn hidden" id="cascadeLockedNote">Your organization locks these Stage 1 settings. Changes here will not override the organization policy.</div>
+    </section>
+
     <section class="section" id="targetsSection">
       <h2>Notification Targets</h2>
       <div id="targetsEmpty" class="empty-state hidden">No notification targets added yet. Use a Quick Start pill above or click Add Target.</div>

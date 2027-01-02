@@ -1,6 +1,12 @@
-import { DEFAULT_PROMPT_PROFILE, projectProfileForDecisionModel } from "../core/prompt-profile.js";
+import { DEFAULT_PROMPT_PROFILE, getActiveBoxCategories, isBoxProfile, projectProfileForDecisionModel } from "../core/prompt-profile.js";
 import { parseFiniteNumber } from "../core/envelope.js";
 import { getErrorMessage } from "../core/errors.js";
+
+export const CASCADE_PRESETS = Object.freeze({
+  cautious: Object.freeze({ lowThreshold: 0.05, highThreshold: 0.9 }),
+  balanced: Object.freeze({ lowThreshold: 0.08, highThreshold: 0.85 }),
+  aggressive: Object.freeze({ lowThreshold: 0.12, highThreshold: 0.78 })
+});
 
 const DEFAULT_URGENT_TERM_GROUPS = [
   ["urgent", "urgently"],
@@ -71,12 +77,52 @@ function isGenericDecisionLabel(label) {
 function isKnownDecisionLabel(decision, profile) {
   if (!decision || typeof decision !== "object") return false;
   const projected = projectProfileForDecisionModel(profile);
+  const hasSystemOneScore = parseFiniteNumber(decision.urgent_score) !== null;
   const categoryId = typeof decision.category_id === "string" ? decision.category_id.trim() : "";
+  if (categoryId === "none" && hasSystemOneScore && isBoxProfile(profile)) return true;
   if (categoryId && !projected.labels.includes(categoryId)) return false;
   const label = typeof decision.label === "string" ? decision.label.trim() : "";
   if (!label) return false;
+  if (label === "none" && hasSystemOneScore && isBoxProfile(profile)) return true;
   if (projected.labels.includes(label)) return true;
   return isGenericDecisionLabel(label);
+}
+
+function getSystemOneEscalationReason(decision, profile, categoryId, score, urgentScore, lowThreshold, highThreshold) {
+  const silentMinConfidence = 1 - lowThreshold;
+  if (isBoxProfile(profile) && categoryId) {
+    const { inclusions, exclusions, lockedExclusions } = getActiveBoxCategories(profile);
+    const isInclusion = inclusions.some((c) => c.id === categoryId);
+    const isExclusion = exclusions.some((c) => c.id === categoryId) || categoryId === "dont_notify";
+    const isNeither = categoryId === "none";
+    if (!isInclusion && !isExclusion && !isNeither) {
+      return `unknown_category:${categoryId}`;
+    }
+    if (!isNeither && score <= lowThreshold) {
+      return "box_low_confidence";
+    }
+    if (isNeither || isExclusion) {
+      return (urgentScore <= lowThreshold && score >= silentMinConfidence) ? null : "uncertain_confidence";
+    }
+    if (urgentScore < highThreshold || score < highThreshold) {
+      return "uncertain_confidence";
+    }
+    if (lockedExclusions.length > 0) {
+      return "org_locked_exclusion_check";
+    }
+    return null;
+  }
+  if (categoryId) {
+    const projected = projectProfileForDecisionModel(profile);
+    if (!projected.labels.includes(categoryId)) {
+      return `unknown_category:${categoryId}`;
+    }
+    if (projected.exclusions.includes(categoryId)) {
+      return (urgentScore <= lowThreshold && score >= silentMinConfidence) ? null : "uncertain_confidence";
+    }
+    return (urgentScore >= highThreshold && score >= highThreshold) ? null : "uncertain_confidence";
+  }
+  return (urgentScore <= lowThreshold || urgentScore >= highThreshold) ? null : "uncertain_confidence";
 }
 
 export function getDecisionEscalationReason(decision, profile, lowThreshold, highThreshold, escalatedSet) {
@@ -86,6 +132,10 @@ export function getDecisionEscalationReason(decision, profile, lowThreshold, hig
     ? decision.category_id.trim()
     : null;
   if (categoryId && escalatedSet.has(categoryId)) return `escalated_category:${categoryId}`;
+  const urgentScore = parseFiniteNumber(decision?.urgent_score);
+  if (urgentScore !== null) {
+    return getSystemOneEscalationReason(decision, profile, categoryId, score, urgentScore, lowThreshold, highThreshold);
+  }
   const label = typeof decision.label === "string" ? decision.label.trim() : "";
   if (label !== "AMBIGUOUS" && !isKnownDecisionLabel(decision, profile)) {
     return label ? `unknown_category:${label}` : "unknown_category";

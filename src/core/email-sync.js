@@ -390,6 +390,7 @@ export async function previewEmailBoxes(source, env, deps = {}) {
   const overriddenBySourceProfile = Boolean(isPlainObject(source?.promptProfileOverride));
   const configuredModels = getConfiguredModels(env, effectiveSettings);
   const modelCount = Math.max(1, configuredModels.length);
+  const cascadeEnabled = Boolean(effectiveSettings.cascade?.enabled);
   const triageFn = deps.triageFn || triageEnvelope;
   const usedSamples = !source;
   let envelopes;
@@ -435,7 +436,9 @@ export async function previewEmailBoxes(source, env, deps = {}) {
         categoryId: result.category_id,
         unmatched: Boolean(result._meta?.unmatched),
         reason: resolvePreviewReason(result),
-        source: result._meta?.source || "ai"
+        source: result._meta?.source || "ai",
+        model: result._meta?.model || "",
+        escalated: Boolean(result._meta?.cascade?.escalated)
       });
     } catch (err) {
       emails.push({
@@ -447,13 +450,15 @@ export async function previewEmailBoxes(source, env, deps = {}) {
       });
     }
   }
+  const decisionCallCap = cascadeEnabled ? envelopes.length : 0;
   return {
     sourceId: source ? source.id : null,
     usedSamples,
     maxEmails: PREVIEW_MAX_EMAILS,
     emailCount: envelopes.length,
     modelCount,
-    aiCallCap: envelopes.length * modelCount,
+    decisionCallCap,
+    aiCallCap: envelopes.length * modelCount + decisionCallCap,
     overriddenBySourceProfile,
     count: emails.length,
     emails
