@@ -4,7 +4,7 @@ Cross-repo contract between `@pushin-mail/core` and `Pushin-Mail-mobile`. For co
 
 ## Status
 
-`conformance/` JSON vectors and [test/conformance.test.js](../../test/conformance.test.js) are implemented in this repository. The push encryption format, the `/mobile/*` pairing routes, `GET /alerts`, and the `mobile-e2ee` and `unifiedpush` notifiers are implemented; see [http-api.md](../user/http-api.md) for the routes. The `/settings` pairing screen, alert history in Durable Objects, localized alert fields, and the configuration handoff are planned.
+`conformance/` JSON vectors and [test/conformance.test.js](../../test/conformance.test.js) are implemented in this repository. The push encryption format, the `/mobile/*` pairing routes, the `/settings` pairing screen, `GET /alerts`, and the `mobile-e2ee` and `unifiedpush` notifiers are implemented; see [http-api.md](../user/http-api.md) for the routes. Alert history in Durable Objects, localized alert fields, and the configuration handoff are planned.
 
 ## Cross-repo conformance fixtures (`conformance/`)
 
@@ -50,7 +50,8 @@ The server does not know the phone's language, so the encrypted payload carries 
 - **If the claim response is lost,** neither token is usable by the phone. Start a new pairing.
 - **Device token scope:** Claim or update its own pairing, and read `/alerts` once claimed. Nothing else, including `/settings`.
 - **Stale reads:** On Cloudflare KV a new token can return `401` from another location for about a minute after a claim. Retry before treating the phone as unpaired.
-- **QR payload:** An admin `POST /mobile/pair` returns a short-lived, single-use pairing payload, which the planned `/settings` screen will show as a QR code: `{ "v": 1, "type": "pairing", "serverUrl": "<https-origin>", "deviceId": "<id>", "apiToken": "<per-device-token>", "e2eeKey": "<base64-32-bytes>", "pushEndpointHint?": "<url>" }`, where `apiToken` is a dedicated revocable per-device token (distinct from `ADMIN_TOKEN` / `INGEST_TOKEN`, including env-pinned tokens).
+- **QR payload:** An admin `POST /mobile/pair` returns a short-lived, single-use pairing payload, which `/settings` shows as a QR code holding exactly that JSON (UTF-8 byte mode, error correction level M): `{ "v": 1, "type": "pairing", "serverUrl": "<https-origin>", "deviceId": "<id>", "apiToken": "<per-device-token>", "e2eeKey": "<base64-32-bytes>", "pushEndpointHint?": "<url>" }`, where `apiToken` is a dedicated revocable per-device token (distinct from `ADMIN_TOKEN` / `INGEST_TOKEN`, including env-pinned tokens).
+- **The payload has no expiry field.** `/settings` counts down from just before its request, so its code disappears no later than the server stops accepting it. Mobile learns that a code expired from the `401`.
 - **Secret isolation:** Store per-device `e2eeKey` entries in `SecretVault` ([secret-vault.js](../../src/core/secret-vault.js)), outside settings JSON. `"e2eeKey"` is in `FORBIDDEN_EXPORT_KEYS` in `secret-vault.js` so `sanitizeSettingsForExport()` already strips it from `/settings` and `/settings/export` automatically.
 - **Revocation:** Deleting a device stops push dispatch and invalidates its per-device `apiToken`. On Cloudflare KV, other locations can keep accepting both for about a minute.
 
