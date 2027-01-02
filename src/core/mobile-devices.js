@@ -9,6 +9,8 @@ const MAX_ENDPOINT_BYTES = 1000;
 const MAX_NAME_LENGTH = 80;
 const DEVICE_ID_PATTERN = /^dev_[a-f0-9]{32}$/;
 const DEVICE_TOKEN_PATTERN = /^pmd_[a-f0-9]{64}$/;
+const CONNECTION_TYPES = ["unifiedpush", "mobile-e2ee"];
+const NTFY_TOPIC_PATH = /^\/[-_A-Za-z0-9]{1,64}$/;
 const isPlainObject = (value) => Boolean(value && typeof value === "object" && !Array.isArray(value));
 
 const deviceListKey = (tenant) => tenantScopeKey(tenant, "mobile-devices");
@@ -75,6 +77,17 @@ export function normalizePushEndpoint(value, field = "pushEndpoint") {
   }
   return parsed.href;
 }
+
+export const isNtfyTopicUrl = (endpoint) => NTFY_TOPIC_PATH.test(new URL(endpoint).pathname);
+
+function describeConnection(type, pushEndpoint) {
+  if (!CONNECTION_TYPES.includes(type) || (type === "mobile-e2ee" && !isNtfyTopicUrl(pushEndpoint))) return null;
+  return { type, pushEndpoint };
+}
+
+const readConnectionType = ({ connection, pushEndpoint }) => (
+  connection?.pushEndpoint === pushEndpoint && describeConnection(connection?.type, pushEndpoint)?.type || null
+);
 
 export function isDeviceToken(token) {
   return typeof token === "string" && DEVICE_TOKEN_PATTERN.test(token);
@@ -191,7 +204,8 @@ export async function registerMobileDevice(env, device, input) {
     if (!record || record.tokenHash !== tokenHash || isInactive(record, Date.now())) {
       throw mobileError("Unauthorized", 401, "device_token_invalid");
     }
-    const next = { ...record, pushEndpoint, name: normalizeDeviceName(input.name) || record.name };
+    const connection = describeConnection(input.connectionType, pushEndpoint);
+    const next = { ...record, pushEndpoint, connection, name: normalizeDeviceName(input.name) || record.name };
     if (record.status !== "pending") {
       await store.putJson(deviceKey(tenant, deviceId), next);
       return { deviceId, status: "claimed" };
@@ -230,7 +244,8 @@ export async function listMobileDevices(env, tenantInput) {
     createdAt: record.createdAt,
     claimedAt: record.claimedAt,
     expiresAt: record.expiresAt ? new Date(record.expiresAt).toISOString() : null,
-    pushHost: record.pushEndpoint ? new URL(record.pushEndpoint).host : null
+    pushHost: record.pushEndpoint ? new URL(record.pushEndpoint).host : null,
+    connectionType: readConnectionType(record)
   }] : []));
 }
 
@@ -254,5 +269,6 @@ export async function resolveMobilePushTarget(env, deviceId, tenantInput) {
   const record = await readDevice(store, tenant, deviceId);
   if (!record || record.status !== "claimed" || !record.pushEndpoint) return null;
   const secret = await vault.getSecret(vaultScope(tenant, deviceId));
-  return typeof secret?.e2eeKey === "string" ? { deviceId, pushEndpoint: record.pushEndpoint, e2eeKey: secret.e2eeKey } : null;
+  if (typeof secret?.e2eeKey !== "string") return null;
+  return { deviceId, pushEndpoint: record.pushEndpoint, connectionType: readConnectionType(record), e2eeKey: secret.e2eeKey };
 }

@@ -185,7 +185,7 @@ Configure rules, quiet hours, and targets directly in `/settings` (live field de
 - **Telegram:** Message your bot (created via [@BotFather](https://t.me/BotFather)) once, then click **Detect Chat ID** in `/settings` (or call `POST /test/telegram/chats`) to populate `chatId`.
 - **ntfy ([ntfy.sh](https://ntfy.sh)):** On `ntfy.sh`, anyone who knows an unreserved topic name can read its alerts and send fake ones, and the server can read them too. For sensitive email, use a [private ntfy server](#private-ntfy-server). Unauthenticated publishes from Cloudflare Workers share egress IPs and can hit `ntfy.sh`'s daily quota (`42908`). Configure a Bearer token, use a self-hosted/alternate `server`, or choose [Pushover](https://pushover.net)/Telegram. When a token or password is set, the server must use `https://` (except on `localhost`); otherwise alerts are not sent.
 
-- **Paired phone (UnifiedPush or built-in connection):** These channels send encrypted alerts to the companion app, so the push server sees only scrambled text, its size, and when it was sent. [Pair a phone](#pair-a-phone) first, then pick it in `/settings`. Choose **UnifiedPush** when the phone has a UnifiedPush app, or the built-in connection when it registered an ntfy topic. If a test says the push address has expired, open the app on the phone so it can register a new one. Removing a phone stops its alerts.
+- **Paired phone (UnifiedPush or built-in connection):** These channels send encrypted alerts to the companion app, so the push server sees only scrambled text, its size, and when it was sent. [Pair a phone](#pair-a-phone) first, then pick it in `/settings`. Current versions of the app tell the server which connection they use, and alerts go through that one whichever of the two channels you picked. For an older app, choose **UnifiedPush** when the phone has a UnifiedPush app, or the built-in connection when it does not. If a test says the push address has expired, open the app on the phone so it can register a new one. Removing a phone stops its alerts.
 
 ### Private ntfy server
 
@@ -219,8 +219,10 @@ Pairing connects the Pushin Mail app on your phone to your server. You need to o
 
 1. In `/settings`, under **Mobile devices**, click **Pair a Phone**.
 2. Scan the QR code with the Pushin Mail app. The code works once and expires after 10 minutes. If it expires, click **Pair a Phone** again.
-3. When the phone appears as **Paired**, add it as a notification channel. Choose **Add with UnifiedPush** if the phone uses a UnifiedPush app, or **Add with built-in connection** if it does not. A paired phone gets no alerts until you do this.
+3. When the phone appears as **Paired**, click **Add as notification channel**. A paired phone gets no alerts until you do this. If you see two buttons instead, the server does not know how the phone connects, usually because its app is an older version. Choose **Add with UnifiedPush** if the phone uses a UnifiedPush app, or **Add with built-in connection** if it does not.
 4. Click **Save All Settings**, then **Test** on the new channel.
+
+If the phone later switches between a UnifiedPush app and the built-in connection, its alerts follow automatically. You do not need to change the channel.
 
 Keep the QR code private. After the phone is paired, the code no longer gives access to your server, but it still shows the key that encrypts that phone's alerts. If someone else saw or photographed it, remove the phone and pair it again.
 
