@@ -81,7 +81,7 @@ function detectFailureType(err, message, status, provider) {
   if (
     status === 402
     || /insufficient[_\s]quota|credit balance is too low|no credit|out of credits|unified billing|payment required|insufficient funds|cannot afford|balance.*low/i.test(lower)
-    || (status === 429 && /exceeded your current quota/i.test(lower) && !/resource_exhausted|quota metric/i.test(lower))
+    || (status === 429 && provider !== "gemini" && /exceeded your current quota/i.test(lower) && !/resource_exhausted|quota exceeded for (?:quota )?metric/i.test(lower))
     || (status !== 429 && /\bbilling\b/i.test(lower))
   ) {
     return "no_credit";
@@ -171,7 +171,12 @@ export function extractSafeErrorDetail(rawText, status, secrets = [], maxLength 
   try {
     const parsed = JSON.parse(text);
     const msg = parsed?.error?.message ?? parsed?.message ?? (typeof parsed?.error === "string" ? parsed.error : "");
-    if (typeof msg === "string" && msg.trim()) candidate = msg.trim();
+    const statusCodeText = typeof parsed?.error?.status === "string" ? parsed.error.status.trim() : "";
+    if (typeof msg === "string" && msg.trim()) {
+      candidate = statusCodeText && !msg.includes(statusCodeText) ? `${statusCodeText}: ${msg.trim()}` : msg.trim();
+    } else if (statusCodeText) {
+      candidate = statusCodeText;
+    }
   } catch {
     if (!/<(!doctype|html|head|body|script)/i.test(text)) {
       candidate = text;

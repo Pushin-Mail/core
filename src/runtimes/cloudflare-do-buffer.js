@@ -9,25 +9,30 @@ import { triageEnvelope } from "../core/triage.js";
 import { getErrorMessage, isAlertedError } from "../core/errors.js";
 import { recordAiFailure } from "../core/ai-outage.js";
 
-async function reportDoFailure(env, dispatchFn, sender, subject, err, tenant) {
-  const settings = await getSettings(env, tenant);
-  if (settings.notifyOnError === false) return;
+const DO_MESSAGE_ALERT_WINDOW_MS = 24 * 60 * 60 * 1000;
+
+async function reportDoFailure(env, dispatchFn, conv, sender, subject, err, nowMs) {
+  const settings = await getSettings(env, conv.tenant);
+  if (settings.notifyOnError === false) return { alerted: false, transitioned: false };
   if (err && typeof err === "object" && "code" in err && err.code === "ai_unavailable") {
-    await recordAiFailure(env, err, settings, {
-      tenant,
+    const skipMessageAlert = nowMs - Date.parse(conv.aiMessageAlertSentAt || "") < DO_MESSAGE_ALERT_WINDOW_MS;
+    return recordAiFailure(env, err, settings, {
+      tenant: conv.tenant,
+      now: nowMs,
       sourceLabel: sender,
       subject,
       willRetry: true,
+      skipMessageAlert,
       dispatchNotifications: dispatchFn
     });
-    return;
   }
   await dispatchFn(env, {
     title: "Email Triage Failed",
     message: `Failed to triage message from ${sender} ("${String(subject || "").slice(0, 40)}").\nError: ${String(err?.message || err).slice(0, 150)}`,
     sound: "falling",
     priority: 0
-  }, { tenant });
+  }, { tenant: conv.tenant });
+  return { alerted: true, transitioned: false };
 }
 
 function emptyDoState(tenant, envelope) {
@@ -133,8 +138,12 @@ export function createDurableObjectBufferClass(deps = {}) {
         if (typeof this.state.storage.setAlarm === "function") await this.state.storage.setAlarm(latest.nextFlushAt);
         let alerted = false;
         try {
-          await reportDoFailure(this.env, dispatchFn, latest.conversation?.name || "chat", reason, err, latest.tenant);
-          alerted = true;
+          const outcome = await reportDoFailure(this.env, dispatchFn, latest, latest.conversation?.name || "chat", reason, err, currentMs);
+          alerted = Boolean(outcome?.alerted);
+          if (alerted && !outcome?.state && err && typeof err === "object" && "code" in err && err.code === "ai_unavailable") {
+            latest.aiMessageAlertSentAt = new Date(currentMs).toISOString();
+            await this.saveConv(latest);
+          }
         } catch (alertErr) {
           console.error("DO failure alert failed:", alertErr);
         }

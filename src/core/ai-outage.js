@@ -123,8 +123,7 @@ export async function recordAiFailure(env, err, settings, options = {}) {
     }
   }
 
-  const alerted = await dispatchFailureAlert();
-  const nextState = {
+  const stagedState = {
     active: true,
     provider: failure.provider,
     type: failure.type,
@@ -132,12 +131,18 @@ export async function recordAiFailure(env, err, settings, options = {}) {
     detail: failure.detail,
     retryable: Boolean(failure.retryable),
     startedAt: (existing && typeof existing === "object" && existing.startedAt) || nowIso,
-    alertSentAt: alerted ? nowIso : null,
+    alertSentAt: null,
     lastAlertAttemptAt: nowIso,
     mode
   };
 
   if (store) {
+    await store.putJson(key, stagedState).catch(() => void 0);
+  }
+
+  const alerted = await dispatchFailureAlert();
+  const nextState = alerted ? { ...stagedState, alertSentAt: nowIso } : stagedState;
+  if (alerted && store) {
     await store.putJson(key, nextState).catch(() => void 0);
   }
 

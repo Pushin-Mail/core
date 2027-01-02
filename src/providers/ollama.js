@@ -33,10 +33,12 @@ export function resolveOllamaBaseUrl(env, baseUrl) {
   if (fromEnvUrl) return fromEnvUrl;
   const fromEnvHost = String(env?.OLLAMA_HOST || "").trim();
   if (fromEnvHost) {
-    const withScheme = /^https?:\/\//i.test(fromEnvHost) ? fromEnvHost : `http://${fromEnvHost}`;
+    if (/^https?:\/\//i.test(fromEnvHost)) return fromEnvHost.replace(/\/+$/, "");
+    const withScheme = `http://${fromEnvHost}`;
     try {
       const parsed = new URL(withScheme);
-      if (!parsed.port) parsed.port = "11434";
+      if (parsed.port || /:\d+(?:\/|$)/.test(fromEnvHost)) return withScheme.replace(/\/+$/, "");
+      parsed.port = "11434";
       return parsed.toString().replace(/\/+$/, "");
     } catch {
       return withScheme;

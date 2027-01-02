@@ -149,7 +149,7 @@ test("long outage produces one alert across multiple messages, no extra writes, 
   assert.match(alerts[0].title, /AI Provider Error/i);
   assert.equal(alerts[0].message.includes("sk-long-secret-key"), false);
   const writesAfterFirst = writes.length;
-  assert.equal(writesAfterFirst, 1);
+  assert.equal(writesAfterFirst, 2);
 
   for (let i = 0; i < 5; i++) {
     const repeat = await recordAiFailure(env, err1, settings, { tenant, dispatchNotifications: dispatch });
@@ -386,6 +386,57 @@ test("buffered chat DO routes ai_unavailable through outage tracking across alar
   assert.equal(alerts.length, 1);
   assert.match(alerts[0].title, /AI Provider Error/i);
   assert.ok(await getAiOutageState(env, tenant));
+
+  const badOutAlerts = [];
+  const badOutData = new Map();
+  const badOutState = {
+    storage: {
+      get: async (k) => badOutData.get(k),
+      put: async (k, v) => badOutData.set(k, v),
+      delete: async (k) => badOutData.delete(k),
+      setAlarm: async () => {},
+      deleteAlarm: async () => {}
+    }
+  };
+  const badOutErr = Object.assign(new Error("All models failed: Invalid JSON output"), {
+    code: "ai_unavailable",
+    provider: "openai",
+    aiFailure: classifyAiError(new Error("Invalid JSON output: garbage"), { provider: "openai" })
+  });
+  const BadOutDo = createDurableObjectBufferClass({
+    triageFn: async () => { throw badOutErr; },
+    dispatchNotifications: async (_e, payload) => { badOutAlerts.push(payload); return { total: 1, sent: 1, failed: 0, skipped: 0, results: [] }; }
+  });
+  const badOutInstance = new BadOutDo(badOutState, { SETTINGS_STORE: createMemoryStore() });
+  badOutData.set("conv", {
+    tenant, accountId: "a1", source: { kind: "chat", provider: "slack" },
+    conversation: { id: "c2", type: "group", name: "Dev" },
+    pending: [{ messageId: "m2", bodyText: "hi", source: { kind: "chat", provider: "slack" } }],
+    context: [], recentArrivalTimes: [], firstPendingAt: Date.now(), nextFlushAt: null, lastAlertedAt: null, lastAlertPriority: null
+  });
+  await assert.rejects(() => badOutInstance.flushPending("alarm"));
+  await assert.rejects(() => badOutInstance.flushPending("alarm"));
+  await assert.rejects(() => badOutInstance.flushPending("alarm"));
+  assert.equal(badOutAlerts.length, 1);
+});
+
+test("concurrent outage failures send one alert even with a slow notifier", async () => {
+  const store = createMemoryStore();
+  const env = { SETTINGS_STORE: store };
+  const settings = { aiProvider: "openai", notifyOnError: true };
+  const aiErr = Object.assign(new Error("503 down"), { code: "ai_unavailable", provider: "openai" });
+  const alerts = [];
+  const slowDispatch = async (_e, payload) => {
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    alerts.push(payload);
+    return { total: 1, sent: 1, failed: 0, skipped: 0, results: [] };
+  };
+  await Promise.all([
+    recordAiFailure(env, aiErr, settings, { tenant, dispatchNotifications: slowDispatch }),
+    new Promise((resolve) => setTimeout(resolve, 15)).then(() => recordAiFailure(env, aiErr, settings, { tenant, dispatchNotifications: slowDispatch }))
+  ]);
+  assert.equal(alerts.length, 1);
+  assert.ok((await getAiOutageState(env, tenant))?.alertSentAt);
 });
 
 test("redact runs before truncation, tightens numeric/billing classification, and retries undelivered outage alerts", async () => {
@@ -393,10 +444,15 @@ test("redact runs before truncation, tightens numeric/billing classification, an
   const err = buildProviderHttpError("OpenAI-compatible", 400, `${"x".repeat(385)}${secret}`, [secret]);
   assert.equal(err.message.includes(secret.slice(0, 12)), false);
 
-  const gem429 = classifyAiError(
-    Object.assign(new Error("RESOURCE_EXHAUSTED: Quota exceeded for quota metric, check plan and billing details"), { statusCode: 429 }),
-    { provider: "gemini" }
-  );
+  const gem429Body = JSON.stringify({
+    error: {
+      code: 429,
+      status: "RESOURCE_EXHAUSTED",
+      message: "You exceeded your current quota, please check your plan and billing details. Quota exceeded for metric: generativelanguage.googleapis.com/generate_content_free_tier_requests"
+    }
+  });
+  const gem429Err = buildProviderHttpError("Gemini", 429, gem429Body, []);
+  const gem429 = classifyAiError(gem429Err, { provider: "gemini" });
   assert.equal(gem429.type, "rate_limited");
 
   const maxTok = classifyAiError(
