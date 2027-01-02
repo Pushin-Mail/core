@@ -10,6 +10,7 @@ import { sendWebhook } from "./webhook.js";
 import { sendLocalMobile } from "./local-mobile.js";
 import { sendApns } from "./apns.js";
 import { sendFcm } from "./fcm.js";
+import { sendMobileE2ee, sendUnifiedPush } from "./mobile-push.js";
 
 export const NOTIFIER_REGISTRY = {
   ntfy: {
@@ -152,6 +153,20 @@ export const NOTIFIER_REGISTRY = {
       { key: "channelId", label: "Android Channel ID", placeholder: "triage-alerts" }
     ],
     send: sendFcm
+  },
+  unifiedpush: {
+    type: "unifiedpush",
+    label: "Pushin Mail app (UnifiedPush, encrypted)",
+    defaultPayload: { title: "Test Notification", message: "This is a test notification from email triage.", priority: 1 },
+    fields: [{ key: "deviceId", label: "Paired phone", required: true, type: "mobile-device" }],
+    send: sendUnifiedPush
+  },
+  "mobile-e2ee": {
+    type: "mobile-e2ee",
+    label: "Pushin Mail app (built-in connection, encrypted)",
+    defaultPayload: { title: "Test Notification", message: "This is a test notification from email triage.", priority: 1 },
+    fields: [{ key: "deviceId", label: "Paired phone", required: true, type: "mobile-device" }],
+    send: sendMobileE2ee
   }
 };
 
@@ -166,22 +181,22 @@ export function listNotifierSchemas() {
   return Object.values(NOTIFIER_REGISTRY).map(({ send: _send, defaultPayload: _dp, ...schema }) => schema);
 }
 
-export async function sendToTarget(target, payload) {
+export async function sendToTarget(target, payload, context = {}) {
   if (!target || typeof target !== "object" || Array.isArray(target)) {
     throw new Error("Notification target must be an object");
   }
   const notifier = getNotifier(target.type);
   const { type: _type, ...config } = target;
-  return notifier.send(config, payload);
+  return notifier.send(config, payload, context);
 }
 
-export async function sendTestToTarget(target) {
+export async function sendTestToTarget(target, context = {}) {
   if (!target || typeof target !== "object" || Array.isArray(target)) {
     throw new Error("Notification target must be an object");
   }
   const notifier = getNotifier(target.type);
   const { type: _type, ...config } = target;
-  return notifier.send(config, notifier.defaultPayload);
+  return notifier.send(config, notifier.defaultPayload, context);
 }
 
 export {
@@ -197,5 +212,7 @@ export {
   sendWebhook,
   sendLocalMobile,
   sendApns,
-  sendFcm
+  sendFcm,
+  sendUnifiedPush,
+  sendMobileE2ee
 };

@@ -9,8 +9,21 @@ function resolveKvPutOptions(options) {
   return undefined;
 }
 
+async function listKvKeys(kv, prefix) {
+  const keys = [];
+  let cursor;
+  do {
+    const page = await kv.list({ prefix, ...(cursor ? { cursor } : {}) });
+    keys.push(...page.keys.map((key) => key.name));
+    cursor = page.list_complete ? "" : page.cursor;
+  } while (cursor);
+  return keys;
+}
+
 export function createKvStore(kv) {
   return {
+    limitedWrites: true,
+    ...(typeof kv.list === "function" ? { listKeys: (prefix) => listKvKeys(kv, prefix) } : {}),
     async getJson(key) {
       return kv.get(key, "json");
     },

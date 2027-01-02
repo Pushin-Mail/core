@@ -40,7 +40,9 @@ export const settingsUiHelpers = `
     gotify: ['Point Server URL and App Token at your self-hosted ', { label: 'Gotify', href: 'https://gotify.net' }, ' server.'],
     pushbullet: ['Create an Access Token under ', { label: 'Pushbullet Account Settings', href: 'https://www.pushbullet.com/#settings/account' }, '.'],
     apns: ['Generate an ES256 provider key in ', { label: 'Apple Developer Keys', href: 'https://developer.apple.com/account/resources/authkeys/list' }, '.'],
-    fcm: ['Find your Project ID and credentials in the ', { label: 'Firebase Console', href: 'https://console.firebase.google.com' }, '.']
+    fcm: ['Find your Project ID and credentials in the ', { label: 'Firebase Console', href: 'https://console.firebase.google.com' }, '.'],
+    unifiedpush: ['Sends encrypted alerts to a paired phone through its ', { label: 'UnifiedPush', href: 'https://unifiedpush.org' }, ' app. The push server cannot read them.'],
+    'mobile-e2ee': ['Sends encrypted alerts to a paired phone over the Pushin Mail app\\'s own connection. Use this when the phone has no UnifiedPush app.']
   };
 
   const PROVIDER_GUIDES = {

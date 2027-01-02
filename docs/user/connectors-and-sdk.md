@@ -9,7 +9,7 @@ Embed `@pushin-mail/core` in Node.js, serverless runtimes, or mobile companion a
 | `@pushin-mail/core` | Root export bundling core, providers, notifiers, connectors, and `handleRequest` |
 | `@pushin-mail/core/core` | Envelopes, rules, prompt profiles, conversation buffer, sync stores, secret vault, org policy, auth provider helpers, and triage engine |
 | `@pushin-mail/core/providers` | AI provider catalog, LLM invokers, and Stage 1 local decision classifier / cascade |
-| `@pushin-mail/core/notifiers` | All 12 notification channel adapters and Telegram chat discovery |
+| `@pushin-mail/core/notifiers` | All 14 notification channel adapters and Telegram chat discovery |
 | `@pushin-mail/core/connectors` | Official-API email, chat, and event connectors, OAuth token helper, connector runner, and webhook relay |
 | `@pushin-mail/core/app` | Shared Web `Request` / `Response` router (`handleRequest`) |
 | `@pushin-mail/core/server` | Node.js HTTP server adapter (`createNodeHandler`, `startNodeServer`, `createFileStore`) |

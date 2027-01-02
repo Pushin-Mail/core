@@ -526,7 +526,7 @@ async function runSourceSync(inputSource, env, deps, sync) {
       let claimedByDispatch = false;
       const dispatchOnce = async (dispatchEnv, payload, options) => {
         if (!scope) return dispatch(dispatchEnv, payload, options);
-        if (await dedupeStore.checkAndMark(scope, DEDUPE_TTL_MS).catch(() => false)) return { total: 0, sent: 0, failed: 0, skipped: 0, results: [] };
+        if (await dedupeStore.checkAndMark(scope, DEDUPE_TTL_MS).catch(() => false)) return { total: 0, sent: 0, failed: 0, skipped: 0, results: [], cancelled: true };
         claimedByDispatch = true;
         return dispatch(dispatchEnv, payload, options);
       };

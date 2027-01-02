@@ -47,6 +47,8 @@ body:
         - discord
         - slack
         - webhook
+        - unifiedpush
+        - mobile-e2ee
         - N/A
     validations:
       required: false

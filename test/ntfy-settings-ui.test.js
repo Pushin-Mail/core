@@ -179,3 +179,26 @@ test("saving is blocked while a private ntfy card has no server", async () => {
   assert.equal(await saveAllSettings({}), true);
   assert.equal(requests.length, 1);
 });
+
+test("the phone picker lists claimed phones by name and keeps a removed phone visible", () => {
+  const render = (devices, value) => {
+    const document = { createElement: (tag) => Object.assign(makeNode(), { tag }), createTextNode: (text) => ({ textContent: text, children: [] }) };
+    const wrap = new Function("document", "mobileDevices", `${settingsTargetScript}\nreturn buildFieldInput;`)(document, devices)(
+      { key: "deviceId", label: "Paired phone", required: true, type: "mobile-device" }, value, "unifiedpush"
+    );
+    const select = wrap.children[1];
+    assert.equal(select.tag, "select");
+    return { value: select.value, options: select.children.map((option) => [option.value, option.textContent]) };
+  };
+  const devices = [
+    { deviceId: "dev_aaaaaaaa", name: "Work phone", status: "claimed" },
+    { deviceId: "dev_bbbbbbbb", name: "", status: "claimed" },
+    { deviceId: "dev_cccccccc", name: "Unfinished", status: "pending" }
+  ];
+  assert.deepEqual(render(devices, "dev_aaaaaaaa"), {
+    value: "dev_aaaaaaaa", options: [["", "Choose a phone"], ["dev_aaaaaaaa", "Work phone"], ["dev_bbbbbbbb", "Phone bbbbbb"]]
+  });
+  assert.deepEqual(render([], "dev_gone0000"), {
+    value: "dev_gone0000", options: [["", "No paired phones yet"], ["dev_gone0000", "Phone no longer paired"]]
+  });
+});

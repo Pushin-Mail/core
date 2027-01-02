@@ -211,7 +211,7 @@ export async function handleTestRoute(request, env) {
       return jsonResponse({ status: "error", message: "Target payload with type is required" }, 400);
     }
     try {
-      const result = await sendTestToTarget(target);
+      const result = await sendTestToTarget(target, { env, tenant });
       return jsonResponse({ status: "sent", message: "Test notification sent successfully", result });
     } catch (err) {
       return jsonResponse({ status: "error", message: getErrorMessage(err) }, 502);
@@ -226,7 +226,7 @@ export async function handleTestRoute(request, env) {
       return jsonResponse({ targetId, status: "error", message: `Target not found: ${targetId}` }, 404);
     }
     try {
-      const result = await sendTestToTarget(target);
+      const result = await sendTestToTarget(target, { env, tenant });
       return jsonResponse({ targetId: target.id || targetId, status: "sent", message: "Test notification sent successfully", result });
     } catch (err) {
       return jsonResponse({ targetId: target.id || targetId, status: "error", message: getErrorMessage(err) }, 502);

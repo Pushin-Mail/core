@@ -12,7 +12,16 @@ export function createDenoKvStore(kv, options = {}) {
     return Number.isFinite(ttl) && ttl > 0 ? Math.max(1000, Math.ceil(ttl) * 1000) : undefined;
   };
 
+  const listKeys = async (keyPrefix) => {
+    const keys = [];
+    for await (const entry of kv.list({ start: keyOf(keyPrefix), end: keyOf(`${keyPrefix}\uffff`) })) {
+      keys.push(String(entry.key.at(-1)));
+    }
+    return keys;
+  };
+
   return {
+    ...(typeof kv.list === "function" ? { listKeys } : {}),
     async getJson(key) {
       const entry = await kv.get(keyOf(key));
       if (entry?.value === null || entry?.value === undefined) return null;

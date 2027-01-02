@@ -27,5 +27,9 @@ export declare function getNotificationTargets(env: Env, tenant?: Partial<Tenant
 export declare function dispatchNotifications(
   env: Env,
   payload: NotificationPayload,
-  options?: { tenant?: Partial<TenantContext> | string; targets?: NotificationTarget[] }
+  options?: {
+    tenant?: Partial<TenantContext> | string;
+    targets?: NotificationTarget[];
+    beforeSend?: () => Promise<Partial<NotificationPayload>>;
+  }
 ): Promise<DispatchResult>;

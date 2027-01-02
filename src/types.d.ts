@@ -5,6 +5,40 @@ export interface StateStore {
   putText: (key: string, value: string, options?: { expirationTtl?: number }) => Promise<void>;
   delete: (key: string) => Promise<void>;
   close?: () => void;
+  listKeys?: (prefix: string) => Promise<string[]>;
+  limitedWrites?: boolean;
+  alertHistory?: AlertHistoryBackend;
+  db?: SqlDatabaseLike;
+}
+
+export interface AlertRecord {
+  type: "alert";
+  alertId: string;
+  sentAt: string;
+  sourceKind: string;
+  title: string;
+  subtitle: string;
+  body: string;
+  summary: string;
+  reason: string;
+  accountType: string;
+  priority: number;
+  categoryId: string | null;
+  quietHoursOverride: boolean;
+  isUrgent: boolean;
+  summarized: boolean;
+  groupKey: string | null;
+  conversationId: string | null;
+  collapseId: string | null;
+  suppressed: boolean;
+  suppressedReason: "not_urgent" | "quiet_hours" | "cooldown" | "hook" | null;
+}
+
+export interface AlertHistoryBackend {
+  add: (scope: string, entry: AlertRecord) => Promise<void>;
+  prune: (scope: string, keep: number) => Promise<void>;
+  list: (scope: string, after: string, limit: number) => Promise<{ entries: AlertRecord[]; next: string | null }>;
+  get: (scope: string, id: string) => Promise<AlertRecord | null>;
 }
 
 export interface SqlDatabaseLike {
@@ -93,6 +127,13 @@ export interface NotificationPayload {
   groupKey?: string;
   conversationId?: string;
   sourceKind?: string;
+  subtitle?: string;
+  collapseId?: string;
+  isUrgent?: boolean;
+  quietHoursOverride?: boolean;
+  alertId?: string;
+  sentAt?: string;
+  alertStored?: boolean;
 }
 
 export interface NotificationDispatchItem {
@@ -108,6 +149,7 @@ export interface DispatchResult {
   failed: number;
   skipped: number;
   results: NotificationDispatchItem[];
+  cancelled?: boolean;
 }
 
 export interface ParsedEmail {
@@ -140,6 +182,7 @@ export interface TriageSettings {
   sensitivity: string;
   maxBodyLength: number;
   notifyOnError: boolean;
+  alertHistory?: "auto" | "sent" | "all" | "off";
   summarize: boolean;
   includeReason: boolean;
   includeAccountType: boolean;
@@ -393,7 +436,7 @@ export interface RunTriageOptions {
   decisionTimeoutMs?: number;
   invokeModel?: (env: Env, model: string, prompt: string, options?: Record<string, any>) => Promise<any>;
   listModels?: (config: Record<string, any>) => Promise<Record<string, any>>;
-  dispatchNotifications?: (env: Env, payload: NotificationPayload, options?: { tenant?: TenantContext; targets?: NotificationTarget[] }) => Promise<DispatchResult>;
+  dispatchNotifications?: (env: Env, payload: NotificationPayload, options?: { tenant?: TenantContext; targets?: NotificationTarget[]; beforeSend?: () => Promise<Partial<NotificationPayload>> }) => Promise<DispatchResult>;
   dispatchSystemNotifications?: (env: Env, payload: NotificationPayload, options?: { tenant?: TenantContext; targets?: NotificationTarget[] }) => Promise<DispatchResult>;
 }
 
