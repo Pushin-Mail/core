@@ -167,7 +167,7 @@ export const settingsMobileDevicesScript = `
     if (res.status === 403) {
       if (!await refreshPhones()) return 'The server refused this request. Reload the page and sign in again.';
       return canManagePhones
-        ? 'The server refused this request. If it runs behind an HTTPS proxy, open Token & Session, enter your ADMIN_TOKEN, click Load Settings, and try again.'
+        ? 'The server refused this request. If it runs on Node.js or Docker behind an HTTPS proxy, set PUBLIC_URL to ' + window.location.origin + ' on the server and restart it.'
         : 'Only an organization admin can pair or remove phones.';
     }
     if (res.data.code === 'store_required') return 'This server has no storage set up, so it cannot remember phones.';

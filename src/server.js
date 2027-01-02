@@ -3,6 +3,7 @@ import { readFileSync, writeFileSync, existsSync, mkdirSync } from "node:fs";
 import { dirname } from "node:path";
 import { handleRequest } from "./app.js";
 import { createMemoryStore } from "./core/store.js";
+import { createPublicUrlHandler } from "./runtimes/node-public-url.js";
 
 function concatBytes(chunks) {
   const arrays = chunks.map((c) => (c instanceof Uint8Array ? c : new TextEncoder().encode(String(c))));
@@ -61,6 +62,7 @@ export function createNodeHandler(env = {}, options = {}) {
     ...env
   };
   const getHandler = typeof options?.getHandler === "function" ? options.getHandler : () => handleRequest;
+  const handleAtPublicUrl = createPublicUrlHandler((request, requestEnv) => getHandler()(request, requestEnv));
 
   return async (req, res) => {
     const host = req.headers.host || "localhost";
@@ -75,8 +77,7 @@ export function createNodeHandler(env = {}, options = {}) {
       body: req.method !== "GET" && req.method !== "HEAD" ? body : undefined
     });
 
-    const activeHandler = getHandler();
-    const response = await activeHandler(request, runtimeEnv);
+    const response = await handleAtPublicUrl(request, runtimeEnv);
     res.statusCode = response.status;
     response.headers.forEach((value, key) => res.setHeader(key, value));
     res.end(new Uint8Array(await response.arrayBuffer()));
