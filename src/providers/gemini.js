@@ -11,9 +11,10 @@ export async function invokeGemini(env, model, prompt, options = {}) {
   const baseUrl = (options.baseUrl || "https://generativelanguage.googleapis.com/v1beta").replace(/\/$/, "");
   const cleanModel = model.replace(/^models\//, "");
   const endpoint = `${baseUrl}/models/${encodeURIComponent(cleanModel)}:generateContent?key=${encodeURIComponent(apiKey)}`;
+  const fetchFn = typeof options.fetch === "function" ? options.fetch : globalThis.fetch;
 
   return withAiTimeout(resolveAiTimeoutMs(options.timeoutMs, baseUrl), async (signal) => {
-    const res = await fetch(endpoint, {
+    const res = await fetchFn(endpoint, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({

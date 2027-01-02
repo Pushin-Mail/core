@@ -469,22 +469,28 @@ async function runSourceSync(inputSource, env, deps, sync) {
         provider: aiFailure.provider,
         aiFailure: aiFailure.aiFailure
       });
+      const messageAlertSuppressed = nowMs - Date.parse(source.aiAlertSentAt || "") < ONE_DAY_MS;
       const outcome = await recordAiFailure(env, failureError, effectiveSettings, {
         tenant,
         now: nowMs,
         sourceLabel: source.label,
         willRetry,
+        skipMessageAlert: messageAlertSuppressed,
         dispatchNotifications: dispatch
       });
       if (outcome.alerted) patch.aiAlertSentAt = nowIso;
     } else if (aiSucceeded) {
-      await recordAiRecovery(env, effectiveSettings.aiProvider || env?.AI_PROVIDER || "cloudflare", effectiveSettings, {
+      const recovered = await recordAiRecovery(env, effectiveSettings.aiProvider || env?.AI_PROVIDER || "cloudflare", effectiveSettings, {
         tenant,
         now: nowMs,
         dispatchNotifications: dispatch
       });
       if (hasAiState) {
-        Object.assign(patch, { aiFailingSince: null, aiLastFailureAt: null, aiAlertSentAt: null });
+        Object.assign(patch, {
+          aiFailingSince: null,
+          aiLastFailureAt: null,
+          ...((recovered.transitioned || !(nowMs - Date.parse(source.aiAlertSentAt || "") < ONE_DAY_MS)) ? { aiAlertSentAt: null } : {})
+        });
       }
     }
     const keepAiError = Boolean(aiFailure) || (!aiSucceeded && hasAiState);

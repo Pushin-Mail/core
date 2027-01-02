@@ -53,6 +53,8 @@ test("detection follows priority order: AI_PROVIDER > Workers AI > env key > loc
   const fromOllama = await detectInitialAiProvider({ UPDATE_RUNTIME: "node" }, { probeLocal: true });
   assert.equal(fromOllama.provider, "ollama");
   assert.equal(fromOllama.source, "local_ollama");
+  assert.equal(fromOllama.configured, false);
+  assert.match(fromOllama.label, /select and save/i);
   assert.deepEqual(fromOllama.models, ["llama3.2:latest"]);
   assert.equal(fetchCount, 1);
 
@@ -123,6 +125,7 @@ test("/test/ai/detect requires admin auth, probes local Ollama only when unconfi
   assert.equal(probeHits, 1);
   assert.equal(detected.detection.source, "local_ollama");
   assert.equal(detected.detection.provider, "ollama");
+  assert.equal(detected.detection.configured, false);
 
   await saveSettings(env, { aiProvider: "openai" });
   const saved = await (await handleRequest(new Request("https://ex.com/test/ai/detect", {

@@ -23,7 +23,13 @@ export async function notifyFailure(env, sender, subject, err, tenant) {
   if (settings.notifyOnError === false) return;
 
   if (err && typeof err === "object" && "code" in err && err.code === "ai_unavailable") {
-    await recordAiFailure(env, err, settings, { tenant, dispatchNotifications });
+    await recordAiFailure(env, err, settings, {
+      tenant,
+      sourceLabel: sender,
+      subject,
+      willRetry: false,
+      dispatchNotifications
+    });
     return;
   }
 

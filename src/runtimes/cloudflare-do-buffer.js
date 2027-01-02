@@ -7,16 +7,27 @@ import { resolveStore } from "../core/store.js";
 import { createStoreBackedDedupeStore } from "../core/sync-stores.js";
 import { triageEnvelope } from "../core/triage.js";
 import { getErrorMessage, isAlertedError } from "../core/errors.js";
+import { recordAiFailure } from "../core/ai-outage.js";
 
-async function reportDoFailure(env, dispatchFn, sender, subject, err) {
-  const settings = await getSettings(env);
+async function reportDoFailure(env, dispatchFn, sender, subject, err, tenant) {
+  const settings = await getSettings(env, tenant);
   if (settings.notifyOnError === false) return;
+  if (err && typeof err === "object" && "code" in err && err.code === "ai_unavailable") {
+    await recordAiFailure(env, err, settings, {
+      tenant,
+      sourceLabel: sender,
+      subject,
+      willRetry: true,
+      dispatchNotifications: dispatchFn
+    });
+    return;
+  }
   await dispatchFn(env, {
     title: "Email Triage Failed",
     message: `Failed to triage message from ${sender} ("${String(subject || "").slice(0, 40)}").\nError: ${String(err?.message || err).slice(0, 150)}`,
     sound: "falling",
     priority: 0
-  });
+  }, { tenant });
 }
 
 function emptyDoState(tenant, envelope) {
@@ -122,7 +133,7 @@ export function createDurableObjectBufferClass(deps = {}) {
         if (typeof this.state.storage.setAlarm === "function") await this.state.storage.setAlarm(latest.nextFlushAt);
         let alerted = false;
         try {
-          await reportDoFailure(this.env, dispatchFn, latest.conversation?.name || "chat", reason, err);
+          await reportDoFailure(this.env, dispatchFn, latest.conversation?.name || "chat", reason, err, latest.tenant);
           alerted = true;
         } catch (alertErr) {
           console.error("DO failure alert failed:", alertErr);

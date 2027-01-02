@@ -38,8 +38,9 @@ export async function invokeOpenAI(env, model, prompt, options = {}) {
   }
 
   const endpoint = baseUrl.endsWith("/chat/completions") ? baseUrl : `${baseUrl}/chat/completions`;
+  const fetchFn = typeof options.fetch === "function" ? options.fetch : globalThis.fetch;
   return withAiTimeout(resolveAiTimeoutMs(options.timeoutMs, baseUrl), async (signal) => {
-    let res = await fetch(endpoint, {
+    let res = await fetchFn(endpoint, {
       method: "POST",
       headers,
       body: JSON.stringify({ ...baseBody, response_format: { type: "json_object" } }),
@@ -50,7 +51,7 @@ export async function invokeOpenAI(env, model, prompt, options = {}) {
       const errText = await res.text();
       if (signal.aborted) throw new Error("Request aborted");
       if (errText.includes("response_format")) {
-        res = await fetch(endpoint, {
+        res = await fetchFn(endpoint, {
           method: "POST",
           headers,
           body: JSON.stringify(baseBody),

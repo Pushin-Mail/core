@@ -10,6 +10,8 @@ import { notifyFailure } from "../src/routes/inbound.js";
 import { syncEmailSource } from "../src/core/email-sync.js";
 import { listEmailSources, upsertEmailSource } from "../src/core/email-sources.js";
 import { createDeferrableCursorStore, createStoreBackedSyncCursorStore } from "../src/core/sync-stores.js";
+import { createDurableObjectBufferClass } from "../src/runtimes/cloudflare-do-buffer.js";
+import { buildProviderHttpError } from "../src/providers/errors.js";
 
 const realFetch = globalThis.fetch;
 afterEach(() => {
@@ -290,4 +292,132 @@ test("mailbox sync in rules_only mode advances cursor and sends outage then reco
   await sync();
   assert.equal(alerts.length, 2);
   assert.match(alerts[1].title, /AI Provider Recovered/i);
+});
+
+test("alternating invalid_output and good responses do not open ai-outage or emit alert pairs", async () => {
+  const store = createMemoryStore();
+  const env = { SETTINGS_STORE: store };
+  await upsertEmailSource(env, { id: "s1", connectorType: "imap", label: "Work", email: "a@example.com" }, tenant);
+  const persisted = createStoreBackedSyncCursorStore(store);
+  const cursors = createDeferrableCursorStore(persisted);
+  const scope = { tenant, provider: "imap", accountId: "s1" };
+  await persisted.setCursor(scope, { lastUid: 0 });
+  const mail = [];
+  const connector = {
+    cursorStage: cursors,
+    async syncNew() {
+      const { lastUid } = await cursors.getCursor(scope);
+      const envelopes = mail.slice(lastUid);
+      await cursors.setCursor(scope, { lastUid: mail.length });
+      return { envelopes };
+    }
+  };
+  const settings = { aiProvider: "openai", aiModels: "m", aiApiKey: "sk-alt-test-1234", notifyOnError: true };
+  const alerts = [];
+  const sync = async (idx, good) => {
+    mail.push({ kind: "email", messageId: `<${idx}@x>`, subject: `m${idx}`, bodyText: "b", sender: { address: "x@example.com" }, source: { kind: "email", provider: "imap" } });
+    globalThis.fetch = async () => new Response(JSON.stringify({ choices: [{ message: { content: good ? verdict : "not json" } }] }));
+    const [source] = await listEmailSources(env, tenant);
+    return syncEmailSource(source, env, { connector, settings, dispatchNotifications: async (_e, payload) => { alerts.push(payload); return { total: 1, sent: 1, failed: 0, skipped: 0, results: [] }; } });
+  };
+  await sync(1, false);
+  await sync(2, true);
+  await sync(3, false);
+  await sync(4, true);
+  await sync(5, false);
+  await sync(6, true);
+  assert.equal(await getAiOutageState(env, tenant), null);
+  assert.equal(alerts.length, 1);
+  assert.doesNotMatch(alerts[0].title, /Recovered/i);
+});
+
+test("inbound notifyFailure never promises automatic retry and includes sender and subject", async () => {
+  const store = createMemoryStore({
+    settings: {
+      aiProvider: "openai",
+      notifyOnError: true,
+      notificationTargets: [{ id: "t1", type: "ntfy", topic: "inbound-outage", enabled: true }]
+    }
+  });
+  const env = { SETTINGS_STORE: store };
+  const sent = [];
+  globalThis.fetch = async (_url, init) => {
+    sent.push(String(init?.body || ""));
+    return new Response(JSON.stringify({ ok: true }));
+  };
+  const aiErr = Object.assign(new Error("All models failed: 503"), { code: "ai_unavailable", provider: "openai", retryable: true });
+  await notifyFailure(env, "boss@example.com", "Urgent Contract", aiErr, tenant);
+  assert.equal(sent.length, 1);
+  assert.match(sent[0], /boss@example\.com/);
+  assert.match(sent[0], /Urgent Contract/);
+  assert.match(sent[0], /not processed|resent/i);
+  assert.doesNotMatch(sent[0], /retried automatically/i);
+});
+
+test("buffered chat DO routes ai_unavailable through outage tracking across alarm retries", async () => {
+  const memStore = createMemoryStore();
+  const env = { SETTINGS_STORE: memStore };
+  const alerts = [];
+  const data = new Map();
+  const state = {
+    storage: {
+      get: async (k) => data.get(k),
+      put: async (k, v) => data.set(k, v),
+      delete: async (k) => data.delete(k),
+      setAlarm: async () => {},
+      deleteAlarm: async () => {}
+    }
+  };
+  const aiErr = Object.assign(new Error("All models failed: 503"), { code: "ai_unavailable", provider: "openai", retryable: true });
+  const DoClass = createDurableObjectBufferClass({
+    triageFn: async () => { throw aiErr; },
+    dispatchNotifications: async (_e, payload) => { alerts.push(payload); return { total: 1, sent: 1, failed: 0, skipped: 0, results: [] }; }
+  });
+  const instance = new DoClass(state, env);
+  data.set("conv", {
+    tenant, accountId: "a1", source: { kind: "chat", provider: "slack" },
+    conversation: { id: "c1", type: "group", name: "Ops" },
+    pending: [{ messageId: "m1", bodyText: "hi", source: { kind: "chat", provider: "slack" } }],
+    context: [], recentArrivalTimes: [], firstPendingAt: Date.now(), nextFlushAt: null, lastAlertedAt: null, lastAlertPriority: null
+  });
+  await assert.rejects(() => instance.flushPending("alarm"));
+  await assert.rejects(() => instance.flushPending("alarm"));
+  await assert.rejects(() => instance.flushPending("alarm"));
+  assert.equal(alerts.length, 1);
+  assert.match(alerts[0].title, /AI Provider Error/i);
+  assert.ok(await getAiOutageState(env, tenant));
+});
+
+test("redact runs before truncation, tightens numeric/billing classification, and retries undelivered outage alerts", async () => {
+  const secret = "unprefixedLongSecretValueCrossingThe400CharBoundary123456";
+  const err = buildProviderHttpError("OpenAI-compatible", 400, `${"x".repeat(385)}${secret}`, [secret]);
+  assert.equal(err.message.includes(secret.slice(0, 12)), false);
+
+  const gem429 = classifyAiError(
+    Object.assign(new Error("RESOURCE_EXHAUSTED: Quota exceeded for quota metric, check plan and billing details"), { statusCode: 429 }),
+    { provider: "gemini" }
+  );
+  assert.equal(gem429.type, "rate_limited");
+
+  const maxTok = classifyAiError(
+    Object.assign(new Error("max_tokens must be <= 10000"), { statusCode: 400 }),
+    { provider: "openai" }
+  );
+  assert.equal(maxTok.type, "unknown");
+
+  const store = createMemoryStore();
+  const env = { SETTINGS_STORE: store };
+  const settings = { aiProvider: "openai", notifyOnError: true };
+  const aiErr = Object.assign(new Error("503 down"), { code: "ai_unavailable", provider: "openai" });
+  const failed = await recordAiFailure(env, aiErr, settings, {
+    tenant, now: 1000, dispatchNotifications: async () => ({ total: 1, sent: 0, failed: 1, skipped: 0, results: [] })
+  });
+  assert.equal(failed.alerted, false);
+  assert.equal((await getAiOutageState(env, tenant))?.alertSentAt, null);
+
+  const retried = await recordAiFailure(env, aiErr, settings, {
+    tenant, now: 1000 + 61 * 60 * 1000, dispatchNotifications: async () => ({ total: 1, sent: 1, failed: 0, skipped: 0, results: [] })
+  });
+  assert.equal(retried.alerted, true);
+  assert.ok((await getAiOutageState(env, tenant))?.alertSentAt);
 });

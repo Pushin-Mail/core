@@ -10,6 +10,7 @@ export async function invokeAnthropic(env, model, prompt, options = {}) {
 
   const baseUrl = (options.baseUrl || "https://api.anthropic.com/v1").replace(/\/$/, "");
   const endpoint = `${baseUrl}/messages`;
+  const fetchFn = typeof options.fetch === "function" ? options.fetch : globalThis.fetch;
   const tuning = isLegacyClaudeModel(model)
     ? {
       max_tokens: Number(options.maxTokens) || 512,
@@ -17,7 +18,7 @@ export async function invokeAnthropic(env, model, prompt, options = {}) {
     }
     : { max_tokens: Number(options.maxTokens) || 4096, output_config: { effort: "low" } };
   return withAiTimeout(resolveAiTimeoutMs(options.timeoutMs, baseUrl), async (signal) => {
-    const res = await fetch(endpoint, {
+    const res = await fetchFn(endpoint, {
       method: "POST",
       headers: {
         "Content-Type": "application/json",

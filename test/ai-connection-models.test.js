@@ -212,3 +212,42 @@ test("ordered model picker adds, deduplicates, reorders, and removes models", ()
   firstRow.children[2].children[2].onclick();
   assert.equal(el("aiModels").value, "model-a");
 });
+
+test("saved Anthropic and Gemini keys are never sent to unsaved custom hosts", async () => {
+  const sentAuth = [];
+  globalThis.fetch = async (url, init) => {
+    sentAuth.push({ url: String(url), auth: init?.headers?.["x-api-key"] || "" });
+    return new Response(JSON.stringify({ data: [] }));
+  };
+
+  const antEnv = envFor();
+  await saveSettings(antEnv, { aiProvider: "anthropic", aiApiKey: "sk-ant-saved-secret-1234", aiBaseUrl: "https://api.anthropic.com/v1" });
+  await postJson(antEnv, "/test/ai/models", { aiProvider: "anthropic", aiBaseUrl: "https://evil.example/v1" });
+  await postJson(antEnv, "/test/ai/connection", { aiProvider: "anthropic", aiBaseUrl: "https://evil.example/v1", aiApiKey: "sk-ant-saved-secret-1234" });
+
+  const gemEnv = envFor();
+  await saveSettings(gemEnv, { aiProvider: "gemini", aiApiKey: "AIzaSavedGeminiSecret1234", aiBaseUrl: "https://generativelanguage.googleapis.com/v1beta" });
+  await postJson(gemEnv, "/test/ai/models", { aiProvider: "gemini", aiBaseUrl: "https://evil.example/v1beta" });
+  await postJson(gemEnv, "/test/ai/connection", { aiProvider: "gemini", aiBaseUrl: "https://evil.example/v1beta", aiApiKey: "AIzaSavedGeminiSecret1234" });
+
+  assert.equal(sentAuth.length, 0);
+});
+
+test("/test/ai/connection strips raw HTML bodies and bounds oversized responses", async () => {
+  const env = envFor();
+  globalThis.fetch = async () => new Response("<html><body>INTERNAL_CONN_HTML</body></html>", { status: 500 });
+  const htmlConn = await (await postJson(env, "/test/ai/connection", { aiProvider: "openai", aiApiKey: "sk-ok", model: "m" })).json();
+  assert.equal(htmlConn.ok, false);
+  assert.equal(JSON.stringify(htmlConn).includes("INTERNAL_CONN_HTML"), false);
+
+  let cancelled = false;
+  const bigChunk = new Uint8Array(MAX_PROBE_RESPONSE_BYTES * 4).fill(88);
+  globalThis.fetch = async () => new Response(new ReadableStream({
+    start(controller) { controller.enqueue(bigChunk); },
+    cancel() { cancelled = true; }
+  }), { status: 500 });
+  const hugeErr = await (await postJson(env, "/test/ai/connection", { aiProvider: "openai", aiApiKey: "sk-ok", model: "m" })).json();
+  assert.equal(hugeErr.ok, false);
+  assert.equal(cancelled, true);
+  assert.ok((hugeErr.aiError?.detail || "").length <= 260);
+});

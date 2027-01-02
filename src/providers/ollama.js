@@ -33,7 +33,14 @@ export function resolveOllamaBaseUrl(env, baseUrl) {
   if (fromEnvUrl) return fromEnvUrl;
   const fromEnvHost = String(env?.OLLAMA_HOST || "").trim();
   if (fromEnvHost) {
-    return /^https?:\/\//i.test(fromEnvHost) ? fromEnvHost : `http://${fromEnvHost}`;
+    const withScheme = /^https?:\/\//i.test(fromEnvHost) ? fromEnvHost : `http://${fromEnvHost}`;
+    try {
+      const parsed = new URL(withScheme);
+      if (!parsed.port) parsed.port = "11434";
+      return parsed.toString().replace(/\/+$/, "");
+    } catch {
+      return withScheme;
+    }
   }
   return DEFAULT_BASE_URLS.ollama;
 }

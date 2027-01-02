@@ -122,13 +122,19 @@ export function resolveUnsavedAiConfig(body, savedSettings, env) {
   const hasIncomingKey = typeof input.aiApiKey === "string" && input.aiApiKey.trim().length > 0;
   const incomingKey = hasIncomingKey ? input.aiApiKey.trim() : "";
   const incomingOwner = typeof input.aiApiKeyProvider === "string" ? input.aiApiKeyProvider.trim().toLowerCase() : "";
-  const savedOrigin = String(saved.aiApiKeyOrigin || (savedKey && savedOwner === "openai" ? openAIKeyOrigin(env, saved.aiBaseUrl) : "")).trim();
+  const savedOrigin = isOriginBound(rawProvider)
+    ? String(saved.aiApiKeyOrigin || (savedKey && savedOwner === "openai" ? openAIKeyOrigin(env, saved.aiBaseUrl) : "")).trim()
+    : (savedKey && savedOwner === rawProvider
+      ? getUrlOrigin(saved.aiBaseUrl || (Object.prototype.hasOwnProperty.call(DEFAULT_BASE_URLS, rawProvider) ? DEFAULT_BASE_URLS[rawProvider] : ""))
+      : "");
   const targetOrigin = getUrlOrigin(effectiveBaseUrl);
 
   const savedKeyMatches = Boolean(
     savedKey
     && savedOwner === rawProvider
-    && (!isOriginBound(rawProvider) || (savedOrigin && savedOrigin === targetOrigin))
+    && savedOrigin
+    && savedOrigin !== UNKNOWN_KEY_ORIGIN
+    && savedOrigin === targetOrigin
   );
 
   let apiKey = "";
@@ -181,6 +187,70 @@ export function resolveUnsavedAiConfig(body, savedSettings, env) {
   };
 }
 
+async function readBoundedStream(res, maxBytes) {
+  let text;
+  let truncated = false;
+  if (res.body && typeof res.body.getReader === "function") {
+    const reader = res.body.getReader();
+    const chunks = [];
+    let total = 0;
+    try {
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (!(value instanceof Uint8Array)) continue;
+        const remaining = maxBytes - total;
+        if (value.byteLength >= remaining) {
+          chunks.push(value.subarray(0, Math.max(0, remaining)));
+          total += Math.max(0, remaining);
+          truncated = value.byteLength > remaining;
+          await reader.cancel().catch(() => void 0);
+          break;
+        }
+        chunks.push(value);
+        total += value.byteLength;
+      }
+    } finally {
+      reader.releaseLock?.();
+    }
+    const merged = new Uint8Array(total);
+    let offset = 0;
+    for (const chunk of chunks) {
+      merged.set(chunk, offset);
+      offset += chunk.byteLength;
+    }
+    text = new TextDecoder().decode(merged);
+  } else {
+    const raw = await res.text();
+    const encoded = new TextEncoder().encode(raw);
+    if (encoded.byteLength > maxBytes) {
+      truncated = true;
+      text = new TextDecoder().decode(encoded.subarray(0, maxBytes));
+    } else {
+      text = raw;
+    }
+  }
+  return { text, truncated };
+}
+
+function createBoundedFetch(baseFetch, maxBytes) {
+  return async (url, init) => {
+    const res = await baseFetch(url, init);
+    const bounded = await readBoundedStream(res, maxBytes);
+    return {
+      ok: res.ok,
+      status: res.status,
+      statusText: res.statusText || "",
+      headers: res.headers,
+      text: async () => bounded.text,
+      json: async () => {
+        if (bounded.truncated) throw new Error("Response exceeded maximum probe size limit");
+        return JSON.parse(bounded.text);
+      }
+    };
+  };
+}
+
 export async function fetchBoundedText(url, init = {}, options = {}) {
   const parsed = isValidHttpUrl(url);
   if (!parsed) {
@@ -192,48 +262,7 @@ export async function fetchBoundedText(url, init = {}, options = {}) {
 
   return withAiTimeout(timeoutMs, async (signal) => {
     const res = await fetchFn(parsed.toString(), { ...init, signal });
-    let text;
-    let truncated = false;
-    if (res.body && typeof res.body.getReader === "function") {
-      const reader = res.body.getReader();
-      const chunks = [];
-      let total = 0;
-      try {
-        while (true) {
-          const { done, value } = await reader.read();
-          if (done) break;
-          if (!(value instanceof Uint8Array)) continue;
-          const remaining = maxBytes - total;
-          if (value.byteLength >= remaining) {
-            chunks.push(value.subarray(0, Math.max(0, remaining)));
-            total += Math.max(0, remaining);
-            truncated = value.byteLength > remaining;
-            await reader.cancel().catch(() => void 0);
-            break;
-          }
-          chunks.push(value);
-          total += value.byteLength;
-        }
-      } finally {
-        reader.releaseLock?.();
-      }
-      const merged = new Uint8Array(total);
-      let offset = 0;
-      for (const chunk of chunks) {
-        merged.set(chunk, offset);
-        offset += chunk.byteLength;
-      }
-      text = new TextDecoder().decode(merged);
-    } else {
-      const raw = await res.text();
-      const encoded = new TextEncoder().encode(raw);
-      if (encoded.byteLength > maxBytes) {
-        truncated = true;
-        text = new TextDecoder().decode(encoded.subarray(0, maxBytes));
-      } else {
-        text = raw;
-      }
-    }
+    const { text, truncated } = await readBoundedStream(res, maxBytes);
     return {
       ok: res.ok,
       status: res.status,
@@ -258,7 +287,7 @@ function isValidTriageShape(obj) {
 
 function buildProbeError(config, status, rawText, fallbackErr) {
   const safeDetail = fallbackErr
-    ? redactAiSecrets(getErrorMessage(fallbackErr), config.secrets)
+    ? redactAiSecrets(getErrorMessage(fallbackErr), config.secrets).slice(0, 260)
     : extractSafeErrorDetail(rawText, status, config.secrets);
   const err = fallbackErr || Object.assign(new Error(safeDetail || `HTTP ${status}`), { statusCode: status });
   const info = classifyAiError(err, {
@@ -419,6 +448,7 @@ export async function testProviderConnection(config, env, options = {}) {
       aiError: buildProbeError(config, 400, "", new Error("Please select or enter a model name."))
     };
   }
+  const boundedFetch = createBoundedFetch(typeof options.fetch === "function" ? options.fetch : globalThis.fetch, MAX_PROBE_RESPONSE_BYTES);
   const invokeOptions = {
     apiKey: config.apiKey,
     baseUrl: config.provider === "openai"
@@ -427,7 +457,8 @@ export async function testProviderConnection(config, env, options = {}) {
     aiGatewayId: config.aiGatewayId,
     temperature: config.temperature,
     timeoutMs,
-    summarize: true
+    summarize: true,
+    fetch: boundedFetch
   };
   const safeEnv = config.keySource === "env" ? env : {
     ...env,

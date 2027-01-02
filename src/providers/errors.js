@@ -65,9 +65,10 @@ export function isUnusableModelOutput(err) {
   return /^(Empty response|Invalid JSON output|Unsupported response type|Output violated schema|Invalid account_type|Model did not return valid triage JSON)/i.test(msg);
 }
 
-function detectFailureType(err, message, status) {
+function detectFailureType(err, message, status, provider) {
   const name = err && typeof err === "object" && "name" in err ? String(err.name || "") : "";
   const lower = message.toLowerCase();
+  const isCloudflare = provider === "cloudflare" || /\baierror\b/.test(lower);
 
   if (name === "TimeoutError" || name === "AbortError" || /timed out|timeout|aborted/i.test(message)) {
     return "timed_out";
@@ -79,7 +80,9 @@ function detectFailureType(err, message, status) {
 
   if (
     status === 402
-    || /insufficient[_\s]quota|exceeded your current quota|credit balance is too low|no credit|out of credits|unified billing|billing|payment required|insufficient funds|cannot afford|balance.*low/i.test(lower)
+    || /insufficient[_\s]quota|credit balance is too low|no credit|out of credits|unified billing|payment required|insufficient funds|cannot afford|balance.*low/i.test(lower)
+    || (status === 429 && /exceeded your current quota/i.test(lower) && !/resource_exhausted|quota metric/i.test(lower))
+    || (status !== 429 && /\bbilling\b/i.test(lower))
   ) {
     return "no_credit";
   }
@@ -87,7 +90,7 @@ function detectFailureType(err, message, status) {
   if (
     status === 401
     || /api key is required|invalid[_\s]?api[_\s]?key|api_key_invalid|api key not valid|invalid x-api-key|authentication_error|authentication error|invalid authentication|incorrect api key|unauthorized|invalid token/i.test(lower)
-    || /\b10000\b/.test(lower)
+    || (isCloudflare && /\b10000\b/.test(lower))
   ) {
     return "invalid_key";
   }
@@ -95,14 +98,16 @@ function detectFailureType(err, message, status) {
   if (
     status === 429
     || status === 529
-    || /rate[_\s]?limit|too many requests|resource_exhausted|overloaded_error|capacity|requests per minute|tokens per minute|daily free allocation|\b(3036|3040|4006)\b/i.test(lower)
+    || /rate[_\s]?limit|too many requests|resource_exhausted|overloaded_error|capacity|requests per minute|tokens per minute|daily free allocation/i.test(lower)
+    || (isCloudflare && /\b(3036|3040|4006)\b/.test(lower))
   ) {
     return "rate_limited";
   }
 
   if (
     status === 404
-    || /model[_\s]?not[_\s]?found|no such model|unknown model|does not exist|not found.*model|model.*not found|decommissioned|not_found_error|\b(5007|7000)\b|try pulling it first/i.test(lower)
+    || /model[_\s]?not[_\s]?found|no such model|unknown model|does not exist|not found.*model|model.*not found|decommissioned|not_found_error|try pulling it first/i.test(lower)
+    || (isCloudflare && /\b(5007|7000)\b/.test(lower))
   ) {
     return "unknown_model";
   }
@@ -154,12 +159,12 @@ function summarizeFailure(type, provider, model, status) {
 }
 
 export function buildProviderHttpError(providerLabel, status, rawText, secrets = []) {
-  const safeText = redactAiSecrets(String(rawText || "").slice(0, 400), secrets);
-  const err = new Error(`${providerLabel} error (${status}): ${safeText}`);
+  const safeDetail = extractSafeErrorDetail(rawText, status, secrets, 400);
+  const err = new Error(`${providerLabel} error (${status}): ${safeDetail}`);
   return Object.assign(err, { statusCode: status });
 }
 
-export function extractSafeErrorDetail(rawText, status, secrets = []) {
+export function extractSafeErrorDetail(rawText, status, secrets = [], maxLength = 260) {
   const text = String(rawText || "").trim();
   if (!text) return status ? `HTTP ${status}` : "";
   let candidate = "";
@@ -173,7 +178,7 @@ export function extractSafeErrorDetail(rawText, status, secrets = []) {
     }
   }
   if (!candidate) return status ? `HTTP ${status}` : "Request failed";
-  return redactAiSecrets(candidate.replace(/\s+/g, " ").slice(0, 260), secrets);
+  return redactAiSecrets(candidate.replace(/\s+/g, " "), secrets).slice(0, maxLength);
 }
 
 export function classifyAiError(err, context = {}) {
@@ -184,7 +189,7 @@ export function classifyAiError(err, context = {}) {
   const rawMessage = getErrorMessage(err);
   const safeMessage = redactAiSecrets(rawMessage, secrets);
   const status = context.status ?? extractStatusCode(err, rawMessage);
-  const type = detectFailureType(err, safeMessage, status);
+  const type = detectFailureType(err, safeMessage, status, provider);
   const fix = type === "unreachable" && provider === "cloudflare"
     ? { fixField: "aiProvider", fixLabel: "Choose another provider" }
     : FIX_MAP[type];

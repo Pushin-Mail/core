@@ -199,3 +199,10 @@ test("UI warns Workers users before saving localhost or private address", () => 
   api.updateBaseUrlWarning();
   assert.equal(el("aiBaseUrlWarning").classList.contains("hidden"), true);
 });
+
+test("bare OLLAMA_HOST gets default port 11434", async () => {
+  const { resolveOllamaBaseUrl } = await import("../src/providers/ollama.js");
+  assert.equal(resolveOllamaBaseUrl({ OLLAMA_HOST: "127.0.0.1" }, ""), "http://127.0.0.1:11434");
+  assert.equal(resolveOllamaBaseUrl({ OLLAMA_HOST: "ollama" }, ""), "http://ollama:11434");
+  assert.equal(resolveOllamaBaseUrl({ OLLAMA_HOST: "http://192.168.1.9:11435" }, ""), "http://192.168.1.9:11435");
+});

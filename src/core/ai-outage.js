@@ -25,7 +25,7 @@ function getProviderDisplayName(providerId) {
 function modeOutcomeText(mode, willRetry) {
   if (mode === "rules_only") return "Meanwhile, only pre-triage rules run; unclassified messages are skipped.";
   if (mode === "low_priority") return "Meanwhile, unclassified messages are sent as low priority.";
-  return willRetry ? "Unprocessed mail will be retried automatically." : "A message could not be classified and was skipped.";
+  return willRetry ? "Unprocessed mail will be retried automatically." : "This message was not processed and may need to be resent.";
 }
 
 export function collectEnvAiSecrets(env, settings) {
@@ -69,18 +69,61 @@ export async function recordAiFailure(env, err, settings, options = {}) {
   if (options.dryRun) return { transitioned: false, alerted: false, state: null };
   const store = resolveStore(env);
   const key = outageStorageKey(options.tenant);
-  const nowIso = new Date(typeof options.now === "number" ? options.now : Date.now()).toISOString();
+  const nowMs = typeof options.now === "number" ? options.now : Date.now();
+  const nowIso = new Date(nowMs).toISOString();
   const failure = normalizeAiFailure(err, settings, env);
   const providerLabel = getProviderDisplayName(failure.provider);
   const mode = settings?.aiFailureMode || "retry";
+  const isProviderWide = failure.providerWide !== false;
 
+  const dispatchFailureAlert = async () => {
+    const dispatch = options.dispatchNotifications;
+    if (settings?.notifyOnError === false || typeof dispatch !== "function") return false;
+    const sourceLabel = options.sourceLabel ? ` from ${options.sourceLabel}` : "";
+    const subjectNote = options.subject ? ` ("${String(options.subject).slice(0, 40)}")` : "";
+    const outcome = modeOutcomeText(mode, Boolean(options.willRetry));
+    const lines = [
+      `${failure.summary}${sourceLabel ? ` (while triaging${sourceLabel}${subjectNote})` : ""}`,
+      outcome,
+      "Check Settings -> AI Configuration."
+    ];
+    if (failure.hint) lines.push(failure.hint);
+    if (failure.detail) lines.push(`Details: ${failure.detail}`);
+    try {
+      const result = await dispatch(env, {
+        title: `AI Provider Error: ${providerLabel}`,
+        message: lines.join("\n"),
+        priority: 1,
+        accountType: "AUTOMATED",
+        groupKey: "ai-provider"
+      }, { tenant: options.tenant });
+      return result === undefined || result === null || result.sent !== 0;
+    } catch (dispatchErr) {
+      console.error("Failed to send AI outage alert:", getErrorMessage(dispatchErr));
+      return false;
+    }
+  };
+
+  if (!isProviderWide) {
+    if (options.skipMessageAlert) {
+      return { transitioned: false, alerted: false, state: null, failure };
+    }
+    const alerted = await dispatchFailureAlert();
+    return { transitioned: false, alerted, state: null, failure };
+  }
+
+  let existing = null;
   if (store) {
-    const current = await store.getJson(key).catch(() => null);
-    if (current && typeof current === "object" && current.active === true) {
-      return { transitioned: false, alerted: false, state: current, failure };
+    existing = await store.getJson(key).catch(() => null);
+    if (existing && typeof existing === "object" && existing.active === true) {
+      const retryDue = !existing.alertSentAt && !(nowMs - Date.parse(existing.lastAlertAttemptAt || "") < 60 * 60 * 1000);
+      if (!retryDue) {
+        return { transitioned: false, alerted: false, state: existing, failure };
+      }
     }
   }
 
+  const alerted = await dispatchFailureAlert();
   const nextState = {
     active: true,
     provider: failure.provider,
@@ -88,8 +131,9 @@ export async function recordAiFailure(env, err, settings, options = {}) {
     summary: failure.summary,
     detail: failure.detail,
     retryable: Boolean(failure.retryable),
-    startedAt: nowIso,
-    alertSentAt: nowIso,
+    startedAt: (existing && typeof existing === "object" && existing.startedAt) || nowIso,
+    alertSentAt: alerted ? nowIso : null,
+    lastAlertAttemptAt: nowIso,
     mode
   };
 
@@ -97,33 +141,7 @@ export async function recordAiFailure(env, err, settings, options = {}) {
     await store.putJson(key, nextState).catch(() => void 0);
   }
 
-  let alerted = false;
-  const dispatch = options.dispatchNotifications;
-  if (settings?.notifyOnError !== false && typeof dispatch === "function") {
-    const sourceLabel = options.sourceLabel ? ` from ${options.sourceLabel}` : "";
-    const outcome = modeOutcomeText(mode, Boolean(options.willRetry ?? failure.retryable));
-    const lines = [
-      `${failure.summary}${sourceLabel ? ` (while triaging${sourceLabel})` : ""}`,
-      outcome,
-      "Check Settings -> AI Configuration."
-    ];
-    if (failure.hint) lines.push(failure.hint);
-    if (failure.detail) lines.push(`Details: ${failure.detail}`);
-    try {
-      await dispatch(env, {
-        title: `AI Provider Error: ${providerLabel}`,
-        message: lines.join("\n"),
-        priority: 1,
-        accountType: "AUTOMATED",
-        groupKey: "ai-provider"
-      }, { tenant: options.tenant });
-      alerted = true;
-    } catch (dispatchErr) {
-      console.error("Failed to send AI outage alert:", getErrorMessage(dispatchErr));
-    }
-  }
-
-  return { transitioned: true, alerted, state: nextState, failure };
+  return { transitioned: !(existing && existing.active === true), alerted, state: nextState, failure };
 }
 
 export async function recordAiRecovery(env, providerId, settings, options = {}) {

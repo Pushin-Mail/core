@@ -65,12 +65,12 @@ export async function detectInitialAiProvider(env, options = {}) {
     });
     if (probe.reachable) {
       return {
-        configured: true,
+        configured: false,
         provider: "ollama",
         source: "local_ollama",
         baseUrl: probe.baseUrl,
         models: probe.models,
-        label: `Using Ollama, detected at ${probe.baseUrl}`
+        label: `Ollama found at ${probe.baseUrl}. Select and save to use it.`
       };
     }
   }
