@@ -171,3 +171,56 @@ test("createPersistentConversationBuffer preserves concurrent ingests and alert 
   assert.equal(after.lastAlertPriority, 2);
   buf.dispose();
 });
+
+test("createPersistentConversationBuffer schedules retry after failed flush and restores pending batches on startup", async () => {
+  const sharedStore = createMemoryStore();
+  let clock = 1000;
+  let shouldFail = true;
+  const flushed = [];
+  const scheduled = [];
+  const makeBuffer = (autoSchedule = true) => createPersistentConversationBuffer(sharedStore, {
+    debounceMs: 4000,
+    maxWaitMs: 20000,
+    autoSchedule,
+    now: () => clock,
+    schedule: (fn, ms) => {
+      scheduled.push({ fn, ms });
+      return scheduled.length;
+    },
+    cancel: () => {},
+    onFlushError: () => {},
+    onFlush: async (batch) => {
+      if (shouldFail) throw new Error("ai down");
+      flushed.push(batch);
+      return { ok: true };
+    }
+  });
+
+  const buf1 = makeBuffer(false);
+  const first = await buf1.ingest({ source: { kind: "chat", provider: "telegram" }, conversation: { id: "due-conv", type: "dm" }, sender: "@a", bodyText: "m1" });
+  const second = await buf1.ingest({ source: { kind: "chat", provider: "telegram" }, conversation: { id: "future-conv", type: "dm" }, sender: "@b", bodyText: "m2" });
+  clock = 5000;
+  await assert.rejects(() => buf1.flush(first.key, { reason: "due" }), /ai down/);
+  const afterFail = await buf1.getState(first.key);
+  assert.equal(afterFail.nextFlushAt, 9000);
+  buf1.dispose();
+
+  shouldFail = false;
+  clock = 9000;
+  const buf2 = makeBuffer(true);
+  await buf2.ingest({ source: { kind: "chat", provider: "telegram" }, conversation: { id: "future-conv", type: "dm" }, sender: "@b", bodyText: "m3" });
+  const stateBeforeRestore = await buf2.getState(second.key);
+  assert.equal(stateBeforeRestore.nextFlushAt, 13000);
+  scheduled.length = 0;
+  buf2.dispose();
+
+  const buf3 = makeBuffer(true);
+  const restored = await buf3.restorePending(clock);
+  assert.equal(restored.flushed.length, 1);
+  assert.equal(restored.flushed[0].batch.key, first.key);
+  assert.equal(restored.scheduled, 1);
+  assert.equal(scheduled.length, 1);
+  assert.equal(scheduled[0].ms, 4000);
+  assert.equal(flushed.length, 1);
+  buf3.dispose();
+});

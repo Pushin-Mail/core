@@ -5,6 +5,9 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { evaluatePreRules, isWithinQuietHours, matchesConversationPattern, matchesKeyword, matchesSenderPattern, shouldSuppressForQuietHours } from "../src/core/rules.js";
 import { createConversationBuffer, evaluateStructuralFilter, resolveBatchMode } from "../src/core/conversation-buffer.js";
+import { createPersistentConversationBuffer } from "../src/core/stores/persistent-buffer.js";
+import { createMemoryStore } from "../src/core/store.js";
+import { createDurableObjectBufferClass } from "../src/runtimes/cloudflare-do-buffer.js";
 import { composePrompt, normalizePromptProfile, projectProfileForDecisionModel, renderLegacyPrompt } from "../src/core/prompt-profile.js";
 import { buildEmailTitle, composeBoundedMessage, formatShortSender, truncateText, truncateUtf8Bytes } from "../src/core/notification-format.js";
 import { EMAIL_PROVIDER_CATALOG, EMAIL_PROVIDER_CATALOG_VERSION, lookupProviderByDomain, lookupProviderByMxHosts } from "../src/connectors/email/provider-catalog.js";
@@ -61,7 +64,83 @@ test("conformance rules.json matches rules engine", () => {
   }
 });
 
-test("conformance conversation-buffer.json matches buffer semantics", async () => {
+function createDoConformanceAdapter(config, getClock) {
+  const instances = new Map();
+  let lastBatch = null;
+  const DoClass = createDurableObjectBufferClass({
+    bufferConfig: config,
+    now: getClock,
+    triageFn: async (batch) => {
+      lastBatch = batch;
+      return { is_urgent: false, priority: 0 };
+    },
+    dispatchNotifications: async () => ({ total: 0, sent: 0, failed: 0, skipped: 0, results: [] })
+  });
+  const getOrCreate = (key) => {
+    let entry = instances.get(key);
+    if (!entry) {
+      const storageMap = new Map();
+      entry = {
+        alarmAt: null,
+        doObj: new DoClass({
+          storage: {
+            get: async (k) => storageMap.get(k),
+            put: async (k, v) => { storageMap.set(k, structuredClone(v)); },
+            delete: async (k) => { storageMap.delete(k); },
+            setAlarm: async (ts) => { entry.alarmAt = ts; },
+            deleteAlarm: async () => { entry.alarmAt = null; }
+          }
+        }, {})
+      };
+      instances.set(key, entry);
+    }
+    return entry;
+  };
+  return {
+    async ingest(envelope) {
+      const convId = envelope?.conversation?.id || "default";
+      const accountId = envelope?.accountId || "default";
+      const key = `default:default:conv:${accountId}:${convId}`;
+      const entry = getOrCreate(key);
+      const res = await entry.doObj.fetch(new Request("https://do.internal/ingest", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ envelope, settings: config.settings || {} })
+      }));
+      return res.json();
+    },
+    async flushDue(atMs) {
+      const out = [];
+      for (const entry of instances.values()) {
+        if (entry.alarmAt !== null && entry.alarmAt <= atMs) {
+          lastBatch = null;
+          const res = await entry.doObj.flushPending("due", {});
+          if (res) out.push(res);
+          else if (lastBatch) out.push({ batch: lastBatch });
+        }
+      }
+      return out;
+    },
+    async recordAlert(key, priority, atMs) {
+      const entry = getOrCreate(key);
+      const conv = await entry.doObj.loadConv();
+      if (!conv) return;
+      const recorded = { lastAlertedAt: null, lastAlertPriority: null };
+      entry.doObj.buildCooldownTracker(conv, recorded).recordAlert(key, priority, atMs);
+      await entry.doObj.saveConv(conv);
+    },
+    async shouldSuppressAlert(key, priority, atMs) {
+      const entry = getOrCreate(key);
+      const conv = await entry.doObj.loadConv();
+      const recorded = { lastAlertedAt: null, lastAlertPriority: null };
+      return entry.doObj.buildCooldownTracker(conv || { lastAlertedAt: null, lastAlertPriority: null }, recorded)
+        .shouldSuppressAlert(key, priority, atMs);
+    },
+    dispose() {}
+  };
+}
+
+test("conformance conversation-buffer.json matches buffer semantics across all three adapters", async () => {
   const fixture = loadFixture("conversation-buffer.json");
   for (const c of fixture.batchModes) {
     assert.equal(resolveBatchMode(c.envelope, c.config), c.expected, c.name);
@@ -69,48 +148,60 @@ test("conformance conversation-buffer.json matches buffer semantics", async () =
   for (const c of fixture.structuralFilters) {
     assert.deepEqual(evaluateStructuralFilter(c.envelope, c.config, c.settings, c.state, c.nowMs), c.expected, c.name);
   }
-  for (const scenario of fixture.lifecycleScenarios) {
-    let clock = 0;
-    const buffer = createConversationBuffer({
-      ...scenario.config,
-      autoSchedule: false,
-      now: () => clock
-    });
-    for (const step of scenario.steps) {
-      clock = step.atMs;
-      if (step.op === "ingest") {
-        const res = await buffer.ingest(step.envelope);
-        assert.equal(res.action, step.expect.action, `${scenario.name}: action`);
-        if (step.expect.pendingCount !== undefined) {
-          assert.equal(res.pendingCount, step.expect.pendingCount, `${scenario.name}: pendingCount`);
-        }
-        if (step.expect.nextFlushAt !== undefined) {
-          assert.equal(res.nextFlushAt, step.expect.nextFlushAt, `${scenario.name}: nextFlushAt`);
-        }
-        if (step.expect.reason !== undefined) {
-          assert.equal(res.reason, step.expect.reason, `${scenario.name}: reason`);
-        }
-        if (step.expect.messageIds !== undefined) {
-          assert.deepEqual(res.batch.messages.map((m) => m.messageId), step.expect.messageIds, `${scenario.name}: messageIds`);
-        }
-      } else if (step.op === "flushDue") {
-        const flushed = await buffer.flushDue(step.atMs);
-        assert.equal(flushed.length, step.expect.batchCount, `${scenario.name}: batchCount`);
-        if (step.expect.messageIds !== undefined) {
-          assert.deepEqual(flushed[0].batch.messages.map((m) => m.messageId), step.expect.messageIds, `${scenario.name}: flushed messageIds`);
-        }
-        if (step.expect.contextMessageIds !== undefined) {
-          assert.deepEqual(flushed[0].batch.contextMessages.map((m) => m.messageId), step.expect.contextMessageIds, `${scenario.name}: contextMessageIds`);
-        }
-      } else if (step.op === "recordAlert") {
-        buffer.recordAlert(step.key, step.priority, step.atMs);
-      } else if (step.op === "shouldSuppressAlert") {
-        const res = buffer.shouldSuppressAlert(step.key, step.priority, step.atMs);
-        assert.equal(res.suppressed, step.expect.suppressed, `${scenario.name}: suppressed`);
-        assert.equal(res.escalated, step.expect.escalated, `${scenario.name}: escalated`);
-      }
+  const adapters = [
+    {
+      name: "memory",
+      create: (config, getClock) => createConversationBuffer({ ...config, autoSchedule: false, now: getClock })
+    },
+    {
+      name: "persistent",
+      create: (config, getClock) => createPersistentConversationBuffer(createMemoryStore(), { ...config, autoSchedule: false, now: getClock })
+    },
+    {
+      name: "durable-object",
+      create: (config, getClock) => createDoConformanceAdapter(config, getClock)
     }
-    buffer.dispose();
+  ];
+  for (const adapter of adapters) {
+    for (const scenario of fixture.lifecycleScenarios) {
+      let clock = 0;
+      const buffer = adapter.create(scenario.config, () => clock);
+      for (const step of scenario.steps) {
+        clock = step.atMs;
+        if (step.op === "ingest") {
+          const res = await buffer.ingest(step.envelope);
+          assert.equal(res.action, step.expect.action, `${adapter.name}/${scenario.name}: action`);
+          if (step.expect.pendingCount !== undefined) {
+            assert.equal(res.pendingCount, step.expect.pendingCount, `${adapter.name}/${scenario.name}: pendingCount`);
+          }
+          if (step.expect.nextFlushAt !== undefined) {
+            assert.equal(res.nextFlushAt, step.expect.nextFlushAt, `${adapter.name}/${scenario.name}: nextFlushAt`);
+          }
+          if (step.expect.reason !== undefined) {
+            assert.equal(res.reason, step.expect.reason, `${adapter.name}/${scenario.name}: reason`);
+          }
+          if (step.expect.messageIds !== undefined) {
+            assert.deepEqual(res.batch.messages.map((m) => m.messageId), step.expect.messageIds, `${adapter.name}/${scenario.name}: messageIds`);
+          }
+        } else if (step.op === "flushDue") {
+          const flushed = await buffer.flushDue(step.atMs);
+          assert.equal(flushed.length, step.expect.batchCount, `${adapter.name}/${scenario.name}: batchCount`);
+          if (step.expect.messageIds !== undefined) {
+            assert.deepEqual(flushed[0].batch.messages.map((m) => m.messageId), step.expect.messageIds, `${adapter.name}/${scenario.name}: flushed messageIds`);
+          }
+          if (step.expect.contextMessageIds !== undefined) {
+            assert.deepEqual(flushed[0].batch.contextMessages.map((m) => m.messageId), step.expect.contextMessageIds, `${adapter.name}/${scenario.name}: contextMessageIds`);
+          }
+        } else if (step.op === "recordAlert") {
+          await buffer.recordAlert(step.key, step.priority, step.atMs);
+        } else if (step.op === "shouldSuppressAlert") {
+          const res = await buffer.shouldSuppressAlert(step.key, step.priority, step.atMs);
+          assert.equal(res.suppressed, step.expect.suppressed, `${adapter.name}/${scenario.name}: suppressed`);
+          assert.equal(res.escalated, step.expect.escalated, `${adapter.name}/${scenario.name}: escalated`);
+        }
+      }
+      buffer.dispose();
+    }
   }
 });
 

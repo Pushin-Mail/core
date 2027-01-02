@@ -166,6 +166,11 @@ server = await startNodeServer({
 });
 scheduler = startNodeAutoUpdateScheduler(runtimeEnv);
 await connectorSupervisor.start();
+if (runtimeEnv.CONVERSATION_BUFFER) {
+  await runtimeEnv.CONVERSATION_BUFFER.restorePending().catch((err) => {
+    console.error("ConversationBuffer startup restore failed:", err);
+  });
+}
 console.log(`Email triage server listening on http://localhost:${port}`);
 
 const shutdown = async () => {
