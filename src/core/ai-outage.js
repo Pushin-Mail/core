@@ -33,7 +33,8 @@ export function collectEnvAiSecrets(env, settings) {
     settings?.aiApiKey,
     env?.OPENAI_API_KEY,
     env?.ANTHROPIC_API_KEY,
-    env?.GEMINI_API_KEY
+    env?.GEMINI_API_KEY,
+    env?.OLLAMA_API_KEY
   ].filter((value) => typeof value === "string" && value.trim().length > 0);
 }
 

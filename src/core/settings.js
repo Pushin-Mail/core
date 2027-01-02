@@ -4,7 +4,8 @@ import { normalizeRuleList } from "./rules.js";
 import { isDefaultTenant, tenantScopeKey } from "./context.js";
 import { applyOrgPolicyIfPresent } from "./org-policy.js";
 import { isOtherProviderBaseUrl, normalizeProviderSetting } from "../providers/models.js";
-import { UNKNOWN_KEY_ORIGIN, openAIKeyOrigin } from "../providers/hosts.js";
+import { UNKNOWN_KEY_ORIGIN, isKeylessBaseUrl, openAIKeyOrigin } from "../providers/hosts.js";
+import { ollamaKeyOrigin, ollamaCloudKeyOrigin } from "../providers/ollama.js";
 
 export const DEFAULT_RULES = {
   alwaysUrgentSenders: [],
@@ -135,11 +136,22 @@ const normalizeAiFailureMode = (value) => (VALID_AI_FAILURE_MODES.has(String(val
 const filterTargets = (list) => list.filter(isPlainObject);
 const hasNonEmptyString = (value) => typeof value === "string" && Boolean(value.trim());
 
-const isOpenAI = (provider) => String(provider || "").toLowerCase() === "openai";
+const ORIGIN_BOUND_PROVIDERS = new Set(["openai", "ollama", "ollama-cloud"]);
+const isOriginBoundProvider = (provider) => ORIGIN_BOUND_PROVIDERS.has(String(provider || "").toLowerCase());
+
+function keyOriginForProvider(env, provider, baseUrl) {
+  const id = String(provider || "").toLowerCase();
+  if (id === "ollama") return ollamaKeyOrigin(env, baseUrl);
+  if (id === "ollama-cloud") return ollamaCloudKeyOrigin(baseUrl);
+  return openAIKeyOrigin(env, baseUrl);
+}
 
 function originForSavedKey(env, settings) {
-  if (!settings.aiApiKey || !isOpenAI(settings.aiApiKeyProvider)) return "";
-  return isOpenAI(settings.aiProvider) ? openAIKeyOrigin(env, settings.aiBaseUrl) : UNKNOWN_KEY_ORIGIN;
+  if (!settings.aiApiKey || !isOriginBoundProvider(settings.aiApiKeyProvider)) return "";
+  const owner = String(settings.aiApiKeyProvider || "").toLowerCase();
+  return String(settings.aiProvider || "").toLowerCase() === owner
+    ? keyOriginForProvider(env, owner, settings.aiBaseUrl)
+    : UNKNOWN_KEY_ORIGIN;
 }
 
 function normalizeStoredSettings(env, stored, baseDefaults) {
@@ -199,7 +211,7 @@ function resolveKeyOrigin(env, existing, incoming, merged) {
 }
 
 function dropKeySavedForAnotherHost(env, settings) {
-  if (!isOpenAI(settings.aiProvider) || settings.aiApiKeyOrigin === originForSavedKey(env, settings)) return settings;
+  if (!isOriginBoundProvider(settings.aiProvider) || settings.aiApiKeyOrigin === originForSavedKey(env, settings)) return settings;
   return { ...settings, aiApiKey: "", aiApiKeyProvider: "", aiApiKeyOrigin: "" };
 }
 
@@ -232,7 +244,8 @@ export async function saveSettings(env, incoming, tenant) {
   const keyContextProvider = hasNonEmptyString(incoming.aiProvider) ? incoming.aiProvider.trim() : effectiveForKey.aiProvider;
   const forKeyChecks = { ...merged, aiProvider: keyContextProvider };
   forKeyChecks.aiApiKeyProvider = resolveKeyOwner(existing, incoming, forKeyChecks);
-  if (incoming.aiBaseUrl === undefined && merged.aiProvider !== existing.aiProvider && isOtherProviderBaseUrl(merged.aiProvider, existing.aiBaseUrl)) {
+  const switchingOllamaToCloud = merged.aiProvider === "ollama-cloud" && existing.aiProvider === "ollama" && isKeylessBaseUrl(existing.aiBaseUrl);
+  if (incoming.aiBaseUrl === undefined && merged.aiProvider !== existing.aiProvider && (isOtherProviderBaseUrl(merged.aiProvider, existing.aiBaseUrl) || switchingOllamaToCloud)) {
     merged.aiBaseUrl = "";
     forKeyChecks.aiBaseUrl = "";
   }

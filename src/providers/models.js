@@ -1,7 +1,9 @@
 export const DEFAULT_BASE_URLS = {
   openai: "https://api.openai.com/v1",
   anthropic: "https://api.anthropic.com/v1",
-  gemini: "https://generativelanguage.googleapis.com/v1beta"
+  gemini: "https://generativelanguage.googleapis.com/v1beta",
+  ollama: "http://localhost:11434",
+  "ollama-cloud": "https://ollama.com/v1"
 };
 
 export const OPENAI_HOST_PRESETS = [
@@ -22,6 +24,8 @@ export const DEFAULT_PROVIDER_MODELS = {
   openai: ["gpt-6-luna"],
   anthropic: ["claude-haiku-5-5"],
   gemini: ["gemini-3.5-flash-lite"],
+  ollama: ["llama3.2"],
+  "ollama-cloud": ["llama3.2"],
   "local-decision": ["heuristic-v1"]
 };
 
@@ -65,6 +69,8 @@ const HOSTED_PRESET_URLS = OPENAI_HOST_PRESETS.map((p) => p.baseUrl).filter((url
 
 const FOREIGN_BASE_URLS = {
   openai: [DEFAULT_BASE_URLS.gemini],
+  ollama: [DEFAULT_BASE_URLS.gemini, DEFAULT_BASE_URLS.anthropic],
+  "ollama-cloud": [DEFAULT_BASE_URLS.gemini, DEFAULT_BASE_URLS.anthropic],
   anthropic: [...HOSTED_PRESET_URLS, DEFAULT_BASE_URLS.gemini],
   gemini: [...HOSTED_PRESET_URLS, DEFAULT_BASE_URLS.anthropic]
 };

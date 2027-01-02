@@ -47,7 +47,9 @@ export const settingsUiHelpers = `
     cloudflare: ['Browse models in ', { label: 'Workers AI Docs', href: 'https://developers.cloudflare.com/workers-ai/models/' }, ' or manage gateways in ', { label: 'Cloudflare AI Gateway', href: 'https://dash.cloudflare.com/?to=/:account/ai/ai-gateway' }, '.'],
     openai: ['API keys: ', { label: 'OpenAI', href: 'https://platform.openai.com/api-keys' }, ' · ', { label: 'OpenRouter', href: 'https://openrouter.ai/keys' }, ' · ', { label: 'Groq', href: 'https://console.groq.com/keys' }, ' · Local: ', { label: 'Ollama', href: 'https://ollama.com' }, '.'],
     anthropic: ['Create an API key in ', { label: 'Anthropic Console', href: 'https://console.anthropic.com/settings/keys' }, '.'],
-    gemini: ['Create an API key in ', { label: 'Google AI Studio', href: 'https://aistudio.google.com/apikey' }, '.']
+    gemini: ['Create an API key in ', { label: 'Google AI Studio', href: 'https://aistudio.google.com/apikey' }, '.'],
+    ollama: ['Self-hosted ', { label: 'Ollama', href: 'https://ollama.com' }, ' — API key is optional on localhost, Docker Compose, or private LAN addresses.'],
+    'ollama-cloud': ['Cloud-hosted ', { label: 'Ollama Cloud', href: 'https://ollama.com/settings/keys' }, ' — requires an API key.']
   };
 
   const OPENAI_HOST_PRESETS = ${JSON.stringify(OPENAI_HOST_PRESETS)};

@@ -1,6 +1,4 @@
 export const settingsAiControlsScript = `
-  let loadedModelOptions = [];
-
   const getAiModelList = () => el('aiModels').value.split(',').map((m) => m.trim()).filter(Boolean);
 
   const setAiModelList = (models) => {
@@ -155,7 +153,6 @@ export const settingsAiControlsScript = `
           return;
         }
         const items = Array.isArray(res.data.models) ? res.data.models : [];
-        loadedModelOptions = items;
         renderModelDatalist(items.length > 0 ? items : (res.data.fallbackModels || []).map((id) => ({ id, label: id })));
         if (!resBox) return;
         resBox.innerHTML = '';
@@ -165,6 +162,22 @@ export const settingsAiControlsScript = `
           showResult('aiModelListResult', 'No models were returned by the provider. Enter a model name manually.', true);
         } else {
           showResult('aiModelListResult', 'Loaded ' + items.length + ' model(s). Search and click Add model.', true);
+          if (el('aiProvider').value === 'ollama') {
+            const installed = new Set(items.map((m) => String(m.id || '').toLowerCase()));
+            const chosen = getAiModelList();
+            const missing = chosen.filter((m) => {
+              const lower = m.toLowerCase();
+              return !installed.has(lower) && !installed.has(lower + ':latest');
+            });
+            missing.forEach((modelName) => {
+              if (!/^[A-Za-z0-9._:/-]+$/.test(modelName) || typeof renderAiErrorBox !== 'function') return;
+              renderAiErrorBox(resBox, {
+                summary: 'Model "' + modelName + '" is not installed on your Ollama server.',
+                command: 'ollama pull ' + modelName,
+                hint: 'Run this command where Ollama is running, then reload models.'
+              }, '', {});
+            });
+          }
         }
       });
     }

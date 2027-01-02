@@ -427,6 +427,11 @@ export const settingsHtml = `<!DOCTYPE html>
           <label>Quick Host Presets:</label>
           <div class="preset-pills" id="openaiPresets"></div>
         </div>
+        <div id="ollamaPresetsWrap" class="hidden">
+          <label>Ollama Address Suggestions:</label>
+          <div class="hint" id="ollamaSuggestionHint"></div>
+          <div class="preset-pills" id="ollamaPresets"></div>
+        </div>
         <div class="btn-bar">
           <button type="button" id="testAiConnectionBtn">Test Connection</button>
           <button type="button" class="secondary small" id="loadAiModelsBtn">Load Available Models</button>
@@ -453,9 +458,10 @@ export const settingsHtml = `<!DOCTYPE html>
         <div id="baseUrlWrap" class="hidden">
           <label>API Base URL:</label>
           <input type="text" id="aiBaseUrl" placeholder="https://api.openai.com/v1">
+          <div id="aiBaseUrlWarning" class="test-result warn hidden"></div>
         </div>
         <div id="apiKeyWrap" class="hidden">
-          <label>API Key:</label>
+          <label id="apiKeyLabel">API Key:</label>
           <input type="password" id="aiApiKey" placeholder="Provider API Key (or set via env secret)">
         </div>
         <div class="row">

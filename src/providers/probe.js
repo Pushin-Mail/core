@@ -6,6 +6,7 @@ import { invokeModel as invokeCloudflare } from "./cloudflare.js";
 import { invokeOpenAI } from "./openai.js";
 import { invokeAnthropic } from "./anthropic.js";
 import { invokeGemini } from "./gemini.js";
+import { formatOllamaPullCommand, invokeOllama, invokeOllamaCloud, normalizeOllamaRootUrl, resolveOllamaBaseUrl } from "./ollama.js";
 import { VALID_ACCOUNT_TYPES } from "../core/config.js";
 import { getErrorMessage } from "../core/errors.js";
 
@@ -113,7 +114,9 @@ export function resolveUnsavedAiConfig(body, savedSettings, env) {
 
   const effectiveBaseUrl = rawProvider === "openai"
     ? resolveOpenAIBaseUrl(env, rawBaseUrl)
-    : rawBaseUrl || (Object.prototype.hasOwnProperty.call(DEFAULT_BASE_URLS, rawProvider) ? DEFAULT_BASE_URLS[rawProvider] : "");
+    : rawProvider === "ollama"
+      ? resolveOllamaBaseUrl(env, rawBaseUrl)
+      : rawBaseUrl || (Object.prototype.hasOwnProperty.call(DEFAULT_BASE_URLS, rawProvider) ? DEFAULT_BASE_URLS[rawProvider] : "");
 
   const savedKey = typeof saved.aiApiKey === "string" ? saved.aiApiKey : "";
   const hasIncomingKey = typeof input.aiApiKey === "string" && input.aiApiKey.trim().length > 0;
@@ -155,10 +158,13 @@ export function resolveUnsavedAiConfig(body, savedSettings, env) {
     } else if (rawProvider === "gemini" && env?.GEMINI_API_KEY) {
       apiKey = String(env.GEMINI_API_KEY);
       keySource = "env";
+    } else if (rawProvider === "ollama-cloud" && env?.OLLAMA_API_KEY) {
+      apiKey = String(env.OLLAMA_API_KEY);
+      keySource = "env";
     }
   }
 
-  const secrets = [apiKey, savedKey, env?.OPENAI_API_KEY, env?.ANTHROPIC_API_KEY, env?.GEMINI_API_KEY]
+  const secrets = [apiKey, savedKey, env?.OPENAI_API_KEY, env?.ANTHROPIC_API_KEY, env?.GEMINI_API_KEY, env?.OLLAMA_API_KEY]
     .filter((v) => typeof v === "string" && v.trim().length > 0);
 
   return {
@@ -262,9 +268,13 @@ function buildProbeError(config, status, rawText, fallbackErr) {
     status: status ?? undefined,
     secrets: config.secrets
   });
+  const command = config.provider === "ollama" && info.type === "unknown_model"
+    ? formatOllamaPullCommand(config.model)
+    : "";
   return {
     ...info,
-    detail: safeDetail || info.detail
+    detail: safeDetail || info.detail,
+    ...(command ? { command, hint: "Pull this model on your Ollama server first." } : {})
   };
 }
 
@@ -334,14 +344,17 @@ export async function listProviderModels(config, options = {}) {
     url = `${config.baseUrl}/models?key=${encodeURIComponent(config.apiKey)}`;
   } else if (provider === "ollama") {
     if (config.apiKey) headers.Authorization = `Bearer ${config.apiKey}`;
-    url = `${stripOpenAISuffix(config.baseUrl)}/api/tags`;
-    fallbackUrl = `${stripOpenAISuffix(config.baseUrl)}/v1/models`;
+    url = `${normalizeOllamaRootUrl(config.baseUrl)}/api/tags`;
+    fallbackUrl = `${normalizeOllamaRootUrl(config.baseUrl)}/v1/models`;
   } else {
     if (!config.apiKey && !isKeylessBaseUrl(config.baseUrl)) {
       return { ok: false, status: 502, provider, aiError: buildProbeError(config, 401, "", new Error(`${config.providerLabel} API key is required.`)) };
     }
     if (config.apiKey) headers.Authorization = `Bearer ${config.apiKey}`;
     url = `${config.baseUrl.replace(/\/chat\/completions$/i, "")}/models`;
+    if (provider === "openai" && isKeylessBaseUrl(config.baseUrl)) {
+      fallbackUrl = `${stripOpenAISuffix(config.baseUrl)}/api/tags`;
+    }
   }
 
   const timeoutMs = Number(options.timeoutMs) > 0 ? Number(options.timeoutMs) : MODEL_LIST_TIMEOUT_MS;
@@ -420,7 +433,8 @@ export async function testProviderConnection(config, env, options = {}) {
     ...env,
     OPENAI_API_KEY: "",
     ANTHROPIC_API_KEY: "",
-    GEMINI_API_KEY: ""
+    GEMINI_API_KEY: "",
+    OLLAMA_API_KEY: ""
   };
 
   try {
@@ -428,6 +442,8 @@ export async function testProviderConnection(config, env, options = {}) {
     if (config.provider === "cloudflare") raw = await invokeCloudflare(safeEnv, model, TEST_TRIAGE_PROMPT, invokeOptions);
     else if (config.provider === "anthropic") raw = await invokeAnthropic(safeEnv, model, TEST_TRIAGE_PROMPT, invokeOptions);
     else if (config.provider === "gemini") raw = await invokeGemini(safeEnv, model, TEST_TRIAGE_PROMPT, invokeOptions);
+    else if (config.provider === "ollama") raw = await invokeOllama(safeEnv, model, TEST_TRIAGE_PROMPT, invokeOptions);
+    else if (config.provider === "ollama-cloud") raw = await invokeOllamaCloud(safeEnv, model, TEST_TRIAGE_PROMPT, invokeOptions);
     else raw = await invokeOpenAI(safeEnv, model, TEST_TRIAGE_PROMPT, invokeOptions);
 
     const durationMs = Date.now() - startedAt;
@@ -469,5 +485,22 @@ export async function testProviderConnection(config, env, options = {}) {
       validTriageJson: false,
       aiError: buildProbeError(config, null, "", err)
     };
+  }
+}
+
+export async function probeOllamaServer(baseUrl, options = {}) {
+  const rootUrl = normalizeOllamaRootUrl(baseUrl);
+  const tagsUrl = `${rootUrl}/api/tags`;
+  const timeoutMs = Number(options.timeoutMs) > 0 ? Number(options.timeoutMs) : MODEL_LIST_TIMEOUT_MS;
+  try {
+    const res = await fetchBoundedText(tagsUrl, { method: "GET", headers: { Accept: "application/json" } }, { timeoutMs, fetch: options.fetch });
+    if (!res.ok || res.truncated) return { reachable: false, baseUrl: rootUrl, models: [] };
+    const data = JSON.parse(res.text);
+    const models = Array.isArray(data?.models)
+      ? data.models.map((m) => String(m?.name || m?.model || "").trim()).filter(Boolean)
+      : [];
+    return { reachable: true, baseUrl: rootUrl, models };
+  } catch {
+    return { reachable: false, baseUrl: rootUrl, models: [] };
   }
 }
