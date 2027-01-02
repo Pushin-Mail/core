@@ -47,6 +47,7 @@ import { createRbacAuthProvider } from "../src/core/auth-provider.js";
 import { handleRequest } from "../src/app.js";
 import { settingsUpdateScript } from "../src/ui/updateScript.js";
 import { settingsClientScript } from "../src/ui/clientScript.js";
+import { createSettingsFormState } from "../src/core/settings-form-state.js";
 import { generateUpdateKeypair } from "../scripts/update-keygen.js";
 import { buildReleaseArtifacts } from "../scripts/build-release.js";
 
@@ -760,7 +761,8 @@ test("saveAllSettings saves dirty update credentials and respects useOnce and fa
     const win = {
       location: { origin: "https://pushin-mail-core.acct.workers.dev", hostname: "pushin-mail-core.acct.workers.dev", search: "", href: "https://pushin-mail-core.acct.workers.dev/settings" },
       history: { replaceState() {} },
-      addEventListener() {}
+      addEventListener() {},
+      PushinSettingsFormState: createSettingsFormState()
     };
     const api = factory(
       doc,

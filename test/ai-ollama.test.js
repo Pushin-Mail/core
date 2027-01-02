@@ -6,6 +6,7 @@ import { getSettings, saveSettings } from "../src/core/settings.js";
 import { createMemoryStore } from "../src/core/store.js";
 import { handleRequest } from "../src/app.js";
 import { settingsClientScript } from "../src/ui/clientScript.js";
+import { createSettingsFormState } from "../src/core/settings-form-state.js";
 import { settingsUiHelpers } from "../src/ui/uiHelpers.js";
 
 const realFetch = globalThis.fetch;
@@ -182,7 +183,7 @@ test("UI warns Workers users before saving localhost or private address", () => 
   const body = settingsClientScript.split("bindPipelineTests();")[0];
   const api = new Function("document", "window", "readPromptProfile", "readTargetCard", "renderPromptProfile", "createTargetCard",
     `${settingsUiHelpers}\n${body}\nreturn { updateBaseUrlWarning, setMeta: (m) => { metaState = m; } };`
-  )({ getElementById: el, createElement: makeNode, createTextNode: makeNode }, { location: { origin: "https://example.com" } }, () => null, () => ({}), () => {}, () => makeNode());
+  )({ getElementById: el, createElement: makeNode, createTextNode: makeNode }, { location: { origin: "https://example.com" }, PushinSettingsFormState: createSettingsFormState() }, () => null, () => ({}), () => {}, () => makeNode());
 
   api.setMeta({ runtime: "cloudflare" });
   el("aiBaseUrl").value = "http://localhost:11434";

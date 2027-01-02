@@ -12,6 +12,7 @@ import { settingsHtml } from "../src/ui/settingsHtml.js";
 import { settingsTestPipelineScript } from "../src/ui/testPipelineScript.js";
 import { settingsProfileScript } from "../src/ui/profileScript.js";
 import { settingsClientScript } from "../src/ui/clientScript.js";
+import { createSettingsFormState } from "../src/core/settings-form-state.js";
 
 const BOX_PROFILE = buildBoxPromptProfile({
   notifyMe: "Client emergencies, failed payments, or deliveries arriving today.",
@@ -452,11 +453,12 @@ test("settings UI cascade helper keeps custom API thresholds untouched on open a
   const end = settingsClientScript.indexOf("const populateSettings =");
   const snippet = settingsClientScript.slice(start, end);
   const run = new Function(
-    "el", "document", "metaState", "cascadeStateRef",
+    "el", "document", "window", "metaState", "cascadeStateRef",
     `let cascadeState = cascadeStateRef.state; let cascadeDirty = false; let cascadeLoadedUntouchedDefault = false;\n${snippet}\nreturn { loadCascadeFields, getState: () => ({ cascadeState, cascadeDirty }), matchCascadePreset };`
   );
   const custom = { enabled: true, decisionProvider: "cloudflare", decisionModel: "@cf/cloudflare/clef-flash", lowThreshold: 0.03, highThreshold: 0.97, escalateCategories: [] };
-  const api = run((id) => els[id] || null, doc, { cascadeLocked: false }, { state: null });
+  const mockWin = { PushinSettingsFormState: createSettingsFormState() };
+  const api = run((id) => els[id] || null, doc, mockWin, { cascadeLocked: false }, { state: null });
   api.loadCascadeFields(custom);
   assert.equal(api.matchCascadePreset(custom), "custom");
   assert.equal(els.cascadePreset.value, "custom");
@@ -466,7 +468,7 @@ test("settings UI cascade helper keeps custom API thresholds untouched on open a
   assert.equal(els.cascadeCustomNote.classList.contains("hidden"), false);
   assert.match(els.cascadeDestinationNote.textContent, /Cloudflare Workers AI/);
 
-  const lockedApi = run((id) => els[id] || null, doc, { cascadeLocked: true }, { state: null });
+  const lockedApi = run((id) => els[id] || null, doc, mockWin, { cascadeLocked: true }, { state: null });
   lockedApi.loadCascadeFields(custom);
   assert.equal(els.cascadeEnabled.disabled, true);
   assert.equal(els.cascadePreset.disabled, true);
@@ -483,7 +485,7 @@ test("settings UI cascade helper keeps custom API thresholds untouched on open a
     cascadeCustomNote: makeEl("div"),
     cascadeLockedNote: makeEl("div")
   };
-  const partialApi = run((id) => partialEls[id] || null, doc, { cascadeLocked: true, lockedCascadeFields: ["highThreshold"] }, { state: null });
+  const partialApi = run((id) => partialEls[id] || null, doc, mockWin, { cascadeLocked: true, lockedCascadeFields: ["highThreshold"] }, { state: null });
   partialApi.loadCascadeFields(custom);
   assert.equal(partialEls.cascadePreset.disabled, true);
   assert.equal(partialEls.cascadeEnabled.disabled, false);
@@ -502,7 +504,7 @@ test("settings UI cascade helper keeps custom API thresholds untouched on open a
     cascadeLockedNote: makeEl("div")
   };
   const freshDefaults = { enabled: false, decisionProvider: "local-decision", decisionModel: "heuristic-v1", lowThreshold: 0.3, highThreshold: 0.75, escalateCategories: [] };
-  const freshApi = run((id) => freshEls[id] || null, doc, { cascadeLocked: false, runtime: "node" }, { state: null });
+  const freshApi = run((id) => freshEls[id] || null, doc, mockWin, { cascadeLocked: false, runtime: "node" }, { state: null });
   freshApi.loadCascadeFields(freshDefaults);
   assert.equal(freshEls.cascadeProvider.value, "local-decision");
   assert.equal(freshEls.cascadePreset.value, "cautious");
@@ -522,7 +524,7 @@ test("settings UI cascade helper keeps custom API thresholds untouched on open a
     cascadeCustomNote: makeEl("div"),
     cascadeLockedNote: makeEl("div")
   };
-  const localOnApi = run((id) => localOnEls[id] || null, doc, { cascadeLocked: false, runtime: "node" }, { state: null });
+  const localOnApi = run((id) => localOnEls[id] || null, doc, mockWin, { cascadeLocked: false, runtime: "node" }, { state: null });
   localOnApi.loadCascadeFields({ enabled: true, decisionProvider: "local-decision", decisionModel: "heuristic-v1", lowThreshold: 0.1, highThreshold: 0.95, escalateCategories: [] });
   assert.equal(localOnEls.cascadeProvider.value, "local-decision");
   assert.match(localOnEls.cascadeDestinationNote.textContent, /stays on this server/);
@@ -596,9 +598,9 @@ test("selecting self-hosted server before enabling Stage 1 still applies Cautiou
   const handlerEnd = settingsClientScript.indexOf("el('useDefaultModels').onclick =");
   const snippet = `${settingsClientScript.slice(helperStart, helperEnd)}\n${settingsClientScript.slice(handlerStart, handlerEnd)}`;
   const api = new Function(
-    "el", "document", "metaState", "markDirty", "isLocalOrPrivateHost", "updatePreviewCallEstimate",
+    "el", "document", "window", "metaState", "markDirty", "isLocalOrPrivateHost", "updatePreviewCallEstimate",
     `let cascadeState = null; let cascadeDirty = false; let cascadeLoadedUntouchedDefault = false;\n${snippet}\nreturn { loadCascadeFields, getState: () => cascadeState };`
-  )((id) => els[id] || null, { createElement: () => makeEl() }, { cascadeLocked: false, runtime: "node" }, () => {}, () => false, () => {});
+  )((id) => els[id] || null, { createElement: () => makeEl() }, { PushinSettingsFormState: createSettingsFormState() }, { cascadeLocked: false, runtime: "node" }, () => {}, () => false, () => {});
   api.loadCascadeFields({ enabled: false, decisionProvider: "local-decision", decisionModel: "heuristic-v1", lowThreshold: 0.3, highThreshold: 0.75, escalateCategories: [] });
   els.cascadeProvider.value = "system-one";
   els.cascadeProvider.onchange();

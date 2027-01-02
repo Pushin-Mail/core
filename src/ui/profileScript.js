@@ -78,21 +78,21 @@ export const settingsProfileScript = `
     return row;
   };
 
+  const getFormState = () => (typeof window !== 'undefined' && window.PushinSettingsFormState ? window.PushinSettingsFormState : null);
+
   const renderPlainBoxes = (profile) => {
     const notifyEl = el('boxNotifyMe');
     const dontEl = el('boxDontNotify');
     if (!notifyEl || !dontEl) return;
-    const isBox = Boolean(profile && profile.mode === 'boxes');
-    const priorityOn = Boolean(isBox && profile.priorityMode);
-    const cats = isBox && Array.isArray(profile.categories) ? profile.categories : [];
-    const byId = new Map(cats.filter((c) => c && typeof c === 'object').map((c) => [c.id, c]));
-    const criticalCat = byId.get('critical');
-    notifyEl.value = isBox ? String(byId.get('notify_me')?.promptGuidance ?? '') : '';
-    dontEl.value = isBox ? String(byId.get('dont_notify')?.promptGuidance ?? '') : '';
-    if (el('boxCritical')) el('boxCritical').value = isBox ? String(criticalCat?.promptGuidance ?? '') : '';
-    if (el('boxImportant')) el('boxImportant').value = isBox ? String(byId.get('important')?.promptGuidance ?? '') : '';
-    if (el('boxNormal')) el('boxNormal').value = isBox ? String(byId.get('normal')?.promptGuidance ?? '') : '';
-    if (el('boxCriticalQuietOverride')) el('boxCriticalQuietOverride').checked = criticalCat ? Boolean(criticalCat.quietHoursOverride) : true;
+    const extracted = getFormState()?.extractBoxState(profile);
+    const isBox = Boolean(extracted?.isBoxMode);
+    const priorityOn = Boolean(extracted?.priorityMode);
+    notifyEl.value = extracted ? extracted.notifyMe : '';
+    dontEl.value = extracted ? extracted.dontNotify : '';
+    if (el('boxCritical')) el('boxCritical').value = extracted ? extracted.critical : '';
+    if (el('boxImportant')) el('boxImportant').value = extracted ? extracted.important : '';
+    if (el('boxNormal')) el('boxNormal').value = extracted ? extracted.normal : '';
+    if (el('boxCriticalQuietOverride')) el('boxCriticalQuietOverride').checked = extracted ? extracted.criticalQuietHoursOverride : true;
     if (el('usePriorityBoxes')) el('usePriorityBoxes').checked = priorityOn;
     el('priorityCombineConfirm')?.classList.add('hidden');
     syncPriorityModeVisibility(priorityOn);
@@ -108,50 +108,16 @@ export const settingsProfileScript = `
     const dontEl = el('boxDontNotify');
     if (!notifyEl || !dontEl) return null;
     const priorityOn = Boolean(el('usePriorityBoxes')?.checked);
-    const categories = [];
-    if (priorityOn) {
-      const crit = String(el('boxCritical')?.value ?? '');
-      const imp = String(el('boxImportant')?.value ?? '');
-      const norm = String(el('boxNormal')?.value ?? '');
-      const critQuiet = el('boxCriticalQuietOverride') ? Boolean(el('boxCriticalQuietOverride').checked) : true;
-      if (crit.trim()) categories.push({ id: 'critical', label: 'Critical', priority: 3, notify: 'always', enabled: true, quietHoursOverride: critQuiet, promptGuidance: crit, targetFilter: null });
-      if (imp.trim()) categories.push({ id: 'important', label: 'Important', priority: 2, notify: 'always', enabled: true, quietHoursOverride: false, promptGuidance: imp, targetFilter: null });
-      if (norm.trim()) categories.push({ id: 'normal', label: 'Normal', priority: 1, notify: 'always', enabled: true, quietHoursOverride: false, promptGuidance: norm, targetFilter: null });
-    } else {
-      const notifyText = String(notifyEl.value ?? '');
-      if (notifyText.trim()) {
-        categories.push({
-          id: 'notify_me',
-          label: 'Notify me about',
-          priority: 2,
-          notify: 'always',
-          enabled: true,
-          quietHoursOverride: false,
-          promptGuidance: notifyText,
-          targetFilter: null
-        });
-      }
-    }
-    const dontText = String(dontEl.value ?? '');
-    if (dontText.trim()) {
-      categories.push({
-        id: 'dont_notify',
-        label: "Don't notify me about",
-        priority: 0,
-        notify: 'never',
-        enabled: true,
-        quietHoursOverride: false,
-        promptGuidance: dontText,
-        targetFilter: null
-      });
-    }
-    return {
-      id: priorityOn ? 'priority_boxes' : 'plain_boxes',
-      name: priorityOn ? 'Priority Boxes' : 'Plain-Language Boxes',
-      mode: 'boxes',
+    const critQuiet = el('boxCriticalQuietOverride') ? Boolean(el('boxCriticalQuietOverride').checked) : true;
+    return getFormState()?.buildBoxPromptProfile({
       priorityMode: priorityOn,
-      categories
-    };
+      notifyMe: String(notifyEl.value ?? ''),
+      critical: String(el('boxCritical')?.value ?? ''),
+      important: String(el('boxImportant')?.value ?? ''),
+      normal: String(el('boxNormal')?.value ?? ''),
+      dontNotify: String(dontEl.value ?? ''),
+      criticalQuietHoursOverride: critQuiet
+    }) || null;
   };
 
   const renderPromptProfile = (profile, preferProfile) => {

@@ -16,6 +16,7 @@ import {
 } from "../src/notifiers/index.js";
 import { mapCorePriorityForChannel, corePriorityToLevel } from "../src/notifiers/priority.js";
 import { settingsProfileScript } from "../src/ui/profileScript.js";
+import { createSettingsFormState } from "../src/core/settings-form-state.js";
 import { settingsHtml } from "../src/ui/settingsHtml.js";
 
 const realFetch = globalThis.fetch;
@@ -334,9 +335,9 @@ test("settings UI priority toggle moves text to Normal, shows combined preview w
   };
 
   const ui = new Function(
-    "el", "document", "metaState", "isPopulating", "markDirty",
+    "el", "document", "window", "metaState", "isPopulating", "markDirty",
     `${settingsProfileScript}\nreturn { renderPromptProfile, readPlainBoxesProfile, bindPlainBoxControls };`
-  )((id) => els[id] || null, { createElement: () => makeEl() }, { defaultUrgencyPrompt: "Default prompt" }, false, () => {});
+  )((id) => els[id] || null, { createElement: () => makeEl() }, { PushinSettingsFormState: createSettingsFormState() }, { defaultUrgencyPrompt: "Default prompt" }, false, () => {});
   ui.bindPlainBoxControls();
   ui.renderPromptProfile(buildBoxPromptProfile({ priorityMode: false, notifyMe: "Deliveries arriving today", dontNotify: "Newsletters" }), true);
 

@@ -23,6 +23,7 @@ import { syncEmailSource } from "../src/core/email-sync.js";
 import { createStoreBackedDedupeStore } from "../src/core/sync-stores.js";
 import { settingsUiHelpers } from "../src/ui/uiHelpers.js";
 import { settingsClientScript } from "../src/ui/clientScript.js";
+import { createSettingsFormState } from "../src/core/settings-form-state.js";
 import { listProviders } from "../src/providers/index.js";
 
 const realFetch = globalThis.fetch;
@@ -665,7 +666,7 @@ test("settings UI never renders 'retires on null' for undated retired models", (
   const body = settingsClientScript.split("bindPipelineTests();")[0];
   const api = new Function("document", "window", "readPromptProfile", "readTargetCard", "renderPromptProfile", "createTargetCard",
     `${settingsUiHelpers}\n${body}\nreturn { populateSettings, setCatalog: (c) => { providerCatalog = c; } };`
-  )({ getElementById: el, createElement: makeNode, createTextNode: makeNode }, { location: { origin: "https://example.com" } }, () => null, () => ({}), () => {}, () => makeNode());
+  )({ getElementById: el, createElement: makeNode, createTextNode: makeNode }, { location: { origin: "https://example.com" }, PushinSettingsFormState: createSettingsFormState() }, () => null, () => ({}), () => {}, () => makeNode());
   api.setCatalog(listProviders());
   api.populateSettings({
     aiProvider: "anthropic",

@@ -4,6 +4,7 @@ import { DEFAULT_SETTINGS, getSettings, hasStoredAiProvider, saveSettings, reset
 import { getOrgPolicy } from "../core/org-policy.js";
 import { detectEnvAiKeys, detectInitialAiProvider } from "../core/ai-detect.js";
 import { explainActiveModelStatus } from "../core/model-execution.js";
+import { renderSettingsFormStateScript } from "../core/settings-form-state.js";
 import { sanitizeSettingsForExport } from "../core/secret-vault.js";
 import { getProvider, CASCADE_PRESETS } from "../providers/index.js";
 import { getOllamaRuntimeGuidance, isServerlessRuntime } from "../providers/ollama.js";
@@ -94,6 +95,16 @@ export async function handleSettingsRoute(request, env) {
     return new Response(auth.error, { status: auth.status });
   }
   const tenant = auth.tenant;
+
+  if (url.pathname === "/settings/form-state.js" && request.method === "GET") {
+    return new Response(renderSettingsFormStateScript(), {
+      headers: {
+        "Content-Type": "application/javascript; charset=utf-8",
+        "Cache-Control": "no-store",
+        "X-Content-Type-Options": "nosniff"
+      }
+    });
+  }
 
   if (url.pathname === "/settings") {
     const acceptsJson = (request.headers.get("Accept") || "").toLowerCase().includes("application/json");

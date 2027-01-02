@@ -737,6 +737,7 @@ export const settingsHtml = `<!DOCTYPE html>
     </div>
   </div>
 
+  <script src="/settings/form-state.js"></script>
   <script>${settingsUiHelpers}
 ${settingsNtfyTargetScript}
 ${settingsTargetScript}

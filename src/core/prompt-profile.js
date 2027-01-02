@@ -1,4 +1,7 @@
 import { formatEnvelopeSender, isEnvelopeBatch, parseFiniteNumber } from "./envelope.js";
+import { buildBoxPromptProfile, extractBoxState } from "./settings-form-state.js";
+
+export { buildBoxPromptProfile, extractBoxState };
 
 const VALID_NOTIFY_POLICIES = new Set(["always", "if_urgent", "never"]);
 
@@ -42,72 +45,6 @@ function clampPriority(value) {
 
 export function isBoxProfile(profile) {
   return Boolean(profile && typeof profile === "object" && !Array.isArray(profile) && profile.mode === "boxes");
-}
-
-function makeBoxCategory(id, label, priority, notify, promptGuidance, quietHoursOverride = false) {
-  return {
-    id,
-    label,
-    priority,
-    notify,
-    enabled: true,
-    quietHoursOverride: Boolean(quietHoursOverride),
-    targetFilter: null,
-    promptGuidance: String(promptGuidance ?? "")
-  };
-}
-
-export function buildBoxPromptProfile(boxes = {}) {
-  const priorityMode = Boolean(boxes.priorityMode);
-  const categories = [];
-  if (priorityMode) {
-    const criticalText = String(boxes.critical ?? "");
-    const importantText = String(boxes.important ?? "");
-    const normalText = String(boxes.normal ?? "");
-    const criticalQuiet = boxes.criticalQuietHoursOverride !== false;
-    if (criticalText.trim()) categories.push(makeBoxCategory("critical", "Critical", 3, "always", criticalText, criticalQuiet));
-    if (importantText.trim()) categories.push(makeBoxCategory("important", "Important", 2, "always", importantText, false));
-    if (normalText.trim()) categories.push(makeBoxCategory("normal", "Normal", 1, "always", normalText, false));
-  } else {
-    const notifyText = String(boxes.notifyMe ?? "");
-    if (notifyText.trim()) categories.push(makeBoxCategory("notify_me", "Notify me about", 2, "always", notifyText, false));
-  }
-  const dontNotifyText = String(boxes.dontNotify ?? "");
-  if (dontNotifyText.trim()) categories.push(makeBoxCategory("dont_notify", "Don't notify me about", 0, "never", dontNotifyText, false));
-  return {
-    id: priorityMode ? "priority_boxes" : "plain_boxes",
-    name: priorityMode ? "Priority Boxes" : "Plain-Language Boxes",
-    mode: "boxes",
-    priorityMode,
-    categories
-  };
-}
-
-export function extractBoxState(profile) {
-  const empty = {
-    isBoxMode: false,
-    priorityMode: false,
-    notifyMe: "",
-    critical: "",
-    important: "",
-    normal: "",
-    dontNotify: "",
-    criticalQuietHoursOverride: true
-  };
-  if (!isBoxProfile(profile)) return empty;
-  const cats = Array.isArray(profile.categories) ? profile.categories : [];
-  const byId = new Map(cats.filter((c) => c && typeof c === "object").map((c) => [c.id, c]));
-  const criticalCat = byId.get("critical");
-  return {
-    isBoxMode: true,
-    priorityMode: Boolean(profile.priorityMode),
-    notifyMe: String(byId.get("notify_me")?.promptGuidance ?? ""),
-    critical: String(criticalCat?.promptGuidance ?? ""),
-    important: String(byId.get("important")?.promptGuidance ?? ""),
-    normal: String(byId.get("normal")?.promptGuidance ?? ""),
-    dontNotify: String(byId.get("dont_notify")?.promptGuidance ?? ""),
-    criticalQuietHoursOverride: criticalCat ? Boolean(criticalCat.quietHoursOverride) : true
-  };
 }
 
 function normalizeCategory(cat, index, preserveGuidance) {

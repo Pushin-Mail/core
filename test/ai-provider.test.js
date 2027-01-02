@@ -8,6 +8,7 @@ import { createMemoryStore } from "../src/core/store.js";
 import { saveOrgPolicy } from "../src/core/org-policy.js";
 import { tenantScopeKey } from "../src/core/context.js";
 import { settingsClientScript } from "../src/ui/clientScript.js";
+import { createSettingsFormState } from "../src/core/settings-form-state.js";
 import { settingsUiHelpers } from "../src/ui/uiHelpers.js";
 
 const realFetch = globalThis.fetch;
@@ -169,7 +170,7 @@ function createUi() {
   const body = settingsClientScript.split("bindPipelineTests();")[0];
   const api = new Function("document", "window", "readPromptProfile", "readTargetCard", "renderPromptProfile", "createTargetCard",
     `${settingsUiHelpers}\n${body}\nreturn { renderOpenAIPresets, renderProviderOptions, updateProviderFields, buildAiCredentialFields, buildSettingsPayload, populateSettings, loadAiFields, noteAiKeyInput, reconcileSavedKey, setCatalog: (c) => { providerCatalog = c; }, setMeta: (m) => { metaState = m; } };`
-  )({ getElementById: el, createElement: makeNode, createTextNode: makeNode }, { location: { origin: "https://example.com" } }, () => null, () => ({}), () => {}, () => makeNode());
+  )({ getElementById: el, createElement: makeNode, createTextNode: makeNode }, { location: { origin: "https://example.com" }, PushinSettingsFormState: createSettingsFormState() }, () => null, () => ({}), () => {}, () => makeNode());
   api.setCatalog(listProviders());
   const load = (settings) => api.loadAiFields(settings);
   const switchTo = (id) => {

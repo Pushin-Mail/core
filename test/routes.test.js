@@ -550,4 +550,24 @@ test("setup and settings HTML render clickable external service links with safe 
   }
   assert.ok(settingsHtml.includes('id="aiProviderLinks"'));
   assert.ok(settingsHtml.includes('target="_blank" rel="noopener noreferrer"'));
+  const scriptSrcIdx = settingsHtml.indexOf('<script src="/settings/form-state.js"></script>');
+  const inlineScriptIdx = settingsHtml.indexOf("<script>");
+  assert.ok(scriptSrcIdx > -1 && scriptSrcIdx < inlineScriptIdx);
+
+  const unauthScript = await handleRequest(new Request("https://ex.com/settings/form-state.js"), { ADMIN_TOKEN: "adm", SETTINGS_STORE: store });
+  assert.equal(unauthScript.status, 401);
+
+  const authScript = await handleRequest(new Request("https://ex.com/settings/form-state.js", {
+    headers: { "X-Admin-Token": "adm" }
+  }), { ADMIN_TOKEN: "adm", SETTINGS_STORE: store });
+  assert.equal(authScript.status, 200);
+  assert.equal(authScript.headers.get("Content-Type"), "application/javascript; charset=utf-8");
+  assert.equal(authScript.headers.get("Cache-Control"), "no-store");
+  assert.equal(authScript.headers.get("X-Content-Type-Options"), "nosniff");
+  const scriptBody = await authScript.text();
+  const mockWin = {};
+  new Function("window", scriptBody)(mockWin);
+  assert.equal(typeof mockWin.PushinSettingsFormState?.buildBoxPromptProfile, "function");
+  assert.equal(typeof mockWin.PushinSettingsFormState?.matchCascadePreset, "function");
+  assert.equal(typeof mockWin.PushinSettingsFormState?.switchAiCredentialFormProvider, "function");
 });

@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { settingsClientScript } from "../src/ui/clientScript.js";
+import { createSettingsFormState } from "../src/core/settings-form-state.js";
 import { settingsNtfyTargetScript } from "../src/ui/ntfyTargetScript.js";
 import { settingsTargetScript } from "../src/ui/targetScript.js";
 import { settingsUiHelpers } from "../src/ui/uiHelpers.js";
@@ -162,7 +163,7 @@ test("saving is blocked while a private ntfy card has no server", async () => {
     `${settingsClientScript.split("const initialParams")[0].split("bindPipelineTests();")[0]}\nreturn { saveAllSettings };`
   )(
     document,
-    { location: { origin: "https://ex.com", search: "", href: "https://ex.com/settings" } },
+    { location: { origin: "https://ex.com", search: "", href: "https://ex.com/settings" }, PushinSettingsFormState: createSettingsFormState() },
     async (url) => { requests.push(url); return { ok: true, status: 200, text: async () => "{}" }; },
     async (_btn, _label, fn) => fn(),
     (card) => card.missing,
