@@ -26,7 +26,8 @@ export const DEFAULT_PROVIDER_MODELS = {
   gemini: ["gemini-3.5-flash-lite"],
   ollama: ["llama3.2"],
   "ollama-cloud": ["llama3.2"],
-  "local-decision": ["heuristic-v1"]
+  "local-decision": ["heuristic-v1"],
+  "system-one": ["opendecider-nano"]
 };
 
 export const RETIRED_MODEL_ENTRIES = {

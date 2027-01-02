@@ -393,6 +393,13 @@ export const settingsHtml = `<!DOCTYPE html>
       <label class="inline-check"><input type="checkbox" id="cascadeEnabled"> Skip the LLM for clear emails</label>
       <div class="row" style="margin-top:8px;">
         <div>
+          <label for="cascadeProvider">Decision model source:</label>
+          <select id="cascadeProvider">
+            <option value="cloudflare">Cloudflare Workers AI (@cf/cloudflare/clef-flash)</option>
+            <option value="system-one">Self-hosted System One server (POST /v1/systemone)</option>
+          </select>
+        </div>
+        <div>
           <label for="cascadePreset">Confidence preset (provisional, unmeasured):</label>
           <select id="cascadePreset">
             <option value="cautious">Cautious (fewest missed emails — silent &gt;= 95%, alert &gt;= 90%)</option>
@@ -400,6 +407,22 @@ export const settingsHtml = `<!DOCTYPE html>
             <option value="aggressive">Aggressive (silent &gt;= 88%, alert &gt;= 78%)</option>
           </select>
         </div>
+      </div>
+      <div id="cascadeServerFields" class="hidden">
+        <div class="row">
+          <div>
+            <label for="cascadeBaseUrl">Decision Server URL:</label>
+            <input type="text" id="cascadeBaseUrl" placeholder="http://127.0.0.1:8011">
+          </div>
+          <div>
+            <label for="cascadeModel">Decision Model:</label>
+            <input type="text" id="cascadeModel" placeholder="opendecider-nano">
+          </div>
+        </div>
+        <div id="cascadeBaseUrlWarning" class="test-result warn hidden"></div>
+        <label for="cascadeApiKey">Decision Server API Key (optional for localhost/private addresses):</label>
+        <input type="password" id="cascadeApiKey" placeholder="Required for public HTTPS servers">
+        <div class="hint">Servers do not give equal results (for example, Ollama&apos;s <code>/v1/systemone</code> builds a different prompt than OpenDecider). A saved key is only sent to the host it was saved for.</div>
       </div>
       <div class="hint" id="cascadeDestinationNote">When enabled, email text is sent to Cloudflare Workers AI (@cf/cloudflare/clef-flash). Uncertain emails and errors go to your configured LLM.</div>
       <div class="hint hidden" id="cascadeCustomNote"></div>

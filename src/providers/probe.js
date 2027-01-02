@@ -92,8 +92,8 @@ export function resolveUnsavedAiConfig(body, savedSettings, env) {
     ? input.aiProvider.trim().toLowerCase()
     : String(saved.aiProvider || env?.AI_PROVIDER || "cloudflare").trim().toLowerCase();
 
-  if (rawProvider === "local-decision") {
-    return { error: "Provider 'local-decision' is a decision classifier, not an LLM provider.", status: 400 };
+  if (rawProvider === "local-decision" || rawProvider === "system-one") {
+    return { error: `Provider '${rawProvider}' is a decision classifier, not an LLM provider.`, status: 400 };
   }
   if (!Object.prototype.hasOwnProperty.call(PROVIDER_LABELS, rawProvider)) {
     return { error: `Unknown AI provider: ${rawProvider}`, status: 400 };

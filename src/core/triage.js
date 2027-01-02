@@ -268,7 +268,10 @@ async function runDecisionStage(env, settings, input, decisionText, activeProfil
   const lowThreshold = Number.isFinite(Number(cascadeCfg.lowThreshold)) ? Number(cascadeCfg.lowThreshold) : 0.3;
   const highThreshold = Number.isFinite(Number(cascadeCfg.highThreshold)) ? Number(cascadeCfg.highThreshold) : 0.75;
   const escalatedSet = new Set(Array.isArray(cascadeCfg.escalateCategories) ? cascadeCfg.escalateCategories : []);
-  const secrets = collectEnvAiSecrets(env, settings);
+  const secrets = [...collectEnvAiSecrets(env, settings)];
+  if (typeof cascadeCfg.decisionApiKey === "string" && cascadeCfg.decisionApiKey.trim()) {
+    secrets.push(cascadeCfg.decisionApiKey);
+  }
   let decisionInvoker = options.decisionInvoker;
   if (!decisionInvoker) {
     const { getProvider } = await import("../providers/index.js");
@@ -281,7 +284,11 @@ async function runDecisionStage(env, settings, input, decisionText, activeProfil
       profile: activeProfile,
       threshold: highThreshold,
       clefThreshold: highThreshold,
-      aiGatewayId: settings.aiGatewayId
+      aiGatewayId: settings.aiGatewayId,
+      baseUrl: cascadeCfg.decisionBaseUrl,
+      apiKey: cascadeCfg.decisionApiKey,
+      apiKeyOrigin: cascadeCfg.decisionApiKeyOrigin,
+      timeoutMs: options.decisionTimeoutMs
     });
     const normalized = normalizeDecisionOutput(raw, activeProfile, { threshold: highThreshold });
     const score = parseFiniteNumber(normalized?.score ?? normalized?.confidence);
