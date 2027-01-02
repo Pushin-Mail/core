@@ -1,5 +1,6 @@
 import { test, afterEach } from "node:test";
 import assert from "node:assert/strict";
+import { executeModelWithFallback, explainActiveModelStatus } from "../src/core/model-execution.js";
 import { RETIRED_MODEL_ENTRIES, RETIRED_MODELS } from "../src/providers/models.js";
 import {
   getRetiredModelEntry,
@@ -22,6 +23,7 @@ import { syncEmailSource } from "../src/core/email-sync.js";
 import { createStoreBackedDedupeStore } from "../src/core/sync-stores.js";
 import { settingsUiHelpers } from "../src/ui/uiHelpers.js";
 import { settingsClientScript } from "../src/ui/clientScript.js";
+import { createSettingsFormState } from "../src/core/settings-form-state.js";
 import { listProviders } from "../src/providers/index.js";
 
 const realFetch = globalThis.fetch;
@@ -664,7 +666,7 @@ test("settings UI never renders 'retires on null' for undated retired models", (
   const body = settingsClientScript.split("bindPipelineTests();")[0];
   const api = new Function("document", "window", "readPromptProfile", "readTargetCard", "renderPromptProfile", "createTargetCard",
     `${settingsUiHelpers}\n${body}\nreturn { populateSettings, setCatalog: (c) => { providerCatalog = c; } };`
-  )({ getElementById: el, createElement: makeNode, createTextNode: makeNode }, { location: { origin: "https://example.com" } }, () => null, () => ({}), () => {}, () => makeNode());
+  )({ getElementById: el, createElement: makeNode, createTextNode: makeNode }, { location: { origin: "https://example.com" }, PushinSettingsFormState: createSettingsFormState() }, () => null, () => ({}), () => {}, () => makeNode());
   api.setCatalog(listProviders());
   api.populateSettings({
     aiProvider: "anthropic",
@@ -715,4 +717,36 @@ test("concurrent live-list selections run once and send only one switch notice",
   assert.equal(b._meta.model, "gpt-6-luna");
   assert.equal(listCalls, 1);
   assert.equal(notices, 1);
+});
+
+test("model-execution module executes fallback and explains status through one shared seam", async () => {
+  const env = envWithStore();
+  const settings = {
+    aiProvider: "openai",
+    aiBaseUrl: "https://api.openai.com/v1",
+    aiApiKey: "sk-test",
+    aiModels: "gpt-4o-mini",
+    aiAutoSelectModel: false
+  };
+  const nowAfterShutdown = new Date("2027-02-01T00:00:00Z");
+  const calledModels = [];
+  const executed = await executeModelWithFallback({
+    env,
+    settings,
+    prompt: "triage prompt",
+    useProfile: false,
+    summarizeEnabled: true,
+    now: nowAfterShutdown,
+    invokeModel: async (_e, model) => {
+      calledModels.push(model);
+      return okVerdict;
+    }
+  });
+  assert.deepEqual(calledModels, ["gpt-6-luna"]);
+  assert.equal(executed.usedModel, "gpt-6-luna");
+  assert.equal(executed.modelSwap?.kind, "listed_replacement");
+
+  const status = await explainActiveModelStatus(env, settings);
+  assert.equal(status.provider, "openai");
+  assert.deepEqual(status.configuredModels, ["gpt-4o-mini"]);
 });

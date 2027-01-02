@@ -8,8 +8,8 @@ import { dispatchNotifications, getSettings } from "./settings.js";
 import { resolveStore } from "./store.js";
 import { createDeferrableCursorStore, createStoreBackedDedupeStore, createStoreBackedSyncCursorStore } from "./sync-stores.js";
 import { triageEnvelope } from "./triage.js";
-import { collectEnvAiSecrets, recordAiFailure, recordAiRecovery } from "./ai-outage.js";
-import { getActiveBoxCategories, isBoxProfile } from "./prompt-profile.js";
+import { classifyTriageOutageOutcome, collectEnvAiSecrets, isAiUnavailableError, reportTriageBatchOutage } from "./ai-outage.js";
+import { resolveProfileBoxDisplayLabel } from "./prompt-profile-verdict.js";
 import { redactAiSecrets } from "../providers/errors.js";
 import {
   listActiveEmailSourceTenants,
@@ -94,8 +94,6 @@ export function classifySourceError(err) {
   }
   return { status: "error", terminal: false, message };
 }
-
-const isAiFailure = (err) => Boolean(err && typeof err === "object" && "code" in err && err.code === "ai_unavailable");
 
 export function isSyncBlocked(source) {
   const blocked = Boolean(source.paused || source.status === "auth_expired");
@@ -345,26 +343,7 @@ export async function dryRunEmailSource(source, env, deps = {}) {
 }
 
 function resolvePreviewBoxLabel(result, activeProfile) {
-  if (result._meta?.source === "rule") {
-    return `Rule: ${result._meta.matchedRule?.rule || "rule"}`;
-  }
-  if (result._meta?.unmatched === true) {
-    return "Don't notify me about";
-  }
-  const catId = result.category_id;
-  if (catId === "dont_notify") return "Don't notify me about";
-  if (isBoxProfile(activeProfile)) {
-    const { inclusions, exclusion } = getActiveBoxCategories(activeProfile);
-    if (catId) {
-      const hit = inclusions.find((c) => c.id === catId);
-      if (hit) return hit.label;
-      if (exclusion && exclusion.id === catId) return exclusion.label;
-    }
-  } else if (activeProfile && Array.isArray(activeProfile.categories) && catId) {
-    const hit = activeProfile.categories.find((c) => c && c.id === catId);
-    if (hit?.label) return hit.label;
-  }
-  return catId || (result.is_urgent ? "Notify me about" : "Don't notify me about");
+  return resolveProfileBoxDisplayLabel(result, activeProfile);
 }
 
 function resolvePreviewReason(result) {
@@ -553,29 +532,31 @@ async function runSourceSync(inputSource, env, deps, sync) {
       };
       try {
         if (scope && await dedupeStore.has(scope)) continue;
-        const result = await triageFn(tagged, env, { tenant, settings: effectiveSettings, dispatchNotifications: dispatchOnce, dispatchSystemNotifications: dispatch, trackOutage: false });
+        const triageResult = await triageFn(tagged, env, { tenant, settings: effectiveSettings, dispatchNotifications: dispatchOnce, dispatchSystemNotifications: dispatch, trackOutage: false });
         if (scope && !claimedByDispatch) await dedupeStore.mark(scope, DEDUPE_TTL_MS).catch(() => void 0);
         processed++;
-        const resultMeta = Object(result)._meta || {};
-        if (resultMeta.source === "fallback") {
+        const outageOutcome = classifyTriageOutageOutcome(triageResult, effectiveSettings.aiProvider || env?.AI_PROVIDER || "cloudflare");
+        if (outageOutcome.kind === "failure") {
           aiFailures.push({
-            provider: String(resultMeta.provider || effectiveSettings.aiProvider || "cloudflare"),
-            message: sanitizeSourceErrorText(resultMeta.aiError?.detail || resultMeta.aiError?.summary || "AI unavailable"),
-            aiFailure: resultMeta.aiError || null,
-            err: null
+            provider: outageOutcome.provider,
+            message: sanitizeSourceErrorText(outageOutcome.message),
+            aiFailure: outageOutcome.aiFailure,
+            error: outageOutcome.error
           });
+        } else if (outageOutcome.kind === "recovered") {
+          aiSucceeded = true;
+          consecutiveOutages = 0;
         } else {
-          aiSucceeded ||= resultMeta.source !== "rule";
           consecutiveOutages = 0;
         }
       } catch (triageErr) {
         if (claimedByDispatch) await dedupeStore.delete(scope).catch(() => void 0);
-        if (!isAiFailure(triageErr)) throw triageErr;
+        if (!isAiUnavailableError(triageErr)) throw triageErr;
         aiFailures.push({
           provider: String(Object(triageErr).provider),
           message: getErrorMessage(triageErr),
           aiFailure: Object(triageErr).aiFailure || null,
-          err: triageErr
+          error: triageErr
         });
         if (!Object(triageErr).retryable) continue;
         retryableFailure = true;
@@ -599,8 +580,8 @@ async function runSourceSync(inputSource, env, deps, sync) {
 
     const aiFailure = aiFailures.at(-1);
     const hasAiState = Boolean(source.aiFailingSince || source.aiAlertSentAt);
+    const willRetry = retryableFailure && canRetry;
     if (aiFailure) {
-      const willRetry = retryableFailure && canRetry;
       if (retryableFailure) {
         if (source.aiFailingSince !== failingSince) patch.aiFailingSince = failingSince;
         if (!(nowMs - Date.parse(source.aiLastFailureAt || "") < ONE_HOUR_MS)) patch.aiLastFailureAt = nowIso;
@@ -609,33 +590,27 @@ async function runSourceSync(inputSource, env, deps, sync) {
       if (!String(source.lastError || "").startsWith("All models failed") && source.lastError !== nextLastError) {
         patch.lastError = nextLastError;
       }
-      const failureError = aiFailure.err || Object.assign(new Error(aiFailure.message), {
-        provider: aiFailure.provider,
-        aiFailure: aiFailure.aiFailure
+    }
+    const batchOutage = await reportTriageBatchOutage(env, {
+      failures: aiFailures,
+      recovered: aiSucceeded,
+      provider: effectiveSettings.aiProvider || env?.AI_PROVIDER || "cloudflare",
+      lastMessageAlertAt: source.aiAlertSentAt
+    }, effectiveSettings, {
+      tenant,
+      now: nowMs,
+      sourceLabel: source.label,
+      willRetry,
+      dispatchNotifications: dispatch
+    });
+    if (batchOutage.shouldStampMessageAlert) {
+      patch.aiAlertSentAt = nowIso;
+    } else if (batchOutage.kind === "recovered" && hasAiState) {
+      Object.assign(patch, {
+        aiFailingSince: null,
+        aiLastFailureAt: null,
+        ...(batchOutage.clearMessageAlert ? { aiAlertSentAt: null } : {})
       });
-      const messageAlertSuppressed = nowMs - Date.parse(source.aiAlertSentAt || "") < ONE_DAY_MS;
-      const outcome = await recordAiFailure(env, failureError, effectiveSettings, {
-        tenant,
-        now: nowMs,
-        sourceLabel: source.label,
-        willRetry,
-        skipMessageAlert: messageAlertSuppressed,
-        dispatchNotifications: dispatch
-      });
-      if (outcome.alerted) patch.aiAlertSentAt = nowIso;
-    } else if (aiSucceeded) {
-      const recovered = await recordAiRecovery(env, effectiveSettings.aiProvider || env?.AI_PROVIDER || "cloudflare", effectiveSettings, {
-        tenant,
-        now: nowMs,
-        dispatchNotifications: dispatch
-      });
-      if (hasAiState) {
-        Object.assign(patch, {
-          aiFailingSince: null,
-          aiLastFailureAt: null,
-          ...((recovered.transitioned || !(nowMs - Date.parse(source.aiAlertSentAt || "") < ONE_DAY_MS)) ? { aiAlertSentAt: null } : {})
-        });
-      }
     }
     const keepAiError = Boolean(aiFailure) || (!aiSucceeded && hasAiState);
     if (healing) patch.paused = false;

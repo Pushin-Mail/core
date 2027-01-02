@@ -1,17 +1,12 @@
-import { DEFAULT_BASE_URLS, RETIRED_MODEL_ENTRIES } from "./models.js";
-import { UNKNOWN_KEY_ORIGIN, openAIKeyOrigin, resolveOpenAIBaseUrl } from "./hosts.js";
-import { ollamaCloudKeyOrigin, ollamaKeyOrigin, resolveOllamaBaseUrl } from "./ollama.js";
+import { RETIRED_MODEL_ENTRIES } from "./models.js";
+import { UNKNOWN_KEY_ORIGIN } from "./hosts.js";
+import {
+  isValidHttpUrl,
+  resolveProviderBaseUrl,
+  resolveProviderKeyOrigin
+} from "./connection.js";
 
 const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
-
-function parseHttpUrl(url) {
-  try {
-    const parsed = new URL(String(url || "").trim());
-    return /^https?:$/.test(parsed.protocol) ? parsed : null;
-  } catch {
-    return null;
-  }
-}
 
 export function normalizeModelKey(provider, model) {
   const clean = String(model || "").trim();
@@ -25,20 +20,13 @@ export function resolveEffectiveBaseUrl(provider, settings, env) {
   const id = String(provider || "cloudflare").trim().toLowerCase();
   const keyOwner = String(settings?.aiApiKeyProvider || "").trim().toLowerCase();
   const ownedBaseUrl = !keyOwner || keyOwner === id ? String(settings?.aiBaseUrl || "").trim() : "";
-  if (id === "openai") return resolveOpenAIBaseUrl(env, ownedBaseUrl);
-  if (id === "ollama") return resolveOllamaBaseUrl(env, ownedBaseUrl);
-  if (ownedBaseUrl) return ownedBaseUrl;
-  return Object.prototype.hasOwnProperty.call(DEFAULT_BASE_URLS, id) ? DEFAULT_BASE_URLS[id] : "";
+  return resolveProviderBaseUrl(id, env, ownedBaseUrl);
 }
 
 export function resolveProviderOrigin(provider, baseUrl, env) {
   const id = String(provider || "cloudflare").trim().toLowerCase();
   if (id === "cloudflare") return "cloudflare";
-  if (id === "openai") return openAIKeyOrigin(env, baseUrl);
-  if (id === "ollama") return ollamaKeyOrigin(env, baseUrl);
-  if (id === "ollama-cloud") return ollamaCloudKeyOrigin(baseUrl);
-  const parsed = parseHttpUrl(baseUrl || (Object.prototype.hasOwnProperty.call(DEFAULT_BASE_URLS, id) ? DEFAULT_BASE_URLS[id] : ""));
-  return parsed?.origin || UNKNOWN_KEY_ORIGIN;
+  return resolveProviderKeyOrigin(id, env, baseUrl) || UNKNOWN_KEY_ORIGIN;
 }
 
 export function isPastShutdownDate(entry, nowDate = new Date()) {
@@ -53,7 +41,7 @@ export function isPastShutdownDate(entry, nowDate = new Date()) {
 function hostMatchesEntry(entry, provider, baseUrl, env) {
   if (!Array.isArray(entry?.hosts) || entry.hosts.length === 0) return true;
   const effectiveUrl = baseUrl || resolveEffectiveBaseUrl(provider, {}, env);
-  const hostname = parseHttpUrl(effectiveUrl)?.hostname?.toLowerCase() || "";
+  const hostname = isValidHttpUrl(effectiveUrl)?.hostname?.toLowerCase() || "";
   if (!hostname) return false;
   return entry.hosts.some((allowed) => String(allowed || "").trim().toLowerCase() === hostname);
 }

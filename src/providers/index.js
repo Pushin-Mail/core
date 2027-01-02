@@ -2,12 +2,12 @@ import { invokeModel as invokeCloudflare } from "./cloudflare.js";
 import { invokeOpenAI } from "./openai.js";
 import { invokeAnthropic } from "./anthropic.js";
 import { invokeGemini } from "./gemini.js";
-import { invokeOllama, invokeOllamaCloud, ollamaKeyOrigin, ollamaCloudKeyOrigin } from "./ollama.js";
+import { invokeOllama, invokeOllamaCloud } from "./ollama.js";
 import { CASCADE_PRESETS, createLocalDecisionProvider, normalizeDecisionOutput, createModelCascade } from "./decision.js";
 import { DEFAULT_BASE_URLS, DEFAULT_PROVIDER_MODELS, RETIRED_MODELS, isForeignDefaultBaseUrl } from "./models.js";
 import { buildSystemOneRequest, isClefModel, parseSystemOneResponse, resolveSystemOneModel } from "./system-one.js";
 import { invokeSystemOneServer, normalizeSystemOneEndpoint } from "./system-one-server.js";
-import { openAIKeyOrigin } from "./hosts.js";
+import { resolveSavedAiConnection } from "./connection.js";
 
 const defaultDecisionProvider = createLocalDecisionProvider();
 
@@ -124,12 +124,8 @@ export function createModelInvoker(settings = {}, env = {}) {
   if (provider.kind === "decision") {
     throw new Error(`Provider '${providerName}' is a decision classifier; configure it via cascade.decisionProvider instead of aiProvider`);
   }
-  const keyOwner = String(settings.aiApiKeyProvider || "").toLowerCase();
-  const ownsCredentials = !keyOwner || keyOwner === provider.id;
-  const options = {
+  const baseOptions = {
     aiGatewayId: settings.aiGatewayId ?? env?.AI_GATEWAY_ID,
-    apiKey: ownsCredentials ? settings.aiApiKey : "",
-    baseUrl: ownsCredentials ? settings.aiBaseUrl : "",
     temperature: settings.aiTemperature,
     maxTokens: settings.aiMaxTokens,
     summarize: settings.summarize !== false,
@@ -138,20 +134,14 @@ export function createModelInvoker(settings = {}, env = {}) {
 
   return (runtimeEnv, model, prompt, callOptions = {}) => {
     const activeEnv = runtimeEnv || env;
-    if (isForeignDefaultBaseUrl(provider.id, options.baseUrl)) {
-      throw new Error(`Base URL ${options.baseUrl} belongs to another provider, not ${provider.label}. Update it in Settings -> AI Configuration.`);
+    const resolved = resolveSavedAiConnection({ ...settings, aiProvider: provider.id }, activeEnv);
+    if (isForeignDefaultBaseUrl(provider.id, resolved.rawBaseUrl)) {
+      throw new Error(`Base URL ${resolved.rawBaseUrl} belongs to another provider, not ${provider.label}. Update it in Settings -> AI Configuration.`);
     }
-    const originForProvider = provider.id === "openai"
-      ? openAIKeyOrigin(activeEnv, options.baseUrl)
-      : provider.id === "ollama"
-        ? ollamaKeyOrigin(activeEnv, options.baseUrl)
-        : provider.id === "ollama-cloud"
-          ? ollamaCloudKeyOrigin(options.baseUrl)
-          : "";
-    const keyLeftHost = Boolean(originForProvider && settings.aiApiKeyOrigin && settings.aiApiKeyOrigin !== originForProvider);
     const callContext = {
-      ...options,
-      ...(keyLeftHost ? { apiKey: "" } : {}),
+      ...baseOptions,
+      apiKey: resolved.apiKey,
+      baseUrl: resolved.rawBaseUrl,
       ...(callOptions?.input !== undefined ? { input: callOptions.input } : {}),
       ...(callOptions?.profile !== undefined ? { profile: callOptions.profile } : {}),
       ...(callOptions?.clefThreshold !== undefined ? { clefThreshold: callOptions.clefThreshold } : {})

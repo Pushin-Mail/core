@@ -349,6 +349,11 @@ export interface ConversationBuffer {
   ingest: (envelope: MessageEnvelope, options?: Record<string, any>) => Promise<any>;
   flush: (key: string, options?: { reason?: string }) => Promise<any>;
   flushDue: (atMs?: number) => Promise<any[]>;
+  restorePending?: (atMs?: number) => Promise<{
+    flushed: any[];
+    scheduled: number;
+    failed: Array<{ key: string; error: unknown }>;
+  }>;
   flushAll: (reason?: string) => Promise<any[]>;
   shouldSuppressAlert: (key: string, priority?: number, atMs?: number) => {
     suppressed: boolean;

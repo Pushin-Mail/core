@@ -227,3 +227,50 @@ test("conversationBuffer honors alwaysUrgentConversations, avoids state leaks on
   assert.equal(flushed.length, 2);
   buffer.dispose();
 });
+
+test("conversationBuffer sets retry nextFlushAt and reschedules after failed flush", async () => {
+  let nowMs = 1000;
+  let shouldFail = true;
+  const scheduled = [];
+  const flushedBatches = [];
+  const buffer = createConversationBuffer({
+    debounceMs: 5000,
+    maxWaitMs: 20000,
+    now: () => nowMs,
+    schedule: (fn, ms) => {
+      scheduled.push({ fn, ms });
+      return scheduled.length;
+    },
+    cancel: () => {},
+    onFlushError: () => {},
+    onFlush: async (batch) => {
+      if (shouldFail) throw new Error("temporary outage");
+      flushedBatches.push(batch);
+      return "ok";
+    }
+  });
+
+  const ingested = await buffer.ingest({
+    source: { kind: "chat", provider: "tg" },
+    conversation: { id: "retry-room", type: "dm" },
+    bodyText: "ping"
+  });
+  assert.equal(scheduled.length, 1);
+  assert.equal(scheduled[0].ms, 5000);
+
+  nowMs = 6000;
+  await assert.rejects(() => buffer.flush(ingested.key, { reason: "due" }), /temporary outage/);
+  const failedState = buffer.getState(ingested.key);
+  assert.equal(failedState.pending.length, 1);
+  assert.equal(failedState.nextFlushAt, 11000);
+  assert.equal(scheduled.length, 2);
+  assert.equal(scheduled[1].ms, 5000);
+
+  shouldFail = false;
+  nowMs = 11000;
+  const due = await buffer.flushDue(nowMs);
+  assert.equal(due.length, 1);
+  assert.equal(flushedBatches.length, 1);
+  assert.equal(flushedBatches[0].messages[0].bodyText, "ping");
+  buffer.dispose();
+});

@@ -2,7 +2,8 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createLocalDecisionProvider, createModelCascade, createModelInvoker, normalizeDecisionOutput, listProviders } from "../src/providers/index.js";
 import { triageEnvelope } from "../src/core/triage.js";
-import { DEFAULT_PROMPT_PROFILE } from "../src/core/prompt-profile.js";
+import { buildBoxPromptProfile, DEFAULT_PROMPT_PROFILE } from "../src/core/prompt-profile.js";
+import { applyCategoryPolicy, resolveProfileBoxDisplayLabel } from "../src/core/prompt-profile-verdict.js";
 import { createMemoryStore } from "../src/core/store.js";
 
 test("PROVIDER_CATALOG marks kind llm/decision and exposes local-decision", () => {
@@ -454,4 +455,41 @@ test("cascade escalates missing profile labels and preserves other decision prov
     normalizeDecisionOutput({ is_urgent: false, category_id: null, label: "critical_security", score: 0.86 }, customProfile).label,
     "critical_security"
   );
+});
+
+test("createModelCascade and triage agree on box_low_confidence escalation and PromptProfile verdicts", async () => {
+  const boxProfile = buildBoxPromptProfile({
+    notifyMe: "Direct customer escalations",
+    dontNotify: "Marketing blasts"
+  });
+  let llmCalls = 0;
+  const cascade = createModelCascade({
+    decisionInvoker: async () => ({ label: "notify_me", score: 0.1 }),
+    llmInvoker: async () => {
+      llmCalls++;
+      return { is_urgent: true, account_type: "WORK", reason: "LLM escalated", summary: "Escalated" };
+    },
+    lowThreshold: 0.3,
+    highThreshold: 0.75,
+    profile: boxProfile
+  });
+  const out = await cascade({}, "m", "Unclear customer note");
+  assert.equal(out._cascade.stage, "llm");
+  assert.equal(out._cascade.escalated, true);
+  assert.equal(out._cascade.escalationReason, "box_low_confidence");
+  assert.equal(llmCalls, 1);
+
+  const conflictVerdict = applyCategoryPolicy({
+    is_urgent: false,
+    account_type: "WORK",
+    reason: "matched both",
+    summary: "s",
+    matched_boxes: ["notify_me", "dont_notify"],
+    conflict_resolution: "unclear",
+    confidence: 0.8
+  }, boxProfile, {});
+  assert.equal(conflictVerdict.triage.is_urgent, true);
+  assert.equal(conflictVerdict.triage.category_id, "notify_me");
+  assert.equal(resolveProfileBoxDisplayLabel(conflictVerdict.triage, boxProfile), "Notify me about");
+  assert.equal(resolveProfileBoxDisplayLabel({ category_id: "dont_notify", _meta: { unmatched: true } }, boxProfile), "Don't notify me about");
 });

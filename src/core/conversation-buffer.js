@@ -1,71 +1,18 @@
-import { resolveTenantContext, tenantScopeKey } from "./context.js";
-import { normalizeEnvelope } from "./envelope.js";
-import { evaluatePreRules, matchesConversationPattern, matchesSenderPattern } from "./rules.js";
+import {
+  DEFAULT_BUFFER_CONFIG,
+  applyIngestTransition,
+  applyRecordedAlert,
+  commitFlushFailure,
+  commitFlushSuccess,
+  evaluateAlertCooldown,
+  evaluateStructuralFilter,
+  isFlushDue,
+  prepareFlushTransition,
+  resolveBatchMode,
+  resolveIngestTarget
+} from "./conversation-buffer-state.js";
 
-export const DEFAULT_BUFFER_CONFIG = {
-  debounceMs: 10000, maxWaitMs: 45000, maxBatchSize: 20, maxContextMessages: 15,
-  contextTtlMs: 20 * 60 * 1000, alertCooldownMs: 0, bufferedKinds: ["chat"],
-  dropSystemEvents: true, dropEmptyMessages: true, ignoreUnmentionedGroupMessages: false,
-  allowMentionsInMuted: false, burstThreshold: 0, burstWindowMs: 60000,
-  mutedConversationIds: [], autoSchedule: true
-};
-
-export function resolveBatchMode(envelope, config = DEFAULT_BUFFER_CONFIG) {
-  if (envelope?.batchMode === "immediate" || envelope?.batchMode === "buffered") return envelope.batchMode;
-  const kind = envelope?.source?.kind || "email";
-  if (kind === "email") return "immediate";
-  const bufferedKinds = Array.isArray(config?.bufferedKinds) ? config.bufferedKinds : DEFAULT_BUFFER_CONFIG.bufferedKinds;
-  return bufferedKinds.includes(kind) ? "buffered" : "immediate";
-}
-
-function isEmptyContent(envelope) {
-  return !String(envelope?.bodyText || "").trim()
-    && !(Array.isArray(envelope?.attachmentsMeta) && envelope.attachmentsMeta.length > 0)
-    && !(Array.isArray(envelope?.signals?.attachmentTypes) && envelope.signals.attachmentTypes.length > 0);
-}
-
-export function evaluateStructuralFilter(envelope, configInput = {}, settings, state, nowMs = Date.now()) {
-  const config = { ...DEFAULT_BUFFER_CONFIG, ...configInput };
-  if (config.dropSystemEvents !== false && envelope?.signals?.isSystemEvent) {
-    return { drop: true, reason: "system_event", directTrigger: false };
-  }
-  if (config.dropEmptyMessages !== false && isEmptyContent(envelope)) {
-    return { drop: true, reason: "empty_message", directTrigger: false };
-  }
-
-  const isVip = Boolean(matchesSenderPattern(envelope?.sender, settings?.rules?.alwaysUrgentSenders));
-  const isDirectTrigger = Boolean(envelope?.signals?.mentionsMe || envelope?.signals?.isReplyToMe || isVip);
-  const mutedPatterns = [
-    ...(Array.isArray(config.mutedConversationIds) ? config.mutedConversationIds : []),
-    ...(Array.isArray(settings?.rules?.ignoreConversations) ? settings.rules.ignoreConversations : [])
-  ];
-  if (matchesConversationPattern(envelope?.conversation, mutedPatterns) && !(config.allowMentionsInMuted && isDirectTrigger)) {
-    return { drop: true, reason: "muted_conversation", directTrigger: isDirectTrigger };
-  }
-
-  const isGroupLike = envelope?.conversation?.type === "group" || envelope?.conversation?.type === "channel";
-  const isAlwaysUrgentConv = Boolean(matchesConversationPattern(envelope?.conversation, settings?.rules?.alwaysUrgentConversations));
-  if (config.ignoreUnmentionedGroupMessages && isGroupLike && !isDirectTrigger && !isAlwaysUrgentConv) {
-    const threshold = Number(config.burstThreshold) || 0;
-    const windowMs = Number(config.burstWindowMs) > 0 ? Number(config.burstWindowMs) : DEFAULT_BUFFER_CONFIG.burstWindowMs;
-    const recentCount = threshold > 0 && Array.isArray(state?.recentArrivalTimes)
-      ? state.recentArrivalTimes.filter((ts) => nowMs - ts <= windowMs).length
-      : 0;
-    if (threshold <= 0 || recentCount < threshold) {
-      return { drop: true, reason: "unmentioned_group", directTrigger: false };
-    }
-  }
-  return { drop: false, reason: null, directTrigger: isDirectTrigger };
-}
-
-function createEmptyState(tenant, envelope) {
-  return {
-    tenant, accountId: envelope.accountId, source: { ...envelope.source },
-    conversation: { ...envelope.conversation }, pending: [], context: [],
-    recentArrivalTimes: [], firstPendingAt: null, nextFlushAt: null,
-    timer: null, lastAlertedAt: null, lastAlertPriority: null
-  };
-}
+export { DEFAULT_BUFFER_CONFIG, evaluateStructuralFilter, resolveBatchMode };
 
 export function createConversationBuffer(options = {}) {
   const config = { ...DEFAULT_BUFFER_CONFIG, ...options };
@@ -77,123 +24,79 @@ export function createConversationBuffer(options = {}) {
   const schedule = typeof options.schedule === "function" ? options.schedule : (fn, ms) => setTimeout(fn, ms);
   const cancel = typeof options.cancel === "function" ? options.cancel : (id) => clearTimeout(id);
   const states = new Map();
+  const timers = new Map();
 
-  const clearTimer = (state) => {
-    if (state?.timer !== null && state?.timer !== undefined) {
-      cancel(state.timer);
-      state.timer = null;
+  const clearTimer = (key) => {
+    const id = timers.get(key);
+    if (id !== undefined) {
+      cancel(id);
+      timers.delete(key);
     }
   };
 
-  const getOrCreateState = (key, tenant, envelope) => {
-    let state = states.get(key);
-    if (!state) {
-      state = createEmptyState(tenant, envelope);
-      states.set(key, state);
-    } else {
-      state.conversation = { ...state.conversation, ...envelope.conversation };
-    }
-    return state;
+  const scheduleFlush = (key, flushReason, delayMs) => {
+    if (config.autoSchedule === false) return;
+    clearTimer(key);
+    timers.set(key, schedule(() => {
+      Promise.resolve(flush(key, { reason: flushReason })).catch((err) => {
+        if (onFlushError) onFlushError(err, { key, reason: flushReason });
+        else console.error("ConversationBuffer auto-flush failed:", err);
+      });
+    }, Math.max(0, delayMs)));
   };
 
   const flush = async (key, { reason = "manual" } = {}) => {
     const state = states.get(key);
-    if (!state || state.pending.length === 0) return null;
-    clearTimer(state);
-    const currentMs = now();
-    const ttlMs = Number(config.contextTtlMs);
-    if (Number.isFinite(ttlMs) && ttlMs > 0) {
-      state.context = state.context.filter((item) => currentMs - item.bufferedAt <= ttlMs);
-    }
-    const prevFirstPendingAt = state.firstPendingAt;
-    const messages = state.pending.splice(0, state.pending.length);
-    const contextMessages = state.context.map(({ bufferedAt: _bufferedAt, ...msg }) => msg);
-    state.firstPendingAt = null;
-    state.nextFlushAt = null;
-
-    const batch = {
-      kind: "batch", key, tenant: { ...state.tenant }, accountId: state.accountId,
-      source: { ...state.source }, conversation: { ...state.conversation },
-      messages, contextMessages, reason, flushedAt: new Date(currentMs).toISOString()
-    };
+    const prepared = prepareFlushTransition(state, key, reason, config, now());
+    if (!prepared) return null;
+    clearTimer(key);
     let result;
     try {
-      result = onFlush ? await onFlush(batch) : undefined;
+      result = onFlush ? await onFlush(prepared.batch) : undefined;
     } catch (err) {
-      state.pending.unshift(...messages);
-      if (state.firstPendingAt === null) state.firstPendingAt = prevFirstPendingAt ?? currentMs;
+      const retry = commitFlushFailure(state, prepared.messages, prepared.prevFirstPendingAt, config, prepared.currentMs);
+      scheduleFlush(key, "retry", retry.delayMs);
       throw err;
     }
-    for (const msg of messages) state.context.push({ ...msg, bufferedAt: currentMs });
-    const maxCtx = Math.max(0, Number(config.maxContextMessages) || 0);
-    if (state.context.length > maxCtx) state.context = maxCtx === 0 ? [] : state.context.slice(-maxCtx);
-    return { batch, result };
+    commitFlushSuccess(state, prepared.messages, config, prepared.currentMs);
+    return { batch: prepared.batch, result };
   };
 
   const ingest = async (rawEnvelope, ingestOptions = {}) => {
-    const effectiveSettings = ingestOptions.settings || defaultSettings;
-    const tenant = resolveTenantContext(ingestOptions.tenant || rawEnvelope?.tenant);
-    const envelope = normalizeEnvelope(rawEnvelope, { maxBodyLength: effectiveSettings?.maxBodyLength });
-    const key = tenantScopeKey(tenant, "conv", envelope.accountId, envelope.conversation.id);
+    const target = resolveIngestTarget(rawEnvelope, ingestOptions, defaultSettings);
+    const existing = states.get(target.key) || null;
+    const transition = applyIngestTransition(existing, target, config, now());
 
-    if (resolveBatchMode(envelope, config) === "immediate") {
-      const result = onBypass ? await onBypass(envelope, { key, tenant }) : undefined;
-      return { action: "bypass", key, envelope, result };
+    if (transition.kind === "bypass") {
+      const result = onBypass ? await onBypass(transition.envelope, { key: transition.key, tenant: transition.tenant }) : undefined;
+      return { action: "bypass", key: transition.key, envelope: transition.envelope, result };
+    }
+    if (transition.kind === "dropped") {
+      if (transition.nextState) states.set(transition.key, transition.nextState);
+      return { action: "dropped", key: transition.key, reason: transition.reason, envelope: transition.envelope };
+    }
+    if (transition.kind === "ignored") {
+      return { action: "ignored", key: transition.key, reason: transition.reason, ruleVerdict: transition.ruleVerdict, envelope: transition.envelope };
     }
 
-    const currentMs = now();
-    const existingState = states.get(key) || null;
-    const isCountableGroupMessage = config.burstThreshold > 0
-      && (envelope.conversation.type === "group" || envelope.conversation.type === "channel")
-      && !(config.dropSystemEvents !== false && envelope.signals?.isSystemEvent)
-      && !(config.dropEmptyMessages !== false && isEmptyContent(envelope));
-    const preWindowMs = Number(config.burstWindowMs) > 0 ? Number(config.burstWindowMs) : DEFAULT_BUFFER_CONFIG.burstWindowMs;
-    const previewState = isCountableGroupMessage
-      ? { recentArrivalTimes: [...(existingState?.recentArrivalTimes || []).filter((ts) => currentMs - ts <= preWindowMs), currentMs] }
-      : existingState;
-
-    const filter = evaluateStructuralFilter(envelope, config, effectiveSettings, previewState, currentMs);
-    if (filter.drop) {
-      if (filter.reason === "unmentioned_group" && isCountableGroupMessage) {
-        const tracked = getOrCreateState(key, tenant, envelope);
-        tracked.recentArrivalTimes = previewState.recentArrivalTimes;
-      }
-      return { action: "dropped", key, reason: filter.reason, envelope };
+    states.set(transition.key, transition.nextState);
+    if (transition.kind === "flush") {
+      return {
+        action: "flushed",
+        key: transition.key,
+        reason: transition.reason,
+        ...(transition.ruleVerdict ? { ruleVerdict: transition.ruleVerdict } : {}),
+        ...(await flush(transition.key, { reason: transition.reason }))
+      };
     }
 
-    const ruleSettings = effectiveSettings && config.allowMentionsInMuted && filter.directTrigger
-      ? { ...effectiveSettings, rules: { ...(effectiveSettings.rules || {}), ignoreConversations: [] } }
-      : effectiveSettings;
-    const ruleVerdict = evaluatePreRules(envelope, ruleSettings);
-    if (ruleVerdict && ruleVerdict.is_urgent === false) {
-      return { action: "ignored", key, reason: ruleVerdict._ruleMatch?.rule || "rule", ruleVerdict, envelope };
-    }
-
-    const state = getOrCreateState(key, tenant, envelope);
-    if (isCountableGroupMessage) state.recentArrivalTimes = previewState.recentArrivalTimes;
-    state.pending.push(envelope);
-    if (state.firstPendingAt === null) state.firstPendingAt = currentMs;
-    if (ruleVerdict?.is_urgent === true) {
-      return { action: "flushed", key, reason: "urgent_fast_path", ruleVerdict, ...(await flush(key, { reason: "urgent_fast_path" })) };
-    }
-    if (state.pending.length >= Math.max(1, Number(config.maxBatchSize) || 1)) {
-      return { action: "flushed", key, reason: "max_batch_size", ...(await flush(key, { reason: "max_batch_size" })) };
-    }
-
-    const maxWaitDeadline = state.firstPendingAt + Math.max(0, Number(config.maxWaitMs) || 0);
-    const debounceDeadline = currentMs + Math.max(0, Number(config.debounceMs) || 0);
-    state.nextFlushAt = Math.min(debounceDeadline, maxWaitDeadline);
-    const flushReason = state.nextFlushAt === maxWaitDeadline ? "max_wait" : "debounce";
-    if (config.autoSchedule !== false) {
-      clearTimer(state);
-      state.timer = schedule(() => {
-        Promise.resolve(flush(key, { reason: flushReason })).catch((err) => {
-          if (onFlushError) onFlushError(err, { key, reason: flushReason });
-          else console.error("ConversationBuffer auto-flush failed:", err);
-        });
-      }, Math.max(0, state.nextFlushAt - currentMs));
-    }
-    return { action: "buffered", key, pendingCount: state.pending.length, nextFlushAt: state.nextFlushAt };
+    scheduleFlush(transition.key, transition.flushReason, transition.delayMs);
+    return {
+      action: "buffered",
+      key: transition.key,
+      pendingCount: transition.pendingCount,
+      nextFlushAt: transition.nextFlushAt
+    };
   };
 
   return {
@@ -202,7 +105,7 @@ export function createConversationBuffer(options = {}) {
     async flushDue(atMs = now()) {
       const out = [];
       for (const [key, state] of states.entries()) {
-        if (state.pending.length > 0 && state.nextFlushAt !== null && state.nextFlushAt <= atMs) {
+        if (isFlushDue(state, atMs)) {
           const item = await flush(key, { reason: "due" });
           if (item) out.push(item);
         }
@@ -220,35 +123,23 @@ export function createConversationBuffer(options = {}) {
       return out;
     },
     shouldSuppressAlert(key, priority = 0, atMs = now()) {
-      const state = states.get(key);
-      const cooldownMs = Number(config.alertCooldownMs) || 0;
-      const meta = { lastAlertedAt: state?.lastAlertedAt ?? null, lastAlertPriority: state?.lastAlertPriority ?? null };
-      if (!state || cooldownMs <= 0 || state.lastAlertedAt === null || atMs - state.lastAlertedAt >= cooldownMs) {
-        return { suppressed: false, escalated: false, ...meta };
-      }
-      const escalated = Number(priority) > Number(state.lastAlertPriority ?? -1);
-      return { suppressed: !escalated, escalated, ...meta };
+      return evaluateAlertCooldown(states.get(key), priority, config, atMs);
     },
     recordAlert(key, priority = 0, atMs = now()) {
       const state = states.get(key);
       if (!state) return;
-      state.lastAlertedAt = atMs;
-      state.lastAlertPriority = Number(priority) || 0;
+      applyRecordedAlert(state, priority, atMs);
     },
     getState(key) {
       const state = states.get(key);
-      if (!state) return null;
-      const { timer: _timer, ...snapshot } = state;
-      return structuredClone(snapshot);
+      return state ? structuredClone(state) : null;
     },
     clear(key) {
-      const state = states.get(key);
-      if (!state) return;
-      clearTimer(state);
+      clearTimer(key);
       states.delete(key);
     },
     dispose() {
-      for (const state of states.values()) clearTimer(state);
+      for (const key of timers.keys()) clearTimer(key);
       states.clear();
     }
   };

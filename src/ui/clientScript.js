@@ -186,41 +186,30 @@ export const settingsClientScript = `
   const buildAiCredentialFields = () => {
     const aiApiKey = el('aiApiKey').value;
     const aiBaseUrl = el('aiBaseUrl').value;
-    if (aiForeignCredentials && !aiApiKey && !aiBaseUrl) return {};
-    return { aiApiKey, aiApiKeyProvider: aiKeyOwner, aiBaseUrl };
+    return window.PushinSettingsFormState.buildAiCredentialSavePayload(aiForeignCredentials, aiKeyOwner, aiApiKey, aiBaseUrl);
   };
 
   const loadAiFields = (s) => {
-    aiSavedKey = s.aiApiKey || '';
-    aiKeyOwner = aiSavedKey ? (s.aiApiKeyProvider || s.aiProvider || 'cloudflare') : '';
-    aiSavedOwner = aiKeyOwner;
-    aiSavedBaseUrl = s.aiBaseUrl || 'https://api.openai.com/v1';
-    aiKeyDrafts = aiKeyOwner ? { [aiKeyOwner]: { key: aiSavedKey, baseUrl: s.aiBaseUrl || '' } } : {};
     el('aiModels').value = s.aiModels || '';
     if (typeof renderOrderedModels === 'function') renderOrderedModels();
-    el('aiBaseUrl').value = s.aiBaseUrl || '';
-    el('aiApiKey').value = aiSavedKey;
-    aiForeignCredentials = false;
     aiProviderDirty = false;
     aiModelsDirty = false;
     renderProviderOptions(s.aiProvider || 'cloudflare');
     const provider = el('aiProvider').value;
     const selected = providerCatalog.find((p) => p.id === provider);
-    const notes = [];
-    if (metaState?.aiProviderError) {
-      notes.push(metaState.aiProviderError);
-      el('aiConfigSection').open = true;
-    }
-    aiForeignCredentials = Boolean((selected?.requiresApiKey || selected?.supportsApiKey) && aiKeyOwner && aiKeyOwner !== provider);
-    if (aiForeignCredentials) {
-      el('aiApiKey').value = '';
-      el('aiBaseUrl').value = '';
-      aiKeyOwner = '';
-      notes.push('The saved API key and base URL belong to another provider and are not used for ' + providerLabel(provider) + '. Entering either one here replaces them.');
-    }
+    const init = window.PushinSettingsFormState.initAiCredentialFormState(s, selected, metaState, providerLabel);
+    aiSavedKey = init.aiSavedKey;
+    aiKeyOwner = init.aiKeyOwner;
+    aiSavedOwner = init.aiSavedOwner;
+    aiSavedBaseUrl = init.aiSavedBaseUrl;
+    aiKeyDrafts = init.aiKeyDrafts;
+    aiForeignCredentials = init.aiForeignCredentials;
+    el('aiApiKey').value = init.visibleKey;
+    el('aiBaseUrl').value = init.visibleBaseUrl;
+    if (metaState?.aiProviderError) el('aiConfigSection').open = true;
     updateBaseUrlWarning();
     clearAiResults();
-    showAiNote(notes);
+    showAiNote(init.notes);
     updateRetiredNote();
   };
 
@@ -236,32 +225,14 @@ export const settingsClientScript = `
     showAiNote(['The saved API key belongs to another host, so it was removed. Enter a key for the current base URL if it needs one.']);
   };
 
-  const isLocalOrPrivateHost = (url) => {
-    try {
-      const parsed = new URL(String(url || '').trim());
-      if (!/^https?:$/.test(parsed.protocol)) return false;
-      const h = parsed.hostname || '';
-      return /^(localhost|ollama|\\[::1\\])$/.test(h)
-        || /^(127|10)\\.\\d+\\.\\d+\\.\\d+$/.test(h)
-        || /^192\\.168\\.\\d+\\.\\d+$/.test(h)
-        || /^172\\.(1[6-9]|2\\d|3[01])\\.\\d+\\.\\d+$/.test(h)
-        || /^\\[f[cd][0-9a-f]{2}:/.test(h);
-    } catch {
-      return false;
-    }
-  };
+  const isLocalOrPrivateHost = (url) => window.PushinSettingsFormState.isLocalOrPrivateHost(url);
 
   const updateBaseUrlWarning = () => {
     const warn = el('aiBaseUrlWarning');
     if (!warn) return;
-    const rt = String(metaState?.runtime || '').toLowerCase();
-    const serverless = rt === 'cloudflare' || rt === 'vercel' || rt === 'deno';
-    const url = el('aiBaseUrl').value.trim();
-    const show = serverless && url && isLocalOrPrivateHost(url);
-    warn.classList.toggle('hidden', !show);
-    if (show) {
-      warn.textContent = 'Warning: ' + url + ' is localhost or a private network address, which cannot be reached from ' + rt + '. Use a public HTTPS tunnel (such as Cloudflare Tunnel) or choose Ollama Cloud / a hosted provider.';
-    }
+    const msg = window.PushinSettingsFormState.getServerlessPrivateUrlWarning(metaState?.runtime, el('aiBaseUrl').value, 'ai');
+    warn.classList.toggle('hidden', !msg);
+    if (msg) warn.textContent = msg;
   };
 
   const renderOllamaPresets = () => {
@@ -290,29 +261,20 @@ export const settingsClientScript = `
   };
 
   const switchAiCredentials = (selected) => {
-    const notes = [];
-    if (selected.requiresApiKey || selected.supportsApiKey) {
-      const previousOwner = aiKeyOwner;
-      if (previousOwner) aiKeyDrafts[previousOwner] = { key: el('aiApiKey').value, baseUrl: el('aiBaseUrl').value };
-      const draft = aiKeyDrafts[selected.id];
-      el('aiApiKey').value = draft?.key || '';
-      if (draft) el('aiBaseUrl').value = draft.baseUrl;
-      aiKeyOwner = el('aiApiKey').value ? selected.id : '';
-      if (previousOwner && previousOwner !== selected.id && !aiKeyOwner) {
-        notes.push('The ' + providerLabel(previousOwner) + ' API key is not reused and is removed when you save. Enter a key for ' + selected.label + (selected.requiresApiKey ? '.' : ' if your server needs one.'));
-      }
-    }
-    if (selected.supportsBaseUrl && !aiKeyDrafts[selected.id]) {
-      const current = comparableUrl(el('aiBaseUrl').value);
-      const own = [selected.defaultBaseUrl, ...(selected.id === 'openai' ? OPENAI_HOST_PRESETS.map((p) => p.baseUrl) : [])].map(comparableUrl);
-      const known = [...providerCatalog.map((p) => p.defaultBaseUrl), ...OPENAI_HOST_PRESETS.map((p) => p.baseUrl)].map(comparableUrl);
-      if (!current || (!own.includes(current) && known.includes(current))) {
-        el('aiBaseUrl').value = selected.defaultBaseUrl || '';
-      } else if (!own.includes(current)) {
-        notes.push('Your custom base URL was kept. Check that it serves ' + selected.label + ' before saving.');
-      }
-    }
-    showAiNote(notes);
+    const switched = window.PushinSettingsFormState.switchAiCredentialFormProvider(
+      { aiKeyOwner, aiKeyDrafts },
+      selected,
+      el('aiApiKey').value,
+      el('aiBaseUrl').value,
+      providerCatalog,
+      OPENAI_HOST_PRESETS,
+      providerLabel
+    );
+    aiKeyOwner = switched.aiKeyOwner;
+    aiKeyDrafts = switched.aiKeyDrafts;
+    el('aiApiKey').value = switched.visibleKey;
+    el('aiBaseUrl').value = switched.visibleBaseUrl;
+    showAiNote(switched.notes);
   };
 
   const applyHostPreset = (preset) => {
@@ -594,51 +556,25 @@ export const settingsClientScript = `
     }
   };
 
-  const DEFAULT_CASCADE_PRESETS = {
-    cautious: { lowThreshold: 0.05, highThreshold: 0.9 },
-    balanced: { lowThreshold: 0.08, highThreshold: 0.85 },
-    aggressive: { lowThreshold: 0.12, highThreshold: 0.78 }
-  };
+  const DEFAULT_CASCADE_PRESETS = window.PushinSettingsFormState.DEFAULT_CASCADE_PRESETS;
 
   const getCascadePresets = () => (metaState?.cascadePresets && typeof metaState.cascadePresets === 'object' ? metaState.cascadePresets : DEFAULT_CASCADE_PRESETS);
 
-  const matchCascadePreset = (cascade) => {
-    const low = Number(cascade?.lowThreshold);
-    const high = Number(cascade?.highThreshold);
-    const presets = getCascadePresets();
-    for (const key of ['cautious', 'balanced', 'aggressive']) {
-      const p = presets[key];
-      if (p && Math.abs(low - Number(p.lowThreshold)) < 1e-9 && Math.abs(high - Number(p.highThreshold)) < 1e-9) {
-        return key;
-      }
-    }
-    return 'custom';
-  };
+  const matchCascadePreset = (cascade) => window.PushinSettingsFormState.matchCascadePreset(cascade, getCascadePresets());
 
-  const isUntouchedLegacyThresholds = (c) => (
-    Math.abs(Number(c?.lowThreshold ?? 0.3) - 0.3) < 1e-9
-    && Math.abs(Number(c?.highThreshold ?? 0.75) - 0.75) < 1e-9
-  );
+  const isUntouchedLegacyThresholds = (c) => window.PushinSettingsFormState.isUntouchedLegacyThresholds(c);
 
-  const isLegacyDefaultCascade = (c) => (
-    !c?.enabled
-    && (c?.decisionProvider || 'local-decision') === 'local-decision'
-    && (c?.decisionModel || 'heuristic-v1') === 'heuristic-v1'
-    && isUntouchedLegacyThresholds(c)
-  );
+  const isLegacyDefaultCascade = (c) => window.PushinSettingsFormState.isLegacyDefaultCascade(c);
 
   const updateCascadeBaseUrlWarning = () => {
     const warn = el('cascadeBaseUrlWarning');
     if (!warn) return;
-    const rt = String(metaState?.runtime || '').toLowerCase();
-    const serverless = rt === 'cloudflare' || rt === 'vercel' || rt === 'deno';
-    const url = el('cascadeBaseUrl')?.value.trim() || '';
     const isSystemOne = (cascadeState?.decisionProvider || el('cascadeProvider')?.value) === 'system-one';
-    const show = Boolean(isSystemOne && serverless && url && isLocalOrPrivateHost(url));
-    warn.classList.toggle('hidden', !show);
-    if (show) {
-      warn.textContent = 'Warning: ' + url + ' is localhost or a private network address, which cannot be reached from ' + rt + '. Run Pushin Mail on Node/Docker on the same network, or expose the server over a public HTTPS tunnel with an API key.';
-    }
+    const msg = isSystemOne
+      ? window.PushinSettingsFormState.getServerlessPrivateUrlWarning(metaState?.runtime, el('cascadeBaseUrl')?.value, 'cascade')
+      : '';
+    warn.classList.toggle('hidden', !msg);
+    if (msg) warn.textContent = msg;
   };
 
   const updateCascadeNotes = () => {

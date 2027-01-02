@@ -1,6 +1,7 @@
 import { test, afterEach } from "node:test";
 import assert from "node:assert/strict";
-import { createModelInvoker, invokeOpenAI } from "../src/providers/index.js";
+import { createModelInvoker, invokeAnthropic, invokeGemini, invokeOpenAI } from "../src/providers/index.js";
+import { resolveUnsavedAiConfig } from "../src/providers/probe.js";
 import { getSettings, saveSettings } from "../src/core/settings.js";
 import { createMemoryStore } from "../src/core/store.js";
 import { handleSettingsRoute } from "../src/routes/settings.js";
@@ -182,4 +183,29 @@ test("a key saved for a local host is still sent to it", async () => {
   const env = envFor();
   await saveSettings(env, savedKey("http://192.168.1.5:11434/v1", "lan-key"));
   assert.deepEqual(await sentAuth(env), ["Bearer lan-key"]);
+});
+
+test("anthropic and gemini keys are host-origin bound uniformly across save, probe, and invoke", async () => {
+  for (const [provider, key, envKeyName, customUrl, invokeFn] of [
+    ["anthropic", "sk-ant-saved-1", "ANTHROPIC_API_KEY", "https://anthropic-proxy.example/v1", invokeAnthropic],
+    ["gemini", "AIzaSavedGeminiKey1", "GEMINI_API_KEY", "https://gemini-proxy.example/v1beta", invokeGemini]
+  ]) {
+    const env = envFor();
+    await saveSettings(env, { aiProvider: provider, aiApiKey: key });
+    const saved = await getSettings(env);
+    assert.equal(saved.aiApiKey, key, provider);
+    assert.ok(saved.aiApiKeyOrigin, provider);
+
+    const probeMoved = resolveUnsavedAiConfig({ aiProvider: provider, aiBaseUrl: customUrl }, saved, env);
+    assert.equal(probeMoved.keySource, "none", `${provider} probe should withhold key on moved host`);
+    assert.equal(probeMoved.apiKey, "", `${provider} probe apiKey empty on moved host`);
+
+    const savedMoved = await saveSettings(env, { aiBaseUrl: customUrl });
+    assert.equal(savedMoved.aiApiKey, "", `${provider} save should drop key on moved host`);
+
+    const calls = captureFetch();
+    const movedEnv = envFor({ [envKeyName]: "env-secret-should-not-leak" });
+    await assert.rejects(() => invokeFn(movedEnv, "m", "p", { baseUrl: customUrl }), /API key is required/, `${provider} env key must not leak to custom host`);
+    assert.equal(calls.length, 0, `${provider} made no outbound request`);
+  }
 });

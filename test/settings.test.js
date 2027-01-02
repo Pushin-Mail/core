@@ -1,5 +1,15 @@
 import { test, beforeEach, afterEach } from "node:test";
 import assert from "node:assert/strict";
+import {
+  buildAiCredentialSavePayload,
+  buildBoxPromptProfile,
+  extractBoxState,
+  getServerlessPrivateUrlWarning,
+  initAiCredentialFormState,
+  isLegacyDefaultCascade,
+  matchCascadePreset,
+  switchAiCredentialFormProvider
+} from "../src/core/settings-form-state.js";
 import { getSettings, saveSettings, resetSettings, dispatchNotifications, getNotificationTargets } from "../src/core/settings.js";
 import { getConfiguredModels, DEFAULT_MODELS } from "../src/core/config.js";
 import { saveOrgPolicy } from "../src/core/org-policy.js";
@@ -334,4 +344,55 @@ test("empty store with AI_PROVIDER=openai uses OPENAI_BASE_URL and OPENAI_API_KE
   assert.equal(result._meta.provider, "openai");
   assert.equal(result._meta.model, "gpt-6-luna");
   assert.deepEqual(calls, [{ url: "https://api.groq.com/openai/v1/chat/completions", auth: "Bearer sk-env-groq" }]);
+});
+
+test("settings-form-state handles box conversion, cascade presets, host warnings, and AI credential transitions", () => {
+  const priorityProfile = buildBoxPromptProfile({
+    priorityMode: true,
+    critical: "Production outage",
+    important: "Customer escalation",
+    normal: "Delivery updates",
+    dontNotify: "Marketing",
+    criticalQuietHoursOverride: false
+  });
+  const extracted = extractBoxState(priorityProfile);
+  assert.equal(extracted.isBoxMode, true);
+  assert.equal(extracted.priorityMode, true);
+  assert.equal(extracted.critical, "Production outage");
+  assert.equal(extracted.criticalQuietHoursOverride, false);
+  assert.equal(extracted.dontNotify, "Marketing");
+
+  assert.equal(matchCascadePreset({ lowThreshold: 0.05, highThreshold: 0.9 }), "cautious");
+  assert.equal(matchCascadePreset({ lowThreshold: 0.03, highThreshold: 0.97 }), "custom");
+  assert.equal(isLegacyDefaultCascade({ enabled: false, decisionProvider: "local-decision", decisionModel: "heuristic-v1", lowThreshold: 0.3, highThreshold: 0.75 }), true);
+  assert.match(getServerlessPrivateUrlWarning("cloudflare", "http://127.0.0.1:11434", "ai"), /localhost or a private network address/);
+  assert.match(getServerlessPrivateUrlWarning("cloudflare", "http://127.0.0.1:8011", "cascade"), /public HTTPS tunnel/);
+  assert.equal(getServerlessPrivateUrlWarning("node", "http://127.0.0.1:11434", "ai"), "");
+
+  const catalog = [
+    { id: "openai", label: "OpenAI-Compatible", requiresApiKey: true, supportsBaseUrl: true, defaultBaseUrl: "https://api.openai.com/v1" },
+    { id: "anthropic", label: "Anthropic (Claude)", requiresApiKey: true, supportsBaseUrl: true, defaultBaseUrl: "https://api.anthropic.com/v1" }
+  ];
+  const init = initAiCredentialFormState(
+    { aiProvider: "anthropic", aiApiKey: "sk-oai", aiApiKeyProvider: "openai", aiBaseUrl: "https://api.openai.com/v1" },
+    catalog[1],
+    {},
+    (id) => id
+  );
+  assert.equal(init.aiForeignCredentials, true);
+  assert.equal(init.visibleKey, "");
+  assert.deepEqual(buildAiCredentialSavePayload(init.aiForeignCredentials, init.aiKeyOwner, "", ""), {});
+
+  const switched = switchAiCredentialFormProvider(
+    { aiKeyOwner: "openai", aiKeyDrafts: {} },
+    catalog[1],
+    "sk-oai",
+    "https://api.openai.com/v1",
+    catalog,
+    [],
+    (id) => id
+  );
+  assert.equal(switched.visibleKey, "");
+  assert.equal(switched.visibleBaseUrl, "https://api.anthropic.com/v1");
+  assert.equal(switched.aiKeyOwner, "");
 });

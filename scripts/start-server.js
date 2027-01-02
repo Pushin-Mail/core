@@ -51,6 +51,9 @@ const runtimeEnv = {
       debounceMs: Number(env.BUFFER_DEBOUNCE_MS || 10000),
       maxWaitMs: Number(env.BUFFER_MAX_WAIT_MS || 45000),
       alertCooldownMs: Number(env.BUFFER_ALERT_COOLDOWN_MS || 0),
+      onFlushError: (err, meta) => {
+        console.error(`ConversationBuffer flush failed (${meta?.key || "unknown"}, ${meta?.reason || "auto"}):`, err);
+      },
       onFlush: async (batch) => {
         const mod = activeModule();
         const activeGetSettings = typeof mod.getSettings === "function" ? mod.getSettings : getSettings;
@@ -180,3 +183,15 @@ const shutdown = async () => {
 
 process.on("SIGINT", shutdown);
 process.on("SIGTERM", shutdown);
+
+if (runtimeEnv.CONVERSATION_BUFFER) {
+  void runtimeEnv.CONVERSATION_BUFFER.restorePending()
+    .then((res) => {
+      for (const entry of res.failed || []) {
+        console.error(`ConversationBuffer startup restore failed (${entry.key}):`, entry.error);
+      }
+    })
+    .catch((err) => {
+      console.error("ConversationBuffer startup restore failed:", err);
+    });
+}

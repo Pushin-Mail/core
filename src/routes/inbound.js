@@ -7,7 +7,7 @@ import { normalizeInboundMessagePayload } from "../core/inbound-message.js";
 import { resolveBatchMode } from "../core/conversation-buffer.js";
 import { createDurableObjectBufferClient } from "../runtimes/cloudflare-do-buffer.js";
 import { getErrorMessage, getErrorStatusCode, isAlertedError } from "../core/errors.js";
-import { recordAiFailure } from "../core/ai-outage.js";
+import { reportProcessingFailure } from "../core/ai-outage.js";
 import { authorizeRequest, jsonResponse } from "./auth.js";
 
 const DEFAULT_MAX_INBOUND_BYTES = 524288;
@@ -18,27 +18,16 @@ export function resolveDedupeStore(env) {
   return store ? createStoreBackedDedupeStore(store) : undefined;
 }
 
-export async function notifyFailure(env, sender, subject, err, tenant) {
+export async function notifyFailure(env, sender, subject, err, tenant, options = {}) {
   const settings = await getSettings(env, tenant);
-  if (settings.notifyOnError === false) return;
-
-  if (err && typeof err === "object" && "code" in err && err.code === "ai_unavailable") {
-    await recordAiFailure(env, err, settings, {
-      tenant,
-      sourceLabel: sender,
-      subject,
-      willRetry: false,
-      dispatchNotifications
-    });
-    return;
-  }
-
-  await dispatchNotifications(env, {
-    title: "Email Triage Failed",
-    message: `Failed to triage email from ${sender} ("${String(subject || "").slice(0, 40)}").\nError: ${String(err?.message || err).slice(0, 150)}`,
-    sound: "falling",
-    priority: 0
-  }, { tenant });
+  await reportProcessingFailure(env, err, settings, {
+    tenant,
+    sender,
+    subject,
+    itemKind: options.itemKind || "email",
+    willRetry: Boolean(options.willRetry),
+    dispatchNotifications
+  });
 }
 
 function getByteLength(text) {
@@ -149,6 +138,7 @@ export async function handleInboundMessageRoute(request, env) {
   const subjectLabel = envelope.subject || envelope.conversation?.name || envelope.source?.kind || "Message";
   const batchMode = resolveBatchMode(envelope, env?.BUFFER_CONFIG || undefined);
 
+  let usedNodeBuffer = false;
   try {
     if (batchMode === "buffered" && env?.CONVERSATION_BUFFER_DO) {
       const client = createDurableObjectBufferClient(env.CONVERSATION_BUFFER_DO);
@@ -156,6 +146,7 @@ export async function handleInboundMessageRoute(request, env) {
       return jsonResponse({ status: outcome.action === "bypass" ? "processed" : outcome.action, ...outcome });
     }
     if (batchMode === "buffered" && env?.CONVERSATION_BUFFER) {
+      usedNodeBuffer = true;
       const outcome = await env.CONVERSATION_BUFFER.ingest(envelope, { settings, tenant });
       return jsonResponse({ status: outcome.action === "bypass" ? "processed" : outcome.action, ...outcome });
     }
@@ -170,7 +161,10 @@ export async function handleInboundMessageRoute(request, env) {
     console.error("Inbound Message Processing Error:", err);
     if (!isAlertedError(err)) {
       try {
-        await notifyFailure(env, senderLabel, subjectLabel, err, tenant);
+        await notifyFailure(env, senderLabel, subjectLabel, err, tenant, {
+          itemKind: "message",
+          willRetry: usedNodeBuffer
+        });
       } catch (pushErr) {
         console.error("Failed to send failure alert:", pushErr);
       }

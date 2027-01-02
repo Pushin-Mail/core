@@ -69,3 +69,37 @@ export function parseModelJson(raw) {
     throw new Error(`Invalid JSON output: ${cleaned.slice(0, 120)}`);
   }
 }
+
+export function isValidTriagePayload(obj, options = {}) {
+  const requireSummary = options.requireSummary !== false;
+  if (!obj || typeof obj !== "object" || Array.isArray(obj)) return false;
+  if (typeof obj.is_urgent !== "boolean" || typeof obj.account_type !== "string" || typeof obj.reason !== "string") {
+    return false;
+  }
+  if (options.validAccountTypes && !options.validAccountTypes.has(obj.account_type)) {
+    return false;
+  }
+  if (requireSummary) return typeof obj.summary === "string";
+  return obj.summary === undefined || obj.summary === null || typeof obj.summary === "string";
+}
+
+export function extractTriagePayload(rawResult, options = {}) {
+  if (isValidTriagePayload(rawResult, options)) return rawResult;
+  const candidate = rawResult?.response ?? rawResult?.choices?.[0]?.message?.content;
+  if (!candidate) return null;
+  let parsed;
+  if (typeof candidate === "string") {
+    if (options.catchJsonError) {
+      try {
+        parsed = JSON.parse(candidate);
+      } catch {
+        return null;
+      }
+    } else {
+      parsed = JSON.parse(candidate);
+    }
+  } else {
+    parsed = candidate;
+  }
+  return isValidTriagePayload(parsed, options) ? parsed : null;
+}

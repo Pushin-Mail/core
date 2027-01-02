@@ -13,6 +13,7 @@ import { createMemoryStore } from "../src/core/store.js";
 import { DEFAULT_SETTINGS, getSettings, resetSettings, saveSettings } from "../src/core/settings.js";
 import { sanitizeSettingsForExport } from "../src/core/secret-vault.js";
 import { settingsProfileScript } from "../src/ui/profileScript.js";
+import { createSettingsFormState } from "../src/core/settings-form-state.js";
 import { settingsHtml } from "../src/ui/settingsHtml.js";
 
 function makeBoxProfile(notifyText, dontNotifyText) {
@@ -403,11 +404,12 @@ test("profileScript preserves saved box text verbatim, flags custom prompt overr
     createElement: () => makeEl()
   };
   const ui = new Function(
-    "el", "document", "metaState", "isPopulating", "markDirty",
+    "el", "document", "window", "metaState", "isPopulating", "markDirty",
     `${settingsProfileScript}\nreturn { renderPromptProfile, readPlainBoxesProfile, resolveProfileForSave, resolvePreferPromptProfileForSave, bindPlainBoxControls };`
   )(
     (id) => els[id] || null,
     document,
+    { PushinSettingsFormState: createSettingsFormState() },
     { defaultUrgencyPrompt: "Default prompt" },
     false,
     () => {}
