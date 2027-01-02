@@ -18,6 +18,11 @@ import { createMemoryStore } from "../src/core/store.js";
 import { getSettings, saveSettings } from "../src/core/settings.js";
 import { saveOrgPolicy } from "../src/core/org-policy.js";
 import { handleSettingsRoute } from "../src/routes/settings.js";
+import { syncEmailSource } from "../src/core/email-sync.js";
+import { createStoreBackedDedupeStore } from "../src/core/sync-stores.js";
+import { settingsUiHelpers } from "../src/ui/uiHelpers.js";
+import { settingsClientScript } from "../src/ui/clientScript.js";
+import { listProviders } from "../src/providers/index.js";
 
 const realFetch = globalThis.fetch;
 afterEach(() => {
@@ -399,4 +404,280 @@ test("GET /settings reports active model swap and upcoming retirement without mo
   assert.equal(json.aiAutoSelectModel, false);
   assert.equal(json._meta.aiModelStatus.activeModel, "openai/gpt-oss-120b");
   assert.equal(json._meta.aiModelStatus.swap.kind, "listed_replacement");
+});
+
+test("swap notice does not steal an urgent email alert slot during mailbox sync", async () => {
+  const env = envWithStore();
+  await saveSettings(env, {
+    aiProvider: "openai",
+    aiBaseUrl: "https://api.openai.com/v1",
+    aiApiKey: "sk-test",
+    aiModels: "gpt-vanished-sync",
+    aiAutoSelectModel: true
+  });
+  const sent = [];
+  const dispatchNotifications = async (_e, payload) => {
+    sent.push(payload);
+    return { total: 1, sent: 1, failed: 0, skipped: 0, results: [] };
+  };
+  const dedupeStore = createStoreBackedDedupeStore(env.SETTINGS_STORE);
+  const origFetch = globalThis.fetch;
+  globalThis.fetch = async (url, init) => {
+    const u = String(url);
+    if (u.endsWith("/models")) {
+      return new Response(JSON.stringify({ data: [{ id: "gpt-6-luna" }] }), { status: 200 });
+    }
+    const body = JSON.parse(String(init?.body || "{}"));
+    if (body.model === "gpt-vanished-sync") {
+      return new Response(JSON.stringify({ error: { message: "model_not_found" } }), { status: 404 });
+    }
+    return new Response(JSON.stringify({
+      choices: [{
+        message: {
+          content: JSON.stringify({
+            is_urgent: true,
+            account_type: "WORK",
+            reason: "Production outage",
+            summary: "Server down right now."
+          })
+        }
+      }]
+    }), { status: 200 });
+  };
+  try {
+    await syncEmailSource({
+      id: "src-1",
+      connectorType: "imap",
+      label: "Work",
+      enabled: true,
+      folders: ["INBOX"]
+    }, env, {
+      dedupeStore,
+      dispatchNotifications,
+      connector: {
+        syncNew: async () => ({
+          envelopes: [{
+            messageId: "msg-urgent-1",
+            source: { kind: "email", provider: "imap" },
+            from: "ops@example.com",
+            subject: "Server down",
+            bodyText: "Primary DB is unreachable.",
+            date: new Date().toISOString()
+          }]
+        })
+      }
+    });
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+  assert.ok(sent.some((p) => p.title.includes("AI Model Switched")), "expected switch notice");
+  assert.ok(sent.some((p) => p.title.includes("Server down")), "expected real urgent email alert");
+  assert.equal(sent.length, 2);
+});
+
+test("remembered live-list model is reused when listed replacement is also 404 and reflected in /settings", async () => {
+  const env = envWithStore();
+  await saveSettings(env, {
+    aiProvider: "openai",
+    aiBaseUrl: "https://api.groq.com/openai/v1",
+    aiApiKey: "gsk-test",
+    aiModels: "llama-3.3-70b-versatile",
+    aiAutoSelectModel: true
+  });
+  let listCalls = 0;
+  let notices = 0;
+  const listModels = async () => {
+    listCalls++;
+    return { ok: true, supported: true, models: [{ id: "openai/gpt-alt-ok" }] };
+  };
+  const invokeModel = async (_e, model) => {
+    if (model === "openai/gpt-oss-120b") throw Object.assign(new Error("model_not_found"), { statusCode: 404 });
+    return okVerdict;
+  };
+  const dispatchNotifications = async () => {
+    notices++;
+    return { total: 1, sent: 1, failed: 0, skipped: 0, results: [] };
+  };
+  await runTriage("a@b.com", "1", "b", env, { listModels, invokeModel, dispatchNotifications });
+  await runTriage("a@b.com", "2", "b", env, { listModels, invokeModel, dispatchNotifications });
+  await runTriage("a@b.com", "3", "b", env, { listModels, invokeModel, dispatchNotifications });
+  assert.equal(listCalls, 1);
+  assert.equal(notices, 1);
+
+  const req = new Request("https://example.com/settings", {
+    headers: { Accept: "application/json", "X-Admin-Token": "adm-tok" }
+  });
+  const res = await handleSettingsRoute(req, env);
+  const json = await res.json();
+  assert.equal(json._meta.aiModelStatus.activeModel, "openai/gpt-alt-ok");
+  assert.equal(json._meta.aiModelStatus.swap.kind, "live_list");
+});
+
+test("mixed retired and not-found models try listed replacement before live list", async () => {
+  const env = envWithStore();
+  await saveSettings(env, {
+    aiProvider: "openai",
+    aiBaseUrl: "https://api.openai.com/v1",
+    aiApiKey: "sk-test",
+    aiModels: "gpt-4o-mini,gone-model",
+    aiAutoSelectModel: true
+  });
+  let listCalls = 0;
+  const called = [];
+  const res = await runTriage("a@b.com", "Hi", "Body", env, {
+    now: new Date("2027-01-14T00:00:00Z"),
+    listModels: async () => {
+      listCalls++;
+      return { ok: true, supported: true, models: [{ id: "gpt-3.5-turbo" }] };
+    },
+    invokeModel: async (_e, model) => {
+      called.push(model);
+      if (model === "gone-model") throw Object.assign(new Error("model_not_found"), { statusCode: 404 });
+      return okVerdict;
+    }
+  });
+  assert.equal(listCalls, 0);
+  assert.deepEqual(called, ["gone-model", "gpt-6-luna"]);
+  assert.equal(res._meta.model, "gpt-6-luna");
+  assert.equal(res._meta.modelSwap?.kind, "listed_replacement");
+});
+
+test("rankLiveCandidates prefers matching tier and newer version across Anthropic, Gemini, and OpenAI", () => {
+  const anthropic = rankLiveCandidates(
+    [{ id: "claude-fable-5-2" }, { id: "claude-haiku-5-5" }, { id: "claude-opus-5-6" }],
+    { provider: "anthropic", baseUrl: "https://api.anthropic.com/v1", configuredModels: ["claude-3-5-haiku-20241022"] }
+  );
+  assert.equal(anthropic[0].id, "claude-haiku-5-5");
+
+  const gemini = rankLiveCandidates(
+    [{ id: "gemini-3-pro" }, { id: "gemini-3.7-flash" }],
+    { provider: "gemini", baseUrl: "https://generativelanguage.googleapis.com/v1beta", configuredModels: ["gemini-3.5-flash"] }
+  );
+  assert.equal(gemini[0].id, "gemini-3.7-flash");
+
+  const openai = rankLiveCandidates(
+    [{ id: "gpt-3.5-turbo" }, { id: "gpt-4" }, { id: "gpt-6-luna" }],
+    { provider: "openai", baseUrl: "https://api.openai.com/v1", configuredModels: ["gpt-5-nano"] }
+  );
+  assert.equal(openai[0].id, "gpt-6-luna");
+});
+
+test("strict boolean aiAutoSelectModel, empty org-lock blocking, save-before-notify, failure cooldown, and preserved aiFailure", async () => {
+  const env = envWithStore();
+  await saveSettings(env, { aiAutoSelectModel: "false" });
+  assert.equal((await getSettings(env)).aiAutoSelectModel, false);
+
+  const lockedEnv = envWithStore();
+  const tenant = { orgId: "empty-lock-org", userId: "u1", accountId: "a1" };
+  await saveSettings(lockedEnv, { aiAutoSelectModel: true }, tenant);
+  await saveOrgPolicy(lockedEnv, "empty-lock-org", { orgLockedPolicies: { aiProvider: "openai", aiModels: "" } });
+  let lockedListCalls = 0;
+  await assert.rejects(async () => runTriage("a@b.com", "Hi", "Body", lockedEnv, {
+    tenant,
+    listModels: async () => {
+      lockedListCalls++;
+      return { ok: true, supported: true, models: [{ id: "gpt-alt" }] };
+    },
+    invokeModel: async () => {
+      throw Object.assign(new Error("model_not_found"), { statusCode: 404 });
+    }
+  }), (err) => {
+    assert.equal(err.aiFailure.type, "unknown_model");
+    return true;
+  });
+  assert.equal(lockedListCalls, 0);
+
+  const coolEnv = envWithStore();
+  await saveSettings(coolEnv, {
+    aiProvider: "openai",
+    aiBaseUrl: "https://api.openai.com/v1",
+    aiApiKey: "sk-test",
+    aiModels: "missing-cool",
+    aiAutoSelectModel: true
+  });
+  let coolListCalls = 0;
+  const coolList = async () => {
+    coolListCalls++;
+    return { ok: true, supported: true, models: [{ id: "gpt-broken" }] };
+  };
+  const coolInvoke = async (_e, model) => {
+    if (model === "missing-cool") throw Object.assign(new Error("model_not_found"), { statusCode: 404 });
+    return { bad: true };
+  };
+  await assert.rejects(async () => runTriage("a@b.com", "1", "b", coolEnv, { listModels: coolList, invokeModel: coolInvoke }), (err) => {
+    assert.equal(err.aiFailure.type, "unknown_model");
+    assert.equal(err.aiFailure.providerWide, false);
+    return true;
+  });
+  await assert.rejects(async () => runTriage("a@b.com", "2", "b", coolEnv, { listModels: coolList, invokeModel: coolInvoke }), /All models failed/);
+  assert.equal(coolListCalls, 1);
+
+  const failingStoreEnv = envWithStore();
+  await saveSettings(failingStoreEnv, {
+    aiProvider: "openai",
+    aiBaseUrl: "https://api.openai.com/v1",
+    aiApiKey: "sk-test",
+    aiModels: "missing-save-fail",
+    aiAutoSelectModel: true
+  });
+  const origPutJson = failingStoreEnv.SETTINGS_STORE.putJson.bind(failingStoreEnv.SETTINGS_STORE);
+  failingStoreEnv.SETTINGS_STORE.putJson = async (key, value, opts) => {
+    if (String(key).includes(AI_MODEL_SWAP_KEY)) throw new Error("kv write failed");
+    return origPutJson(key, value, opts);
+  };
+  let failNotices = 0;
+  await assert.rejects(async () => selectLiveReplacement({
+    env: failingStoreEnv,
+    settings: await getSettings(failingStoreEnv),
+    tenant: "default",
+    configuredModels: ["missing-save-fail"],
+    baseUrl: "https://api.openai.com/v1",
+    reason: "unknown_model",
+    listModels: async () => ({ ok: true, supported: true, models: [{ id: "gpt-1" }, { id: "gpt-2" }] }),
+    invokeModel: async () => okVerdict,
+    dispatchNotifications: async () => { failNotices++; }
+  }), /kv write failed/);
+  assert.equal(failNotices, 0);
+});
+
+test("settings UI never renders 'retires on null' for undated retired models", () => {
+  const nodes = new Map();
+  const makeNode = () => {
+    const classes = new Set();
+    return {
+      value: "", textContent: "", innerHTML: "", className: "", open: false, checked: false, disabled: false, children: [],
+      classList: {
+        add: (c) => classes.add(c), remove: (c) => classes.delete(c), contains: (c) => classes.has(c),
+        toggle: (c, force) => ((force === undefined ? !classes.has(c) : force) ? classes.add(c) : classes.delete(c))
+      },
+      appendChild(child) { this.children.push(child); },
+      querySelectorAll: () => [],
+      prepend() {},
+      closest: () => null
+    };
+  };
+  const el = (id) => {
+    if (!nodes.has(id)) nodes.set(id, makeNode());
+    return nodes.get(id);
+  };
+  const body = settingsClientScript.split("bindPipelineTests();")[0];
+  const api = new Function("document", "window", "readPromptProfile", "readTargetCard", "renderPromptProfile", "createTargetCard",
+    `${settingsUiHelpers}\n${body}\nreturn { populateSettings, setCatalog: (c) => { providerCatalog = c; } };`
+  )({ getElementById: el, createElement: makeNode, createTextNode: makeNode }, { location: { origin: "https://example.com" } }, () => null, () => ({}), () => {}, () => makeNode());
+  api.setCatalog(listProviders());
+  api.populateSettings({
+    aiProvider: "anthropic",
+    aiModels: "claude-3-5-haiku-latest",
+    aiAutoSelectModel: false,
+    _meta: {
+      ingestToken: "tok",
+      aiModelStatus: {
+        liveListAllowed: true,
+        upcomingRetirements: [{ model: "claude-3-5-haiku-latest", shutdownDate: null, replacement: "claude-haiku-5-5" }]
+      }
+    }
+  });
+  const text = el("aiActiveModelNote").textContent;
+  assert.equal(text.includes("null"), false);
+  assert.match(text, /shutdown date not published/);
 });

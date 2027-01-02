@@ -144,7 +144,11 @@ export const settingsClientScript = `
       parts.push(status.swap.summary);
     }
     if (Array.isArray(status?.upcomingRetirements) && status.upcomingRetirements.length > 0) {
-      parts.push(status.upcomingRetirements.map((r) => r.model + ' retires on ' + r.shutdownDate + (r.replacement ? ' (replacement: ' + r.replacement + ')' : '') + '. No swap happens before that date.').join(' '));
+      parts.push(status.upcomingRetirements.map((r) => (
+        r.shutdownDate
+          ? (r.model + ' retires on ' + r.shutdownDate + (r.replacement ? ' (replacement: ' + r.replacement + ')' : '') + '. No swap happens before that date.')
+          : (r.model + ' is marked as retired (shutdown date not published)' + (r.replacement ? ' (replacement: ' + r.replacement + ')' : '') + '.')
+      )).join(' '));
     }
     note.textContent = parts.join(' ');
     note.classList.toggle('hidden', parts.length === 0);
@@ -703,6 +707,10 @@ export const settingsClientScript = `
     if (res.data?._meta && 'aiProviderError' in res.data._meta) {
       metaState.aiProviderError = res.data._meta.aiProviderError || '';
     }
+    if (res.data?._meta && 'aiModelStatus' in res.data._meta) {
+      metaState.aiModelStatus = res.data._meta.aiModelStatus;
+      updateActiveModelNote();
+    }
     aiProviderDirty = false;
     aiModelsDirty = false;
     isDirty = false;
@@ -867,6 +875,9 @@ export const settingsClientScript = `
           if (res.data._meta && 'aiProviderError' in res.data._meta) {
             metaState.aiProviderError = res.data._meta.aiProviderError || '';
           }
+          if (res.data._meta && 'aiModelStatus' in res.data._meta) {
+            metaState.aiModelStatus = res.data._meta.aiModelStatus;
+          }
           populateSettings(res.data.settings);
           showResult('testResults', 'Settings imported successfully.', true);
         }
@@ -881,6 +892,9 @@ export const settingsClientScript = `
     if (res.ok) {
       if (res.data._meta && 'aiProviderError' in res.data._meta) {
         metaState.aiProviderError = res.data._meta.aiProviderError || '';
+      }
+      if (res.data._meta && 'aiModelStatus' in res.data._meta) {
+        metaState.aiModelStatus = res.data._meta.aiModelStatus;
       }
       populateSettings(res.data.settings);
       showResult('testResults', 'Reset rules & prompt to defaults (targets kept)', true);

@@ -380,6 +380,7 @@ export interface RunTriageOptions {
   invokeModel?: (env: Env, model: string, prompt: string, options?: Record<string, any>) => Promise<any>;
   listModels?: (config: Record<string, any>) => Promise<Record<string, any>>;
   dispatchNotifications?: (env: Env, payload: NotificationPayload, options?: { tenant?: TenantContext; targets?: NotificationTarget[] }) => Promise<DispatchResult>;
+  dispatchSystemNotifications?: (env: Env, payload: NotificationPayload, options?: { tenant?: TenantContext; targets?: NotificationTarget[] }) => Promise<DispatchResult>;
 }
 
 export interface TriageResult {

@@ -145,7 +145,7 @@ export async function isAiModelsOrgLocked(env, tenant) {
   if (isDefaultTenant(resolved) || resolved.orgId === "default") return false;
   const policy = await getOrgPolicy(env, resolved.orgId);
   const locked = policy?.orgLockedPolicies;
-  return Boolean(locked && typeof locked === "object" && locked.aiModels !== undefined && String(locked.aiModels).trim() !== "");
+  return Boolean(locked && typeof locked === "object" && locked.aiModels !== undefined);
 }
 
 export async function applyOrgPolicyIfPresent(env, tenant, baseSettings, userSettings) {

@@ -107,28 +107,32 @@ function parseFirstReplacement(text) {
 export function parseOpenAIDeprecations(markdown) {
   const upcoming = extractSection(markdown, /^##\s+Upcoming deprecations\b/i);
   const past = extractSection(markdown, /^##\s+Past deprecations\b/i);
-  if (upcoming === null && past === null) {
-    throw new Error("OpenAI deprecation page layout changed: missing deprecation sections.");
+  if (upcoming === null) {
+    throw new Error("OpenAI deprecation page layout changed: missing Upcoming deprecations section.");
   }
   const entries = [];
-  const parseTable = (section, replacementCol) => {
+  const parseTable = (section, replacementCol, sectionName) => {
     if (!section) return;
     for (const line of section.split(/\r?\n/)) {
       if (!line.trim().startsWith("|")) continue;
+      if (/^\|\s*:?-{2,}/.test(line.trim())) continue;
       const cells = splitMarkdownRow(line);
+      if (/^shutdown date$/i.test(cells[0] || "")) continue;
       if (cells.length <= replacementCol) continue;
-      const date = parseMonthDayYear(cells[0]);
-      if (!date) continue;
       const models = extractBacktickIds(cells[1]);
       if (models.length === 0) continue;
+      const date = parseMonthDayYear(cells[0]);
+      if (!date) {
+        throw new Error(`OpenAI ${sectionName} row has unreadable shutdown date: ${cells[0] || ""}`);
+      }
       const replacement = parseFirstReplacement(cells[replacementCol]);
       for (const model of models) {
         entries.push({ model, shutdownDate: date, replacement });
       }
     }
   };
-  parseTable(upcoming, 3);
-  parseTable(past, 2);
+  parseTable(upcoming, 3, "Upcoming deprecations");
+  parseTable(past, 2, "Past deprecations");
   if (entries.length === 0) {
     throw new Error("OpenAI deprecation page layout changed: parsed zero model rows.");
   }
@@ -157,15 +161,23 @@ export function parseAnthropicDeprecations(markdown) {
   const entries = [];
   for (const line of statusSection.split(/\r?\n/)) {
     if (!line.trim().startsWith("|")) continue;
+    if (/^\|\s*:?-{2,}/.test(line.trim())) continue;
     const cells = splitMarkdownRow(line);
     if (cells.length < 4) continue;
+    if (/^api model name$/i.test(cells[0] || "")) continue;
     const model = validateModelId((cells[0] || "").replace(/`/g, ""));
     if (!model) continue;
     const state = (cells[1] || "").toLowerCase();
-    if (state !== "active" && state !== "deprecated" && state !== "retired" && state !== "legacy") continue;
+    if (state !== "active" && state !== "deprecated" && state !== "retired" && state !== "legacy") {
+      throw new Error(`Anthropic Model status row has unreadable state for ${model}: ${cells[1] || ""}`);
+    }
     statusRows++;
     if (state !== "deprecated" && state !== "retired") continue;
-    const shutdownDate = parseMonthDayYear(cells[3]);
+    const dateCell = cells[3] || "";
+    const shutdownDate = parseMonthDayYear(dateCell);
+    if (!shutdownDate && !/to be announced/i.test(dateCell)) {
+      throw new Error(`Anthropic Model status row has unreadable retirement date for ${model}: ${dateCell}`);
+    }
     entries.push({
       model,
       shutdownDate,
@@ -191,9 +203,12 @@ export function parseGeminiDeprecations(content) {
     const models = extractBacktickIds(cells[0]);
     if (models.length === 0) continue;
     parsedRows++;
-    if (/no shutdown date/i.test(cells[2] || "") || !cells[2]) continue;
-    const shutdownDate = parseMonthDayYear(cells[2]);
-    if (!shutdownDate) continue;
+    const dateCell = cells[2] || "";
+    if (/no shutdown date/i.test(dateCell) || !dateCell || /^(tba|tbd|n\/a)$/i.test(dateCell)) continue;
+    const shutdownDate = parseMonthDayYear(dateCell);
+    if (!shutdownDate) {
+      throw new Error(`Gemini deprecation row has unreadable shutdown date for ${models[0]}: ${dateCell}`);
+    }
     const replacement = parseFirstReplacement(cells[3]);
     for (const model of models) {
       entries.push({ model, shutdownDate, replacement });
@@ -213,12 +228,16 @@ export function parseGroqDeprecations(markdown) {
   const entries = [];
   for (const line of history.split(/\r?\n/)) {
     if (!line.trim().startsWith("|")) continue;
+    if (/^\|\s*:?-{2,}/.test(line.trim())) continue;
     const cells = splitMarkdownRow(line);
     if (cells.length < 3) continue;
-    const shutdownDate = parseSlashDate(cells[1]);
-    if (!shutdownDate) continue;
+    if (/^(deprecated model|model id)$/i.test(cells[0] || "")) continue;
     const model = validateModelId((cells[0] || "").replace(/`/g, ""));
     if (!model) continue;
+    const shutdownDate = parseSlashDate(cells[1]);
+    if (!shutdownDate) {
+      throw new Error(`Groq deprecation row has unreadable shutdown date for ${model}: ${cells[1] || ""}`);
+    }
     const replacement = parseFirstReplacement(cells[2]);
     entries.push({ model, shutdownDate, replacement });
   }

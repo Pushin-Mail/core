@@ -120,25 +120,27 @@ export function resolveActiveModels(provider, configuredModels, options = {}) {
     active.push(model);
   }
 
-  if (active.length > 0 || list.length === 0) {
-    return {
-      models: active,
-      swapped: false,
-      allRetired: false,
-      skippedRetired,
-      upcomingRetirements
-    };
-  }
-
+  const activeKeys = new Set(active.map((m) => normalizeModelKey(id, m)));
   const replacements = [];
   const seen = new Set();
   for (const skipped of skippedRetired) {
     const candidate = resolveNonRetiredReplacement(id, skipped.model, baseUrl, env, nowDate);
     if (!candidate) continue;
     const key = normalizeModelKey(id, candidate);
-    if (seen.has(key)) continue;
+    if (seen.has(key) || activeKeys.has(key)) continue;
     seen.add(key);
     replacements.push(candidate);
+  }
+
+  if (active.length > 0 || list.length === 0) {
+    return {
+      models: active,
+      swapped: false,
+      allRetired: false,
+      skippedRetired,
+      skippedReplacements: replacements,
+      upcomingRetirements
+    };
   }
 
   return {
@@ -146,6 +148,7 @@ export function resolveActiveModels(provider, configuredModels, options = {}) {
     swapped: replacements.length > 0,
     allRetired: true,
     skippedRetired,
+    skippedReplacements: replacements,
     upcomingRetirements
   };
 }

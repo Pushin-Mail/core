@@ -38,8 +38,13 @@ async function buildAiModelStatus(env, settings, tenant) {
     return { provider, configuredModels: [], activeModels: [], activeModel: "", swap: null, upcomingRetirements: [], liveListAllowed };
   }
   const lifecycle = resolveActiveModels(provider, configuredModels, { baseUrl, env });
-  const remembered = liveListAllowed && settings?.aiAutoSelectModel === true && !lifecycle.swapped
-    ? await getRememberedModel(env, tenant, { provider, baseUrl, configuredModels })
+  const remembered = liveListAllowed && settings?.aiAutoSelectModel === true
+    ? await getRememberedModel(env, tenant, {
+      provider,
+      baseUrl,
+      configuredModels,
+      listedReplacements: lifecycle.skippedReplacements || []
+    })
     : null;
   if (remembered) {
     return {
@@ -186,7 +191,7 @@ export async function handleSettingsRoute(request, env) {
       return jsonResponse({
         success: true,
         settings: sanitizeSettingsForExport(saved),
-        _meta: { aiProviderError: getAiProviderError(saved) }
+        _meta: { aiProviderError: getAiProviderError(saved), aiModelStatus: await buildAiModelStatus(env, saved, tenant) }
       });
     }
 
@@ -199,7 +204,7 @@ export async function handleSettingsRoute(request, env) {
     return jsonResponse({
       success: true,
       settings: sanitizeSettingsForExport(settings),
-      _meta: { aiProviderError: getAiProviderError(settings) }
+      _meta: { aiProviderError: getAiProviderError(settings), aiModelStatus: await buildAiModelStatus(env, settings, tenant) }
     });
   }
 
@@ -222,7 +227,7 @@ export async function handleSettingsRoute(request, env) {
     return jsonResponse({
       success: true,
       settings: sanitizeSettingsForExport(saved),
-      _meta: { aiProviderError: getAiProviderError(saved) }
+      _meta: { aiProviderError: getAiProviderError(saved), aiModelStatus: await buildAiModelStatus(env, saved, tenant) }
     });
   }
 

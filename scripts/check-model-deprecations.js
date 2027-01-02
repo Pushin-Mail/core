@@ -12,6 +12,8 @@ import {
 } from "./deprecation-parsers.js";
 
 const FETCH_TIMEOUT_MS = 20_000;
+const MAX_GITHUB_PAGES = 50;
+const MAX_RESPONSE_BYTES = 5 * 1024 * 1024;
 const GITHUB_API_BASE = "https://api.github.com";
 
 export const SOURCES = Object.freeze({
@@ -121,40 +123,90 @@ export function buildIssuePayload(item) {
   };
 }
 
-async function fetchSourceText(url, fetchImpl) {
+async function readResponseTextBounded(res) {
+  if (res.body && typeof res.body.getReader === "function") {
+    const reader = res.body.getReader();
+    const chunks = [];
+    let total = 0;
+    try {
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (!(value instanceof Uint8Array)) continue;
+        total += value.byteLength;
+        if (total > MAX_RESPONSE_BYTES) {
+          await reader.cancel().catch(() => void 0);
+          throw new Error(`Response exceeded ${MAX_RESPONSE_BYTES} byte limit.`);
+        }
+        chunks.push(value);
+      }
+    } finally {
+      reader.releaseLock?.();
+    }
+    const merged = new Uint8Array(total);
+    let offset = 0;
+    for (const chunk of chunks) {
+      merged.set(chunk, offset);
+      offset += chunk.byteLength;
+    }
+    return new TextDecoder().decode(merged);
+  }
+  const text = await res.text();
+  if (new TextEncoder().encode(text).byteLength > MAX_RESPONSE_BYTES) {
+    throw new Error(`Response exceeded ${MAX_RESPONSE_BYTES} byte limit.`);
+  }
+  return text;
+}
+
+async function fetchWithTimeout(url, init, fetchImpl) {
   const controller = new globalThis.AbortController();
   const timer = setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS);
   try {
-    const res = await fetchImpl(url, {
-      method: "GET",
-      headers: { "User-Agent": "pushin-mail-deprecation-check/1.0" },
-      signal: controller.signal
-    });
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    return await res.text();
+    const res = await fetchImpl(url, { ...init, signal: controller.signal });
+    const text = await readResponseTextBounded(res);
+    return { ok: res.ok, status: res.status, text };
   } finally {
     clearTimeout(timer);
   }
 }
 
-async function fetchOpenIssueBodies(repo, token, fetchImpl) {
-  const url = `${GITHUB_API_BASE}/repos/${repo}/issues?state=open&per_page=100`;
-  const res = await fetchImpl(url, {
+async function fetchSourceText(url, fetchImpl) {
+  const res = await fetchWithTimeout(url, {
     method: "GET",
-    headers: {
-      Authorization: `Bearer ${token}`,
-      Accept: "application/vnd.github+json",
-      "User-Agent": "pushin-mail-deprecation-check/1.0"
+    headers: { "User-Agent": "pushin-mail-deprecation-check/1.0" }
+  }, fetchImpl);
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  return res.text;
+}
+
+async function fetchOpenIssueBodies(repo, token, fetchImpl) {
+  const openIssues = [];
+  for (let page = 1; page <= MAX_GITHUB_PAGES; page++) {
+    const url = `${GITHUB_API_BASE}/repos/${repo}/issues?state=open&per_page=100&page=${page}`;
+    const res = await fetchWithTimeout(url, {
+      method: "GET",
+      headers: {
+        Authorization: `Bearer ${token}`,
+        Accept: "application/vnd.github+json",
+        "User-Agent": "pushin-mail-deprecation-check/1.0"
+      }
+    }, fetchImpl);
+    if (!res.ok) throw new Error(`Failed to list open GitHub issues: HTTP ${res.status}`);
+    const items = JSON.parse(res.text);
+    if (!Array.isArray(items)) {
+      throw new Error("Failed to list open GitHub issues: expected JSON array.");
     }
-  });
-  if (!res.ok) throw new Error(`Failed to list open GitHub issues: HTTP ${res.status}`);
-  const items = await res.json();
-  return Array.isArray(items) ? items.filter((item) => item && !item.pull_request) : [];
+    for (const item of items) {
+      if (item && typeof item === "object" && !item.pull_request) openIssues.push(item);
+    }
+    if (items.length < 100) return openIssues;
+  }
+  throw new Error(`Exceeded ${MAX_GITHUB_PAGES} pages while listing open GitHub issues.`);
 }
 
 async function createGitHubIssue(repo, token, payload, fetchImpl) {
   const url = `${GITHUB_API_BASE}/repos/${repo}/issues`;
-  const res = await fetchImpl(url, {
+  const res = await fetchWithTimeout(url, {
     method: "POST",
     headers: {
       Authorization: `Bearer ${token}`,
@@ -163,9 +215,9 @@ async function createGitHubIssue(repo, token, payload, fetchImpl) {
       "User-Agent": "pushin-mail-deprecation-check/1.0"
     },
     body: JSON.stringify({ title: payload.title, body: payload.body })
-  });
+  }, fetchImpl);
   if (!res.ok) throw new Error(`Failed to create GitHub issue for ${payload.key}: HTTP ${res.status}`);
-  return res.json();
+  return JSON.parse(res.text);
 }
 
 export async function runDeprecationCheck(options = {}) {
@@ -173,20 +225,22 @@ export async function runDeprecationCheck(options = {}) {
   const dryRun = options.dryRun !== false;
   const parsedBySource = {};
   const counts = {};
+  const errors = [];
 
   for (const [provider, source] of Object.entries(SOURCES)) {
     let text;
     try {
       text = await fetchSourceText(source.fetchUrl, fetchImpl);
     } catch (err) {
-      throw new Error(`Failed to fetch ${provider} deprecation page: ${err instanceof Error ? err.message : String(err)}`, { cause: err });
+      errors.push(`Failed to fetch ${provider} deprecation page: ${err instanceof Error ? err.message : String(err)}`);
+      continue;
     }
     try {
       const parsed = source.parse(text);
       parsedBySource[provider] = parsed;
       counts[provider] = Array.isArray(parsed) ? parsed.length : (parsed.presentIds?.size || 0);
     } catch (err) {
-      throw new Error(`Failed to parse ${provider} deprecation page: ${err instanceof Error ? err.message : String(err)}`, { cause: err });
+      errors.push(`Failed to parse ${provider} deprecation page: ${err instanceof Error ? err.message : String(err)}`);
     }
   }
 
@@ -218,6 +272,10 @@ export async function runDeprecationCheck(options = {}) {
       const res = await createGitHubIssue(repo, token, payload, fetchImpl);
       created.push({ key: payload.key, number: res?.number ?? null });
     }
+  }
+
+  if (errors.length > 0) {
+    throw new Error(errors.join(" | "));
   }
 
   return { dryRun, counts, affected, created, skippedExisting };
