@@ -196,18 +196,18 @@ export function createPersistentConversationBuffer(stateStore, options = {}) {
       const failed = [];
       let scheduled = 0;
       for (const key of await readIndex()) {
-        const state = await loadState(key);
-        if (!state || !Array.isArray(state.pending) || state.pending.length === 0) continue;
-        if (state.nextFlushAt === null || state.nextFlushAt <= atMs) {
-          try {
+        try {
+          const state = await loadState(key);
+          if (!state || !Array.isArray(state.pending) || state.pending.length === 0) continue;
+          if (state.nextFlushAt === null || state.nextFlushAt <= atMs) {
             const item = await flush(key, { reason: "startup" });
             if (item) flushed.push(item);
-          } catch (error) {
-            failed.push({ key, error });
+          } else if (config.autoSchedule !== false) {
+            scheduleFlush(key, "startup", Math.max(0, state.nextFlushAt - atMs));
+            scheduled++;
           }
-        } else if (config.autoSchedule !== false) {
-          scheduleFlush(key, "startup", Math.max(0, state.nextFlushAt - atMs));
-          scheduled++;
+        } catch (error) {
+          failed.push({ key, error });
         }
       }
       return { flushed, scheduled, failed };

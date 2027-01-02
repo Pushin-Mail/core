@@ -295,3 +295,59 @@ test("POST /inbound/message uses tenant-scoped settings from payload.envelope.te
   assert.equal(json.triage._meta.matchedRule.rule, "neverUrgentSenders");
   assert.equal(aiCalls, 0);
 });
+
+test("POST /inbound/message failure alert promises retry only when failing via Node CONVERSATION_BUFFER", async () => {
+  const realFetch = globalThis.fetch;
+  try {
+    const sent = [];
+    globalThis.fetch = async (url, init) => {
+      sent.push({ url: String(url), body: String(init?.body || "") });
+      return new Response(JSON.stringify({ ok: true }));
+    };
+
+    const bufferedStore = createMemoryStore({
+      settings: {
+        aiProvider: "openai",
+        notifyOnError: true,
+        notificationTargets: [{ id: "t1", type: "ntfy", topic: "retry-buffered", enabled: true }]
+      }
+    });
+    const aiErr = Object.assign(new Error("All models failed. Details: m: 503"), { code: "ai_unavailable", provider: "openai" });
+    const bufferedEnv = {
+      INGEST_TOKEN: "ing",
+      SETTINGS_STORE: bufferedStore,
+      CONVERSATION_BUFFER: { ingest: async () => { throw aiErr; } }
+    };
+    const bufferedRes = await handleRequest(new Request("https://ex.com/inbound/message", {
+      method: "POST",
+      headers: { "X-Ingest-Token": "ing", "Content-Type": "application/json" },
+      body: JSON.stringify({ source: { kind: "chat", provider: "telegram" }, conversation: { id: "c1", type: "dm" }, sender: "@alice", text: "help" })
+    }), bufferedEnv);
+    assert.equal(bufferedRes.status, 500);
+    assert.equal(sent.length, 1);
+    assert.match(sent[0].body, /Unprocessed mail will be retried automatically\./);
+
+    const directStore = createMemoryStore({
+      settings: {
+        aiProvider: "cloudflare",
+        notifyOnError: true,
+        notificationTargets: [{ id: "t1", type: "ntfy", topic: "retry-direct", enabled: true }]
+      }
+    });
+    const directEnv = {
+      INGEST_TOKEN: "ing",
+      SETTINGS_STORE: directStore,
+      AI: { run: async () => { throw new Error("503 down"); } }
+    };
+    const directRes = await handleRequest(new Request("https://ex.com/inbound/message", {
+      method: "POST",
+      headers: { "X-Ingest-Token": "ing", "Content-Type": "application/json" },
+      body: JSON.stringify({ source: { kind: "event", provider: "ops" }, sender: "ops", text: "alert" })
+    }), directEnv);
+    assert.equal(directRes.status, 500);
+    assert.equal(sent.length, 2);
+    assert.match(sent[1].body, /may need to be resent\./);
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+});
