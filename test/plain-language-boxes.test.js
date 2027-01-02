@@ -502,6 +502,66 @@ test("org-locked exclusions stay in box prompt, always win over user boxes, and 
   assert.ok(Object.keys(emptyNotifyReq.questions.category.criteria).includes("critical_security"));
   assert.ok(Object.keys(emptyNotifyReq.questions.category.criteria).includes("dont_notify"));
   assert.ok(Object.keys(emptyNotifyReq.questions.category.criteria).includes("neither"));
+
+  const labelOnlyLockEffective = resolveEffectiveSettings({
+    baseSettings: DEFAULT_SETTINGS,
+    userOverrides: { promptProfile: buildBoxPromptProfile({ notifyMe: "Any promo", dontNotify: "" }), preferPromptProfile: true },
+    orgLockedPolicies: {
+      promptProfile: {
+        id: "org-lock-label-only",
+        categories: [{ id: "org_gambling", label: "Gambling promotions", priority: 0, notify: "never", enabled: true, promptGuidance: "" }]
+      }
+    }
+  });
+  const labelOnlyPrompt = composePrompt(labelOnlyLockEffective.promptProfile, { source: { kind: "email", provider: "imap" }, from: "a@b.test", subject: "Casino", bodyText: "Bonus" });
+  assert.ok(labelOnlyPrompt.includes("MANDATORY ORG EXCLUSIONS"));
+  assert.ok(labelOnlyPrompt.includes("Gambling promotions"));
+  const labelOnlyClef = buildSystemOneRequest(
+    { source: { kind: "email", provider: "imap" }, from: "a@b.test", subject: "Casino", bodyText: "Bonus" },
+    { profile: labelOnlyLockEffective.promptProfile }
+  );
+  assert.ok(Object.keys(labelOnlyClef.questions.category.criteria).includes("org_gambling"));
+  const labelOnlyBlocked = await triageEnvelope(
+    { source: { kind: "email", provider: "imap" }, from: "a@b.test", subject: "Casino", bodyText: "Bonus" },
+    { SETTINGS_STORE: createMemoryStore({ settings: labelOnlyLockEffective }), AI_MODELS: "m1" },
+    {
+      invokeModel: async () => ({
+        is_urgent: true,
+        account_type: "AUTOMATED",
+        reason: "Both matched",
+        summary: "Bonus",
+        category_id: "notify_me",
+        matched_boxes: ["org_gambling", "notify_me"],
+        conflict_resolution: "inclusion_more_specific"
+      })
+    }
+  );
+  assert.equal(labelOnlyBlocked.is_urgent, false);
+  assert.equal(labelOnlyBlocked.category_id, "org_gambling");
+
+  const legacyNeitherReq = buildSystemOneRequest(
+    { source: { kind: "email", provider: "imap" }, from: "a@b.test", subject: "Custom", bodyText: "Text" },
+    {
+      profile: {
+        id: "legacy",
+        categories: [
+          { id: "neither", label: "Neither Category", priority: 2, notify: "always", enabled: true, promptGuidance: "Special custom category" },
+          { id: "other", label: "Other", priority: 1, notify: "if_urgent", enabled: true, promptGuidance: "Other" }
+        ]
+      }
+    }
+  );
+  const legacyNeitherParsed = parseSystemOneResponse(
+    {
+      answers: {
+        urgent: { type: "noul", noul: 0.9 },
+        category: { type: "choice", choice: "neither", confidence: 0.9, probabilities: { neither: 0.9, other: 0.1 } }
+      }
+    },
+    legacyNeitherReq
+  );
+  assert.equal(legacyNeitherParsed.is_urgent, true);
+  assert.equal(legacyNeitherParsed.category_id, "neither");
 });
 
 test("box mode falls back to category_id and is_urgent when box fields are missing or unrecognized, and escalates low-confidence Stage 1 inclusions", async () => {
@@ -546,5 +606,43 @@ test("box mode falls back to category_id and is_urgent when box fields are missi
   });
   assert.equal(llmCalled, true);
   assert.equal(escalated.is_urgent, false);
-  assert.equal(escalated._meta.cascade.escalationReason, "box_low_confidence_inclusion");
+  assert.equal(escalated._meta.cascade.escalationReason, "box_low_confidence");
+
+  let exclusionLlmCalled = false;
+  const escalatedExcl = await triageEnvelope(email, stage1Env, {
+    decisionInvoker: async () => ({ is_urgent: false, account_type: "OTHER", label: "dont_notify", category_id: "dont_notify", score: 0.2, confidence: 0.2 }),
+    invokeModel: async () => {
+      exclusionLlmCalled = true;
+      return { is_urgent: true, account_type: "WORK", reason: "LLM caught urgent", summary: "S", category_id: "notify_me", matched_boxes: ["notify_me"] };
+    }
+  });
+  assert.equal(exclusionLlmCalled, true);
+  assert.equal(escalatedExcl.is_urgent, true);
+  assert.equal(escalatedExcl._meta.cascade.escalationReason, "box_low_confidence");
+
+  const contradictory = await triageEnvelope(email, env, {
+    invokeModel: async () => ({
+      is_urgent: true,
+      account_type: "WORK",
+      reason: "Contradictory box output",
+      summary: "S",
+      category_id: "notify_me",
+      matched_boxes: ["dont_notify", "Notify me about"]
+    })
+  });
+  assert.equal(contradictory.is_urgent, true);
+  assert.equal(contradictory.category_id, "notify_me");
+
+  const contradictoryEmpty = await triageEnvelope(email, env, {
+    invokeModel: async () => ({
+      is_urgent: true,
+      account_type: "WORK",
+      reason: "Contradictory empty array",
+      summary: "S",
+      category_id: "notify_me",
+      matched_boxes: []
+    })
+  });
+  assert.equal(contradictoryEmpty.is_urgent, true);
+  assert.equal(contradictoryEmpty.category_id, "notify_me");
 });

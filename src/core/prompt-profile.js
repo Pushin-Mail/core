@@ -157,7 +157,7 @@ export function getActiveBoxCategories(profile) {
   const inclusions = usingDefaultInclusions
     ? DEFAULT_URGENT_BOX_CATEGORIES.map((c) => ({ ...c }))
     : rawInclusions;
-  const exclusions = enabled.filter((c) => (c.priority === 0 || c.notify === "never") && String(c.promptGuidance || "").trim());
+  const exclusions = enabled.filter((c) => (c.priority === 0 || c.notify === "never") && (c.locked === true || String(c.promptGuidance || "").trim()));
   const lockedExclusions = exclusions.filter((c) => c.locked === true);
   const userExclusions = exclusions.filter((c) => c.locked !== true);
   return {
@@ -311,10 +311,10 @@ function composeBoxPrompt(profile, batchOrEnvelope, settings) {
     inclusionHeading + "\n" + inclusions.map((c) => `- ${c.id} (${c.label}${priorityMode ? `, priority ${c.priority}` : ""}): ${c.promptGuidance}`).join("\n")
   );
   if (userExclusions.length > 0) {
-    sections.push("DON'T NOTIFY ME ABOUT:\n" + userExclusions.map((c) => `- ${c.id} (${c.label}): ${c.promptGuidance}`).join("\n"));
+    sections.push("DON'T NOTIFY ME ABOUT:\n" + userExclusions.map((c) => `- ${c.id} (${c.label}): ${c.promptGuidance || c.label}`).join("\n"));
   }
   if (lockedExclusions.length > 0) {
-    sections.push("MANDATORY ORG EXCLUSIONS (always do not alert; override all user boxes):\n" + lockedExclusions.map((c) => `- ${c.id} (${c.label}): ${c.promptGuidance}`).join("\n"));
+    sections.push("MANDATORY ORG EXCLUSIONS (always do not alert; override all user boxes):\n" + lockedExclusions.map((c) => `- ${c.id} (${c.label}): ${c.promptGuidance || c.label}`).join("\n"));
   }
   const rules = [
     "DECISION RULES:",

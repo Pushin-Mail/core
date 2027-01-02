@@ -578,6 +578,8 @@ export const settingsClientScript = `
     if (s._meta && 'ingestToken' in s._meta) {
       metaState = { ...metaState, ...s._meta };
     }
+    metaState.savedAiProvider = s.aiProvider || 'cloudflare';
+    metaState.savedAiModels = s.aiModels || '';
     updateUrlDisplays();
     loadAiFields(s);
     el('aiGatewayId').value = s.aiGatewayId || '';
@@ -682,6 +684,11 @@ export const settingsClientScript = `
     }
     if (res.data?._meta && 'aiProviderError' in res.data._meta) {
       metaState.aiProviderError = res.data._meta.aiProviderError || '';
+    }
+    if (res.data?.settings) {
+      metaState.savedAiProvider = res.data.settings.aiProvider || metaState.savedAiProvider || 'cloudflare';
+      metaState.savedAiModels = res.data.settings.aiModels || '';
+      if (typeof updatePreviewCallEstimate === 'function') updatePreviewCallEstimate();
     }
     aiProviderDirty = false;
     aiModelsDirty = false;

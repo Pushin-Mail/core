@@ -89,6 +89,10 @@ function applyBoxCategoryPolicy(payload, profile, categoryId, confidence) {
 
   if (matchedBoxes !== null) {
     if (matchedBoxes.length === 0) {
+      if (payload.is_urgent === true && resolution !== "exclusion_more_specific" && categoryId && inclusionMap.has(categoryId)) {
+        const matched = inclusionMap.get(categoryId);
+        return build(matched, true, matched.priority, matched.id, false);
+      }
       return build(fallbackExclusion, false, 0, "dont_notify", true);
     }
     const matchedInclusions = matchedBoxes
@@ -111,7 +115,7 @@ function applyBoxCategoryPolicy(payload, profile, categoryId, confidence) {
       return build(winner, true, winner.priority, winner.id, false);
     }
     if (hasExclusionMatch) {
-      if (resolution === "inclusion_more_specific" || resolution === "unclear") {
+      if (resolution === "inclusion_more_specific" || resolution === "unclear" || (payload.is_urgent === true && resolution !== "exclusion_more_specific" && categoryId && inclusionMap.has(categoryId))) {
         const winner = safeFallbackInclusion();
         return build(winner, true, winner ? winner.priority : 1, winner ? winner.id : "notify_me", false);
       }
@@ -286,8 +290,9 @@ async function runDecisionStage(env, settings, decisionText, activeProfile, opti
       };
     }
     if (isBoxProfile(activeProfile) && score <= lowThreshold && catId) {
-      const { inclusions } = getActiveBoxCategories(activeProfile);
-      if (inclusions.some((c) => c.id === catId)) {
+      const { inclusions, exclusions } = getActiveBoxCategories(activeProfile);
+      const isKnownBox = inclusions.some((c) => c.id === catId) || exclusions.some((c) => c.id === catId) || catId === "dont_notify";
+      if (isKnownBox) {
         return {
           resolved: null,
           cascadeMeta: {
@@ -295,7 +300,7 @@ async function runDecisionStage(env, settings, decisionText, activeProfile, opti
             escalated: true,
             decisionScore: score,
             decisionLabel: label,
-            escalationReason: "box_low_confidence_inclusion"
+            escalationReason: "box_low_confidence"
           }
         };
       }

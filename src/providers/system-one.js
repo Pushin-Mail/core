@@ -4,6 +4,7 @@ import { getActiveBoxCategories, isBoxProfile, projectProfileForDecisionModel } 
 const CLEF_MODEL_PATTERN = /^(?:@cf\/cloudflare\/)?clef(?:-(?:flash|2))?$/i;
 const MAX_CHOICE_OPTIONS = 255;
 const UNSAFE_KEYS = new Set(["__proto__", "constructor", "prototype"]);
+const BOX_NEITHER_CRITERIA = "Does not match any Notify me about or Don't notify me about box.";
 
 function isPlainObject(value) {
   return Boolean(value && typeof value === "object" && !Array.isArray(value));
@@ -145,7 +146,7 @@ function buildSystemOneQuestions(profile) {
       count++;
       if (count >= MAX_CHOICE_OPTIONS - 1) break;
     }
-    criteria.neither = "Does not match any Notify me about or Don't notify me about box.";
+    criteria.neither = BOX_NEITHER_CRITERIA;
     const conflictNote = lockedExclusions.length > 0
       ? " Mandatory org exclusions always win; for user boxes, the more specific instruction wins, and if unclear choose the matching Notify box."
       : (userExclusions.length > 0 ? " If both match, the more specific instruction wins; if unclear choose the matching Notify box." : "");
@@ -281,7 +282,7 @@ export function parseSystemOneResponse(response, request, options = {}) {
     const choiceAnswer = readChoiceAnswer(response.answers, "category", questions.category.criteria);
     categoryId = choiceAnswer.choice;
     confidence = choiceAnswer.confidence;
-    if (choiceAnswer.choice === "neither") {
+    if (choiceAnswer.choice === "neither" && questions.category.criteria.neither === BOX_NEITHER_CRITERIA) {
       return {
         is_urgent: false,
         account_type: "OTHER",

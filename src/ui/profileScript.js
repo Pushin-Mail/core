@@ -365,11 +365,11 @@ export const settingsProfileScript = `
   };
 
   const estimateConfiguredModelCount = () => {
-    const manual = String(el('aiModels')?.value || '').split(',').map((s) => s.trim()).filter(Boolean);
-    if (manual.length > 0) return manual.length;
+    const saved = String(metaState?.savedAiModels ?? '').split(',').map((s) => s.trim()).filter(Boolean);
+    if (saved.length > 0) return saved.length;
     const envRaw = String(metaState?.envAiModels || '').split(',').map((s) => s.trim()).filter(Boolean);
     if (envRaw.length > 0) return envRaw.length;
-    const providerId = el('aiProvider')?.value || 'cloudflare';
+    const providerId = metaState?.savedAiProvider || el('aiProvider')?.value || 'cloudflare';
     const selected = typeof providerCatalog !== 'undefined' && Array.isArray(providerCatalog) ? providerCatalog.find((p) => p.id === providerId) : null;
     const defaults = Array.isArray(selected?.defaultModels) ? selected.defaultModels.filter(Boolean) : [];
     return Math.max(1, defaults.length || 3);
@@ -381,10 +381,10 @@ export const settingsProfileScript = `
     const hasSource = Boolean(el('previewSourceSelect')?.value);
     const modelCount = estimateConfiguredModelCount();
     const maxCalls = 3 * modelCount;
-    const modelNote = modelCount > 1 ? ' (' + modelCount + ' fallback models)' : '';
+    const modelNote = modelCount > 1 ? ' (' + modelCount + ' saved fallback models)' : '';
     est.textContent = hasSource
-      ? 'Will make up to ' + maxCalls + ' AI calls across 3 latest emails' + modelNote + ' using your unsaved text (nothing is saved, stored, or sent, and the mailbox cursor does not move).'
-      : 'Will make up to ' + maxCalls + ' AI calls across 3 built-in sample emails' + modelNote + ' using your unsaved text (nothing is saved, stored, or sent).';
+      ? 'Up to ' + maxCalls + ' model attempts across 3 latest emails' + modelNote + ' using your unsaved text (nothing is saved, stored, or sent, and the mailbox cursor does not move; retries or Stage 1 calls may add extra requests).'
+      : 'Up to ' + maxCalls + ' model attempts across 3 built-in sample emails' + modelNote + ' using your unsaved text (nothing is saved, stored, or sent; retries or Stage 1 calls may add extra requests).';
   };
 
   const renderPreviewResults = (data) => {
