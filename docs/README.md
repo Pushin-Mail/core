@@ -21,6 +21,7 @@ Internal docs preserve architectural decisions, trust boundaries, invariants, an
 - [04 · Type safety and UI](./internals/04_type-safety-and-ui.md)
 - [05 · Testing and review](./internals/05_testing-and-review.md)
 - [06 · Mobile companion and conformance contract](./internals/06_mobile-companion-contract.md)
+- [07 · Internationalization and agent interface (planned contract)](./internals/07_i18n-and-agent-interface.md)
 
 ### Runbooks
 

@@ -32,3 +32,5 @@ Public boundaries ship sibling `.d.ts` files wired into [package.json](../../pac
 ## Zero-build `/settings` UI traps (`src/ui/`)
 
 The `/settings` harness uses plain DOM queries without a framework compiler. Never reuse an interactive selector class (such as `.notification-target`) purely to style unrelated widgets (such as `.profile-category`) — scope container queries (e.g., `el('targetsContainer').querySelectorAll(...)`) so unrelated cards are not serialized into target arrays. Always guard optional `_meta` fields inside `populateSettings()`.
+
+`/settings` is English-only today. Before adding translations, read [Strings that look translatable but are identifiers](./07_i18n-and-agent-interface.md#strings-that-look-translatable-but-are-identifiers): the category editor saves the labels it displays, so translating a preset label in place would change triage behavior.

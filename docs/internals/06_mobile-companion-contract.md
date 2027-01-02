@@ -4,7 +4,7 @@ Cross-repo contract between `@pushin-mail/core` and `Pushin-Mail-mobile`. For co
 
 ## Status
 
-`conformance/` JSON vectors and [test/conformance.test.js](../../test/conformance.test.js) are implemented in this repository. The companion HTTP routes and `mobile-e2ee` / `unifiedpush` notifier specified below are the agreed contract for companion implementation; update [http-api.md](../user/http-api.md) only when those routes ship.
+`conformance/` JSON vectors and [test/conformance.test.js](../../test/conformance.test.js) are implemented in this repository. The companion HTTP routes and `mobile-e2ee` / `unifiedpush` notifier specified below are the agreed contract for companion implementation; update [http-api.md](../user/http-api.md) only when those routes ship. Localized alert fields and the configuration handoff are also planned.
 
 ## Cross-repo conformance fixtures (`conformance/`)
 
@@ -22,13 +22,28 @@ Treat UnifiedPush distributors and public relays (such as `ntfy.sh`) as untruste
 - **Direct alert vs. oversized wakeup:** When the serialized wire envelope is `<= 3800` bytes, encrypt the full `type: "alert"` JSON payload (`alertId`, `sentAt`, `sourceKind`, `title`, `subtitle`, `body`, `summary`, `reason`, `accountType`, `priority`, `categoryId`, `quietHoursOverride`, `isUrgent`, `summarized`, `groupKey`, `conversationId`, `collapseId`). Otherwise encrypt a compact `type: "wakeup"` frame (`alertId`, `sentAt`, `priority`, `groupKey`, `conversationId`, `reason: "payload_exceeds_limit"`) so the client fetches the full record via `GET /alerts/:id`.
 - Exact known-answer ciphertext and negative test vectors live in [conformance/mobile-e2ee.json](../../conformance/mobile-e2ee.json).
 
+### Alerts localize on the device
+
+The server does not know the phone's language, so the encrypted payload carries structured fields and mobile renders its own labels, channel names, and action text.
+
+- `title`, `subtitle`, `body`, `summary`, and `reason` are message content or AI output. Mobile shows them verbatim.
+- Rule matches and local fallbacks produce English `reason` and `summary` text today. Send their codes as additional optional fields so mobile can render them in its own language, and keep the English text for older clients. Clients ignore fields they do not recognize.
+- Send codes, not translated copies: every added byte counts toward the 3,800-byte limit and turns more alerts into wakeups.
+
 ## QR pairing and paired device registry
 
 - **Planned routes:** `POST /mobile/pair`, `GET /mobile/devices`, and `DELETE /mobile/devices/:id`.
 - **Authorization:** Gate every route through `authorizeRequest()` ([auth.js](../../src/routes/auth.js)), enforcing `auth.tenant` when `AUTH_PROVIDER` is configured.
-- **QR payload:** `/settings` renders a short-lived, single-use pairing payload `{ "v": 1, "serverUrl": "<https-origin>", "deviceId": "<id>", "apiToken": "<per-device-token>", "e2eeKey": "<base64-32-bytes>", "pushEndpointHint?": "<url>" }`, where `apiToken` is a dedicated revocable per-device token (distinct from `ADMIN_TOKEN` / `INGEST_TOKEN`, including env-pinned tokens).
-- **Secret isolation:** Store per-device `e2eeKey` entries in `SecretVault` ([secret-vault.js](../../src/core/secret-vault.js)), outside settings JSON. When shipping pairing or notifier routes, add `"e2eeKey"` to `FORBIDDEN_EXPORT_KEYS` in `secret-vault.js` (or store under an existing forbidden key) so `sanitizeSettingsForExport()` strips it from `/settings` and `/settings/export` automatically.
+- **QR payload:** `/settings` renders a short-lived, single-use pairing payload `{ "v": 1, "type": "pairing", "serverUrl": "<https-origin>", "deviceId": "<id>", "apiToken": "<per-device-token>", "e2eeKey": "<base64-32-bytes>", "pushEndpointHint?": "<url>" }`, where `apiToken` is a dedicated revocable per-device token (distinct from `ADMIN_TOKEN` / `INGEST_TOKEN`, including env-pinned tokens).
+- **Secret isolation:** Store per-device `e2eeKey` entries in `SecretVault` ([secret-vault.js](../../src/core/secret-vault.js)), outside settings JSON. `"e2eeKey"` is in `FORBIDDEN_EXPORT_KEYS` in `secret-vault.js` so `sanitizeSettingsForExport()` strips it from `/settings` and `/settings/export` automatically.
 - **Revocation:** Deleting a device immediately stops push dispatch and invalidates its per-device `apiToken`.
+
+## Agent-prepared configuration handoff
+
+An agent can prepare the config bundle defined in [07_i18n-and-agent-interface.md](./07_i18n-and-agent-interface.md#declarative-config-bundle) for a phone in three ways: apply it to a paired server, which mobile then reads as that server's own settings; export it as a file; or show it as a QR code when it is small enough.
+
+- **Two kinds of QR code.** A config QR (`"type": "config-bundle"`) contains no secrets, so an agent may create one. The pairing QR (`"type": "pairing"`) contains `apiToken` and `e2eeKey`, so only a signed-in person opens it in `/settings`. Keeping the `type` discriminator distinct ensures neither can be scanned as the other.
+- **The phone decides.** Mobile treats every bundle as untrusted, validates it, shows the changes, and applies them only after the user confirms. A bundle from a paired server gets no exemption.
 
 ## Bounded alert history and KV quota guard
 
