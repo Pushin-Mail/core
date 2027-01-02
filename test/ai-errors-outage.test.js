@@ -405,7 +405,12 @@ test("buffered chat DO routes ai_unavailable through outage tracking across alar
   });
   const BadOutDo = createDurableObjectBufferClass({
     triageFn: async () => { throw badOutErr; },
-    dispatchNotifications: async (_e, payload) => { badOutAlerts.push(payload); return { total: 1, sent: 1, failed: 0, skipped: 0, results: [] }; }
+    dispatchNotifications: async (_e, payload) => {
+      badOutAlerts.push(payload);
+      const cur = badOutData.get("conv");
+      badOutData.set("conv", { ...cur, pending: [...cur.pending, { messageId: "concurrent-msg", bodyText: "keep", source: { kind: "chat", provider: "slack" } }] });
+      return { total: 1, sent: 1, failed: 0, skipped: 0, results: [] };
+    }
   });
   const badOutInstance = new BadOutDo(badOutState, { SETTINGS_STORE: createMemoryStore() });
   badOutData.set("conv", {
@@ -415,6 +420,7 @@ test("buffered chat DO routes ai_unavailable through outage tracking across alar
     context: [], recentArrivalTimes: [], firstPendingAt: Date.now(), nextFlushAt: null, lastAlertedAt: null, lastAlertPriority: null
   });
   await assert.rejects(() => badOutInstance.flushPending("alarm"));
+  assert.ok(badOutData.get("conv").pending.some((m) => m.messageId === "concurrent-msg"));
   await assert.rejects(() => badOutInstance.flushPending("alarm"));
   await assert.rejects(() => badOutInstance.flushPending("alarm"));
   assert.equal(badOutAlerts.length, 1);

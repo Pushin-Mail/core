@@ -143,7 +143,10 @@ export async function recordAiFailure(env, err, settings, options = {}) {
   const alerted = await dispatchFailureAlert();
   const nextState = alerted ? { ...stagedState, alertSentAt: nowIso } : stagedState;
   if (alerted && store) {
-    await store.putJson(key, nextState).catch(() => void 0);
+    const latest = await store.getJson(key).catch(() => null);
+    if (latest && typeof latest === "object" && latest.active === true) {
+      await store.putJson(key, nextState).catch(() => void 0);
+    }
   }
 
   return { transitioned: !(existing && existing.active === true), alerted, state: nextState, failure };
