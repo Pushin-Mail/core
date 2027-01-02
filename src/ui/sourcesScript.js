@@ -596,6 +596,7 @@ export const settingsSourcesScript = `
     };
     if (selectedAuthMode === 'oauth_device_code') {
       stopDevicePolling();
+      el('sourceDeviceBox').classList.add('hidden');
       const run = deviceSignInRun;
       const res = await apiCall('/sources/oauth/ms_graph/device/start', { method: 'POST', body: JSON.stringify(body) });
       if (run !== deviceSignInRun) return;

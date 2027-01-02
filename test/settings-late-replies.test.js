@@ -107,11 +107,11 @@ async function openSettings(t) {
     });
     return reply;
   };
-  new Function("window", "document", "fetch", "navigator", "sessionStorage", "alert", code)(window, document, fetchPage, {}, { getItem: () => null, removeItem() {} }, (message) => assert.fail(message));
+  new Function("window", "document", "fetch", "navigator", "sessionStorage", "alert", "FileReader", code)(window, document, fetchPage, {}, { getItem: () => null, removeItem() {} }, (message) => assert.fail(message), class { readAsText(text) { this.result = text; this.onload(); } });
   await settle();
   const el = (id) => document.getElementById(id);
   return {
-    el, requests, settle,
+    el, request, settle,
     hold: (method, path, count = 1) => held.push({ method, path, take: () => count-- > 0 }),
     reply: (method, path, ...data) => replies.unshift({ method, path, data }),
     sent: (method, path) => requests.filter((entry) => entry.method === method && entry.path === path),
@@ -168,12 +168,15 @@ test("a save that fails on the way does not block the next one, and other writes
   await page.settle();
   page.el("updatePrompt").onclick();
   page.el("resetSettings").onclick();
+  page.el("importFileInput").files = ["{}"];
+  page.el("importFileInput").onchange();
   await page.settle();
-  assert.equal(page.sent("POST", "/settings").length + page.sent("POST", "/settings/reset").length, 1);
+  const others = () => page.sent("POST", "/settings/reset").length + page.sent("POST", "/settings/import").length;
+  assert.equal(page.sent("POST", "/settings").length + others(), 1);
   await page.sent("POST", "/settings")[0].fail();
   assert.equal(await failed, "offline");
   assert.equal(page.sent("POST", "/settings").length, 2);
-  assert.equal(page.sent("POST", "/settings/reset").length, 1);
+  assert.equal(others(), 2);
 });
 
 test("a rejected key is cleared even when it was pasted with spaces", async (t) => {
@@ -240,6 +243,23 @@ test("text typed and apps saved while a request is on its way are kept", async (
       assert.equal(page.el("sourceSignInCard").textContent, configured);
     }
   }
+});
+
+test("a provider list requested before a sign-in app was removed does not bring it back", async (t) => {
+  const page = await openSettings(t);
+  await page.pick("Outlook");
+  const removed = page.el("sourceSignInCard").textContent;
+  const catalog = await (await page.request("/sources/catalog")).json();
+  page.reply("GET", "/sources/catalog", { ...catalog, oauthApps: { ms_graph: { configured: true, clientIdPreview: "synthetic" } } });
+  page.reply("POST", "/sources/oauth-apps", { oauthApps: {} });
+  await page.click("sourceVaultCheckBtn");
+  assert.notEqual(page.el("sourceSignInCard").textContent, removed);
+  page.hold("GET", "/sources/catalog");
+  await page.click("sourceVaultCheckBtn");
+  await page.click("sourceClearOAuthAppBtn");
+  const afterRemoval = page.el("sourceSignInCard").textContent;
+  await page.sent("GET", "/sources/catalog").at(-1).release();
+  assert.equal(page.el("sourceSignInCard").textContent, afterRemoval);
 });
 
 test("a lookup for an address that has changed, or a provider picked meanwhile, is ignored", async (t) => {
@@ -327,6 +347,15 @@ test("a slow sign-in check is not sent again, and a code that arrives after leav
   assert.equal(page.sent("POST", "/sources/oauth/ms_graph/device/poll").length, 2);
 });
 
+test("a sign-in code is hidden once a retry replaces it, even if the retry fails", async (t) => {
+  const page = await openSettings(t);
+  await startDeviceSignIn(page);
+  assert.equal(page.el("sourceDeviceBox").classList.contains("hidden"), false);
+  page.reply("POST", "/sources/oauth/ms_graph/device/start", [500, { error: "synthetic" }]);
+  await page.click("sourceOAuthActionBtn");
+  assert.equal(page.el("sourceDeviceBox").classList.contains("hidden"), true);
+});
+
 test("an update check that arrives late does not replace a newer one", async (t) => {
   const page = await openSettings(t);
   const status = (shortSha, updateAvailable) => ({ updateAvailable, signatureValid: true, checkedAt: "2027-01-02T00:00:00Z", latest: { shortSha }, adapter: {}, config: {} });
@@ -349,6 +378,29 @@ test("an update check that arrives late does not replace a newer one", async (t)
     await page.sent(method, path).at(-1)[finish]();
     assert.equal(page.el("updateSectionBadge").textContent, "Update available", `${button} ${finish}`);
     assert.doesNotMatch(page.el("updateAlertBox").textContent, /unavailable/);
+  }
+  page.hold("POST", "/system/update/check");
+  await page.click("updateCheckBtn");
+  await page.click("updateSaveConfigBtn");
+  const newest = page.el("updateSectionBadge").textContent;
+  assert.notEqual(newest, "Update available");
+  await page.sent("POST", "/system/update/check").at(-1).release();
+  assert.equal(page.el("updateSectionBadge").textContent, newest);
+});
+
+test("a credential typed while a one-time credential is in use is kept", async (t) => {
+  const page = await openSettings(t);
+  page.el("updateUseOnce").checked = true;
+  for (const [button, path] of [["updateApplyBtn", "/system/update/apply"], ["updateRollbackBtn", "/system/update/rollback"]]) {
+    page.reply("POST", path, [500, {}]);
+    page.hold("POST", path);
+    page.el("cfApiToken").value = "synthetic-token-1";
+    await page.click(button);
+    page.el("cfApiToken").value = "synthetic-token-2";
+    await page.sent("POST", path)[0].release();
+    assert.equal(page.el("cfApiToken").value, "synthetic-token-2", button);
+    await page.click(button);
+    assert.equal(page.el("cfApiToken").value, "", button);
   }
 });
 
