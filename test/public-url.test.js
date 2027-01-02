@@ -101,6 +101,7 @@ test("with PUBLIC_URL, sign-in works, its cookie is Secure, and OAuth links use 
   const oauth = await call("POST", "/sources/oauth/gmail/start", signedIn(), {});
   assert.equal(oauth.status, 200);
   assert.equal(oauth.data.redirectUri, `${PUBLIC_URL}/sources/oauth/gmail/callback`);
+  assert.match(oauth.headers.get("Set-Cookie") || "", /; Secure$/);
 
   const direct = await createNodeClient(createEnv())("POST", "/setup/login", { origin: `http://${HOST}` }, { token: "adm" });
   assert.equal(direct.status, 200);
@@ -146,4 +147,25 @@ test("an invalid PUBLIC_URL is reported once and ignored", async () => {
     assert.equal(errors.length, 1);
     assert.doesNotMatch(errors[0], /user:pass/);
   }
+});
+
+test("moving a request to the public address keeps its method, query, headers, and bytes", async () => {
+  const bytes = new Uint8Array([0, 255, 128, 10]);
+  const handler = createPublicUrlHandler(async (request) => {
+    assert.equal(request.url, `${PUBLIC_URL}:8443/inbound/email?token=a%20b&x=1`);
+    assert.equal(request.method, "POST");
+    assert.equal(request.headers.get("Content-Type"), "application/octet-stream");
+    assert.deepEqual(new Uint8Array(await request.arrayBuffer()), bytes);
+    return new Response("ok");
+  });
+  const request = new Request("http://localhost:8787/inbound/email?token=a%20b&x=1", {
+    method: "POST", headers: { "Content-Type": "application/octet-stream" }, body: bytes
+  });
+  assert.equal(await (await handler(request, { PUBLIC_URL: `${PUBLIC_URL}:8443` })).text(), "ok");
+});
+
+test("a port in PUBLIC_URL is part of the allowed origin", async () => {
+  const call = createNodeClient(createEnv({ PUBLIC_URL: `${PUBLIC_URL}:8443` }));
+  assert.equal((await call("POST", "/settings", signedIn(`${PUBLIC_URL}:8443`), { defaultPriority: 1 })).status, 200);
+  assert.equal((await call("POST", "/settings", signedIn(PUBLIC_URL), { defaultPriority: 1 })).status, 403);
 });
