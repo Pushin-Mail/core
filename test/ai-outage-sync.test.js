@@ -1,6 +1,7 @@
 import { test, afterEach } from "node:test";
 import assert from "node:assert/strict";
 import { syncEmailSource, runScheduledEmailSync } from "../src/core/email-sync.js";
+import { getAiOutageState, recordAiFailure } from "../src/core/ai-outage.js";
 import { listEmailSources, saveSourceCredentials, upsertEmailSource, updateEmailSourceMetadata } from "../src/core/email-sources.js";
 import { createDeferrableCursorStore, createStoreBackedSyncCursorStore } from "../src/core/sync-stores.js";
 import { createMemoryStore } from "../src/core/store.js";
@@ -322,4 +323,35 @@ test("a rejected dedupe write does not abort the batch or drop the alert", async
   });
   assert.equal(result.newCount, 2);
   assert.equal(pushes.length, 2);
+});
+
+test("Stage 1 decision during mailbox sync does not clear an active LLM outage", async () => {
+  const { env, current } = await setup();
+  const alerts = [];
+  const dispatch = async (_e, payload) => { alerts.push(payload); };
+  const err = Object.assign(new Error("503 down"), { code: "ai_unavailable", provider: "openai" });
+  await recordAiFailure(env, err, settings, { tenant, dispatchNotifications: dispatch });
+  assert.equal(alerts.length, 1);
+  assert.ok(await getAiOutageState(env, tenant));
+
+  const decisionOnlySettings = {
+    ...settings,
+    cascade: { enabled: true, decisionProvider: "local-decision", decisionModel: "heuristic-v1", lowThreshold: 0.3, highThreshold: 0.75 }
+  };
+  const newsletterEnvelope = {
+    kind: "email",
+    messageId: "<promo-stage1@x>",
+    subject: "Weekly newsletter sale discount",
+    bodyText: "Unsubscribe from this promo newsletter anytime.",
+    sender: { address: "news@example.com" },
+    source: { kind: "email", provider: "imap" }
+  };
+  const syncRes = await syncEmailSource(await current(), env, {
+    connector: { syncNew: async () => ({ envelopes: [newsletterEnvelope] }) },
+    settings: decisionOnlySettings,
+    dispatchNotifications: dispatch
+  });
+  assert.equal(syncRes.newCount, 1);
+  assert.ok(await getAiOutageState(env, tenant));
+  assert.equal(alerts.length, 1);
 });

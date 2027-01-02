@@ -6,7 +6,7 @@ import { composePrompt, getActiveBoxCategories, isBoxProfile, normalizePromptPro
 import { normalizeHooks, resolveTenantContext, runLifecycleHook, tenantScopeKey } from "./context.js";
 import { buildEmailTitle, buildFooterLines, buildMetadataLines, composeBoundedMessage, truncateText } from "./notification-format.js";
 import { getErrorMessage } from "./errors.js";
-import { collectEnvAiSecrets, recordAiFailure, recordAiRecovery } from "./ai-outage.js";
+import { collectEnvAiSecrets, isAiUnavailableError, recordAiFailure, reportTriageOutageOutcome } from "./ai-outage.js";
 import { corePriorityToLevel, mapCorePriorityForChannel } from "../notifiers/priority.js";
 import { isAiModelsOrgLocked } from "./org-policy.js";
 import { getDecisionEscalationReason, normalizeDecisionOutput } from "../providers/decision.js";
@@ -624,8 +624,7 @@ export async function triageEnvelope(envelopeOrBatch, env, options = {}) {
             modelSwap = fallbackResult.modelSwap || null;
           } catch (modelErr) {
             const failureMode = settings.aiFailureMode || "retry";
-            const isAiUnavailable = Boolean(modelErr && typeof modelErr === "object" && "code" in modelErr && modelErr.code === "ai_unavailable");
-            if (dryRun || !isAiUnavailable || (failureMode !== "rules_only" && failureMode !== "low_priority")) {
+            if (dryRun || !isAiUnavailableError(modelErr) || (failureMode !== "rules_only" && failureMode !== "low_priority")) {
               throw modelErr;
             }
             if (options.trackOutage !== false) {
@@ -673,9 +672,11 @@ export async function triageEnvelope(envelopeOrBatch, env, options = {}) {
 
     if (source === "ai" && !dryRun && options.trackOutage !== false) {
       try {
-        await recordAiRecovery(env, settings.aiProvider || env?.AI_PROVIDER || "cloudflare", settings, {
+        await reportTriageOutageOutcome(env, { _meta: { source, provider: settings.aiProvider || env?.AI_PROVIDER || "cloudflare" } }, settings, {
           tenant,
           now: nowMs,
+          dryRun,
+          trackOutage: options.trackOutage,
           dispatchNotifications: options.dispatchNotifications
         });
       } catch {

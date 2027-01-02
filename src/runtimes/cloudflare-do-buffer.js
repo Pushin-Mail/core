@@ -15,34 +15,7 @@ import { resolveStore } from "../core/store.js";
 import { createStoreBackedDedupeStore } from "../core/sync-stores.js";
 import { triageEnvelope } from "../core/triage.js";
 import { getErrorMessage, isAlertedError } from "../core/errors.js";
-import { recordAiFailure } from "../core/ai-outage.js";
-
-const DO_MESSAGE_ALERT_WINDOW_MS = 24 * 60 * 60 * 1000;
-
-async function reportDoFailure(env, dispatchFn, conv, sender, subject, err, nowMs) {
-  const settings = await getSettings(env, conv.tenant);
-  if (settings.notifyOnError === false) return { handled: true, sent: false, state: null };
-  if (err && typeof err === "object" && "code" in err && err.code === "ai_unavailable") {
-    const skipMessageAlert = nowMs - Date.parse(conv.aiMessageAlertSentAt || "") < DO_MESSAGE_ALERT_WINDOW_MS;
-    const outcome = await recordAiFailure(env, err, settings, {
-      tenant: conv.tenant,
-      now: nowMs,
-      sourceLabel: sender,
-      subject,
-      willRetry: true,
-      skipMessageAlert,
-      dispatchNotifications: dispatchFn
-    });
-    return { handled: true, sent: Boolean(outcome?.alerted), state: outcome?.state ?? null };
-  }
-  await dispatchFn(env, {
-    title: "Email Triage Failed",
-    message: `Failed to triage message from ${sender} ("${String(subject || "").slice(0, 40)}").\nError: ${String(err?.message || err).slice(0, 150)}`,
-    sound: "falling",
-    priority: 0
-  }, { tenant: conv.tenant });
-  return { handled: true, sent: true, state: null };
-}
+import { reportProcessingFailure } from "../core/ai-outage.js";
 
 function jsonReply(data, status = 200) {
   return new Response(JSON.stringify(data), { status, headers: { "Content-Type": "application/json" } });
@@ -105,11 +78,20 @@ export function createDurableObjectBufferClass(deps = {}) {
         await this.saveConv(latest);
         if (typeof this.state.storage.setAlarm === "function") await this.state.storage.setAlarm(retry.nextFlushAt);
         let handled = false;
-        const isAiUnavailable = Boolean(err && typeof err === "object" && "code" in err && err.code === "ai_unavailable");
         try {
-          const outcome = await reportDoFailure(this.env, dispatchFn, latest, latest.conversation?.name || "chat", reason, err, prepared.currentMs);
+          const failureSettings = await getSettings(this.env, latest.tenant);
+          const outcome = await reportProcessingFailure(this.env, err, failureSettings, {
+            tenant: latest.tenant,
+            now: prepared.currentMs,
+            sender: latest.conversation?.name || "chat",
+            subject: reason,
+            itemKind: "message",
+            willRetry: true,
+            lastMessageAlertAt: latest.aiMessageAlertSentAt,
+            dispatchNotifications: dispatchFn
+          });
           handled = Boolean(outcome?.handled);
-          if (outcome?.sent && !outcome?.state && isAiUnavailable) {
+          if (outcome?.shouldStampMessageAlert) {
             const afterAlert = await this.loadConv();
             if (afterAlert) {
               afterAlert.aiMessageAlertSentAt = new Date(prepared.currentMs).toISOString();

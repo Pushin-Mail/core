@@ -8,7 +8,7 @@ import { dispatchNotifications, getSettings } from "./settings.js";
 import { resolveStore } from "./store.js";
 import { createDeferrableCursorStore, createStoreBackedDedupeStore, createStoreBackedSyncCursorStore } from "./sync-stores.js";
 import { triageEnvelope } from "./triage.js";
-import { collectEnvAiSecrets, recordAiFailure, recordAiRecovery } from "./ai-outage.js";
+import { classifyTriageOutageOutcome, collectEnvAiSecrets, isAiUnavailableError, reportTriageBatchOutage } from "./ai-outage.js";
 import { getActiveBoxCategories, isBoxProfile } from "./prompt-profile.js";
 import { redactAiSecrets } from "../providers/errors.js";
 import {
@@ -94,8 +94,6 @@ export function classifySourceError(err) {
   }
   return { status: "error", terminal: false, message };
 }
-
-const isAiFailure = (err) => Boolean(err && typeof err === "object" && "code" in err && err.code === "ai_unavailable");
 
 export function isSyncBlocked(source) {
   const blocked = Boolean(source.paused || source.status === "auth_expired");
@@ -553,29 +551,31 @@ async function runSourceSync(inputSource, env, deps, sync) {
       };
       try {
         if (scope && await dedupeStore.has(scope)) continue;
-        const result = await triageFn(tagged, env, { tenant, settings: effectiveSettings, dispatchNotifications: dispatchOnce, dispatchSystemNotifications: dispatch, trackOutage: false });
+        const triageResult = await triageFn(tagged, env, { tenant, settings: effectiveSettings, dispatchNotifications: dispatchOnce, dispatchSystemNotifications: dispatch, trackOutage: false });
         if (scope && !claimedByDispatch) await dedupeStore.mark(scope, DEDUPE_TTL_MS).catch(() => void 0);
         processed++;
-        const resultMeta = Object(result)._meta || {};
-        if (resultMeta.source === "fallback") {
+        const outageOutcome = classifyTriageOutageOutcome(triageResult, effectiveSettings.aiProvider || env?.AI_PROVIDER || "cloudflare");
+        if (outageOutcome.kind === "failure") {
           aiFailures.push({
-            provider: String(resultMeta.provider || effectiveSettings.aiProvider || "cloudflare"),
-            message: sanitizeSourceErrorText(resultMeta.aiError?.detail || resultMeta.aiError?.summary || "AI unavailable"),
-            aiFailure: resultMeta.aiError || null,
-            err: null
+            provider: outageOutcome.provider,
+            message: sanitizeSourceErrorText(outageOutcome.message),
+            aiFailure: outageOutcome.aiFailure,
+            error: outageOutcome.error
           });
+        } else if (outageOutcome.kind === "recovered") {
+          aiSucceeded = true;
+          consecutiveOutages = 0;
         } else {
-          aiSucceeded ||= resultMeta.source !== "rule";
           consecutiveOutages = 0;
         }
       } catch (triageErr) {
         if (claimedByDispatch) await dedupeStore.delete(scope).catch(() => void 0);
-        if (!isAiFailure(triageErr)) throw triageErr;
+        if (!isAiUnavailableError(triageErr)) throw triageErr;
         aiFailures.push({
           provider: String(Object(triageErr).provider),
           message: getErrorMessage(triageErr),
           aiFailure: Object(triageErr).aiFailure || null,
-          err: triageErr
+          error: triageErr
         });
         if (!Object(triageErr).retryable) continue;
         retryableFailure = true;
@@ -599,8 +599,8 @@ async function runSourceSync(inputSource, env, deps, sync) {
 
     const aiFailure = aiFailures.at(-1);
     const hasAiState = Boolean(source.aiFailingSince || source.aiAlertSentAt);
+    const willRetry = retryableFailure && canRetry;
     if (aiFailure) {
-      const willRetry = retryableFailure && canRetry;
       if (retryableFailure) {
         if (source.aiFailingSince !== failingSince) patch.aiFailingSince = failingSince;
         if (!(nowMs - Date.parse(source.aiLastFailureAt || "") < ONE_HOUR_MS)) patch.aiLastFailureAt = nowIso;
@@ -609,33 +609,27 @@ async function runSourceSync(inputSource, env, deps, sync) {
       if (!String(source.lastError || "").startsWith("All models failed") && source.lastError !== nextLastError) {
         patch.lastError = nextLastError;
       }
-      const failureError = aiFailure.err || Object.assign(new Error(aiFailure.message), {
-        provider: aiFailure.provider,
-        aiFailure: aiFailure.aiFailure
+    }
+    const batchOutage = await reportTriageBatchOutage(env, {
+      failures: aiFailures,
+      recovered: aiSucceeded,
+      provider: effectiveSettings.aiProvider || env?.AI_PROVIDER || "cloudflare",
+      lastMessageAlertAt: source.aiAlertSentAt
+    }, effectiveSettings, {
+      tenant,
+      now: nowMs,
+      sourceLabel: source.label,
+      willRetry,
+      dispatchNotifications: dispatch
+    });
+    if (batchOutage.shouldStampMessageAlert) {
+      patch.aiAlertSentAt = nowIso;
+    } else if (batchOutage.kind === "recovered" && hasAiState) {
+      Object.assign(patch, {
+        aiFailingSince: null,
+        aiLastFailureAt: null,
+        ...(batchOutage.clearMessageAlert ? { aiAlertSentAt: null } : {})
       });
-      const messageAlertSuppressed = nowMs - Date.parse(source.aiAlertSentAt || "") < ONE_DAY_MS;
-      const outcome = await recordAiFailure(env, failureError, effectiveSettings, {
-        tenant,
-        now: nowMs,
-        sourceLabel: source.label,
-        willRetry,
-        skipMessageAlert: messageAlertSuppressed,
-        dispatchNotifications: dispatch
-      });
-      if (outcome.alerted) patch.aiAlertSentAt = nowIso;
-    } else if (aiSucceeded) {
-      const recovered = await recordAiRecovery(env, effectiveSettings.aiProvider || env?.AI_PROVIDER || "cloudflare", effectiveSettings, {
-        tenant,
-        now: nowMs,
-        dispatchNotifications: dispatch
-      });
-      if (hasAiState) {
-        Object.assign(patch, {
-          aiFailingSince: null,
-          aiLastFailureAt: null,
-          ...((recovered.transitioned || !(nowMs - Date.parse(source.aiAlertSentAt || "") < ONE_DAY_MS)) ? { aiAlertSentAt: null } : {})
-        });
-      }
     }
     const keepAiError = Boolean(aiFailure) || (!aiSucceeded && hasAiState);
     if (healing) patch.paused = false;

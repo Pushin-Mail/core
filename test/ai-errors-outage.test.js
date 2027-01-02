@@ -1,7 +1,14 @@
 import { test, afterEach } from "node:test";
 import assert from "node:assert/strict";
 import { classifyAiError, redactAiSecrets, invokeOpenAI, invokeAnthropic, invokeGemini } from "../src/providers/index.js";
-import { recordAiFailure, recordAiRecovery, getAiOutageState } from "../src/core/ai-outage.js";
+import {
+  classifyTriageOutageOutcome,
+  getAiOutageState,
+  recordAiFailure,
+  recordAiRecovery,
+  reportProcessingFailure,
+  reportTriageBatchOutage
+} from "../src/core/ai-outage.js";
 import { triageEnvelope, runTriage } from "../src/core/triage.js";
 import { getSettings, saveSettings } from "../src/core/settings.js";
 import { createMemoryStore } from "../src/core/store.js";
@@ -754,4 +761,42 @@ test("redact runs before truncation, tightens numeric/billing classification, an
   });
   assert.equal(retried.alerted, true);
   assert.ok((await getAiOutageState(env, tenant))?.alertSentAt);
+});
+
+test("ai-outage lifecycle classifies outcomes uniformly and enforces 24h message alert cap", async () => {
+  assert.equal(classifyTriageOutageOutcome({ _meta: { source: "ai", provider: "openai" } }).kind, "recovered");
+  assert.equal(classifyTriageOutageOutcome({ _meta: { source: "decision", provider: "local-decision" } }).kind, "neutral");
+  assert.equal(classifyTriageOutageOutcome({ _meta: { source: "rule", provider: "rule" } }).kind, "neutral");
+  assert.equal(classifyTriageOutageOutcome({ _meta: { source: "fallback", provider: "openai", aiError: { summary: "down" } } }).kind, "failure");
+
+  const store = createMemoryStore();
+  const env = { SETTINGS_STORE: store };
+  const cfg = { aiProvider: "openai", notifyOnError: true };
+  const alerts = [];
+  const dispatch = async (_e, payload) => { alerts.push(payload); return { sent: 1 }; };
+  const nonProviderWide = Object.assign(new Error("Output violated schema"), {
+    code: "ai_unavailable",
+    provider: "openai",
+    aiFailure: { type: "invalid_output", provider: "openai", providerWide: false, summary: "bad output", detail: "bad" }
+  });
+
+  const t0 = Date.UTC(2026, 0, 1, 0, 0, 0);
+  const first = await reportProcessingFailure(env, nonProviderWide, cfg, {
+    tenant, now: t0, sender: "alice", subject: "sub", itemKind: "message", willRetry: true, dispatchNotifications: dispatch
+  });
+  assert.equal(first.sent, true);
+  assert.equal(first.shouldStampMessageAlert, true);
+
+  const second = await reportProcessingFailure(env, nonProviderWide, cfg, {
+    tenant, now: t0 + 60_000, sender: "alice", subject: "sub", itemKind: "message", willRetry: true,
+    lastMessageAlertAt: new Date(t0).toISOString(), dispatchNotifications: dispatch
+  });
+  assert.equal(second.sent, false);
+  assert.equal(second.shouldStampMessageAlert, false);
+
+  const neutral = await reportTriageBatchOutage(env, { failures: [], recovered: false }, cfg, {
+    tenant, now: t0 + 120_000, dispatchNotifications: dispatch
+  });
+  assert.equal(neutral.kind, "neutral");
+  assert.equal(alerts.length, 1);
 });
