@@ -9,6 +9,9 @@ export const settingsSourcesScript = `
   let selectedAuthMode = '';
   let discoveredHint = null;
   let devicePollTimer = null;
+  let deviceSignInRun = 0;
+  let sourceListRequests = 0;
+  let sourceListApplied = 0;
   let activeReconnectId = '';
   let lastOAuthProviderKey = '';
   let lastOAuthDetailsKey = '';
@@ -38,6 +41,7 @@ export const settingsSourcesScript = `
   };
 
   const stopDevicePolling = () => {
+    deviceSignInRun += 1;
     if (devicePollTimer) { clearInterval(devicePollTimer); devicePollTimer = null; }
   };
 
@@ -137,7 +141,7 @@ export const settingsSourcesScript = `
     const formWrap = el('sourceFormWrap');
     const oauthBox = el('sourceOAuthWrap');
     const deviceBox = el('sourceDeviceBox');
-    deviceBox.classList.add('hidden');
+    deviceBox.classList.toggle('hidden', !devicePollTimer);
     el('sourceOtherWays')?.classList.add('hidden');
     el('sourceCompanionBox')?.classList.add('hidden');
 
@@ -578,7 +582,10 @@ export const settingsSourcesScript = `
       ...(reconnectId ? { reconnectAccountId: reconnectId } : {})
     };
     if (selectedAuthMode === 'oauth_device_code') {
+      stopDevicePolling();
+      const run = deviceSignInRun;
       const res = await apiCall('/sources/oauth/ms_graph/device/start', { method: 'POST', body: JSON.stringify(body) });
+      if (run !== deviceSignInRun) return;
       if (!res.ok) { renderSourceNotice(res.data?.error || 'Could not start Microsoft sign-in.', false); return; }
       const box = el('sourceDeviceBox');
       box.classList.remove('hidden');
@@ -586,10 +593,17 @@ export const settingsSourcesScript = `
       link.href = res.data.verificationUri || 'https://microsoft.com/devicelogin';
       el('sourceDeviceCode').textContent = res.data.userCode || '';
       el('sourceDeviceStatus').textContent = 'Waiting for you to approve sign-in...';
-      stopDevicePolling();
+      let isChecking = false;
       const pollMs = Math.max(3, Number(res.data.interval) || 5) * 1000;
       devicePollTimer = setInterval(async () => {
-        const pollRes = await apiCall('/sources/oauth/ms_graph/device/poll', { method: 'POST', body: JSON.stringify({ flowId: res.data.flowId }) });
+        if (isChecking) return;
+        isChecking = true;
+        const pollRes = await apiCall('/sources/oauth/ms_graph/device/poll', { method: 'POST', body: JSON.stringify({ flowId: res.data.flowId }) })
+          .finally(() => { isChecking = false; });
+        if (run !== deviceSignInRun) {
+          if (pollRes.data?.status === 'authorized') await loadEmailSources();
+          return;
+        }
         if (pollRes.data?.status === 'authorized') {
           stopDevicePolling();
           activeReconnectId = '';
@@ -612,7 +626,11 @@ export const settingsSourcesScript = `
   };
 
   const loadEmailSources = async () => {
+    sourceListRequests += 1;
+    const requestNumber = sourceListRequests;
     const [catRes, listRes] = await Promise.all([apiCall('/sources/catalog'), apiCall('/sources')]);
+    if (requestNumber < sourceListApplied) return;
+    if (listRes.ok) sourceListApplied = requestNumber;
     if (catRes.ok) {
       sourceCatalog = catRes.data.providers || [];
       sourceCapabilities = catRes.data.capabilities || sourceCapabilities;
@@ -693,7 +711,9 @@ export const settingsSourcesScript = `
       activeReconnectId = '';
       const email = el('sourceEmailInput').value.trim();
       if (!email) return;
+      const startedProvider = selectedProviderId;
       const res = await apiCall('/sources/discover', { method: 'POST', body: JSON.stringify({ email }) });
+      if (el('sourceEmailInput').value.trim() !== email || selectedProviderId !== startedProvider) return;
       if (!res.ok) { renderSourceNotice('Could not look up that address. Choose your provider below.', false); return; }
       discoveredHint = res.data;
       selectedProviderId = res.data.providerId || 'custom_imap';

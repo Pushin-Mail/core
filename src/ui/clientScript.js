@@ -4,6 +4,8 @@ export const settingsClientScript = `
   let mobileDevices = [];
   let metaState = {};
   let isDirty = false;
+  let editVersion = 0;
+  let lastSave = Promise.resolve();
   let hasVerified = false;
   let isPopulating = false;
   let lastProviderId = 'cloudflare';
@@ -52,6 +54,7 @@ export const settingsClientScript = `
   const markDirty = () => {
     if (isPopulating) return;
     isDirty = true;
+    editVersion += 1;
     setSaveStatus('You have unsaved changes', 'dirty');
     updateQuickStart();
   };
@@ -220,7 +223,7 @@ export const settingsClientScript = `
     aiSavedKey = saved.aiApiKey || '';
     aiSavedOwner = saved.aiApiKeyProvider || '';
     aiSavedBaseUrl = saved.aiBaseUrl || 'https://api.openai.com/v1';
-    if (aiSavedKey) return;
+    if (aiSavedKey || el('aiApiKey').value.trim() !== sent.aiApiKey) return;
     el('aiApiKey').value = '';
     aiKeyDrafts = {};
     noteAiKeyInput();
@@ -761,7 +764,13 @@ export const settingsClientScript = `
     notificationTargets: Array.from(el('targetsContainer').querySelectorAll('.notification-target')).map(readTargetCard)
   });
 
-  const saveAllSettings = async (btn) => withButtonLoading(btn, 'Saving...', async () => {
+  const saveAllSettings = (btn) => {
+    const save = lastSave.then(() => saveOnce(btn));
+    lastSave = save.catch(() => {});
+    return save;
+  };
+
+  const saveOnce = async (btn) => withButtonLoading(btn, 'Saving...', async () => {
     const incompleteCard = Array.from(el('targetsContainer').querySelectorAll('.notification-target')).find((card) => isNtfyPrivateServerInvalid(card));
     if (incompleteCard) {
       showCardResult(incompleteCard, NTFY_PRIVATE_SERVER_ERROR, false);
@@ -770,6 +779,7 @@ export const settingsClientScript = `
       return false;
     }
     const payload = buildSettingsPayload();
+    const savedVersion = editVersion;
     const res = await apiCall('/settings', { method: 'POST', body: JSON.stringify(payload) });
     if (!res.ok) {
       setSaveStatus('Save failed: ' + (res.data.error || res.status), 'err');
@@ -796,13 +806,17 @@ export const settingsClientScript = `
       metaState.savedAiModels = res.data.settings.aiModels || '';
       if (res.data.settings.cascade && typeof res.data.settings.cascade === 'object') {
         metaState.savedCascadeEnabled = Boolean(res.data.settings.cascade.enabled);
-        loadCascadeFields(res.data.settings.cascade);
+        if (savedVersion === editVersion) loadCascadeFields(res.data.settings.cascade);
       }
       if (typeof updatePreviewCallEstimate === 'function') updatePreviewCallEstimate();
     }
     if (res.data?._meta && 'aiModelStatus' in res.data._meta) {
       metaState.aiModelStatus = res.data._meta.aiModelStatus;
       updateActiveModelNote();
+    }
+    if (savedVersion !== editVersion) {
+      setSaveStatus('Saved. Save again to keep your newer changes.', 'dirty');
+      return true;
     }
     aiProviderDirty = false;
     aiModelsDirty = false;

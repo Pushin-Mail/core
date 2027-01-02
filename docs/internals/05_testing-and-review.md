@@ -19,8 +19,9 @@ Most blocking review findings answer one of these questions, and fixes for findi
 4. **Secrets:** which hosts, logs, exports, and error messages can each key or token reach?
 5. **Every runtime:** does it behave the same on Workers (bundled, KV limits), Node/Docker, Vercel, and Deno?
 6. **Words:** which doc, UI text, or error message does this make false?
+7. **Proof:** which test fails without this? For each fix and each guard (a lock, a version check, an ownership check, a limit), remove it, see a test fail, and put it back. If nothing fails, add the test or drop the guard.
 
-Extend the shared failure tests when a change touches their area: [connector-contract.test.js](../../test/connector-contract.test.js) breaks each reply of a mailbox sync in turn, [delivery-contract.test.js](../../test/delivery-contract.test.js) covers chat buffers and outage alerts, and [ai-key-host.test.js](../../test/ai-key-host.test.js) tracks where a saved key is sent. A new email connector, buffer adapter, or keyed AI provider joins the matching table.
+Extend the shared failure tests when a change touches their area: [connector-contract.test.js](../../test/connector-contract.test.js) breaks each reply of a mailbox sync in turn, [delivery-contract.test.js](../../test/delivery-contract.test.js) covers chat buffers and outage alerts, [ai-key-host.test.js](../../test/ai-key-host.test.js) tracks where a saved key is sent, and [settings-late-replies.test.js](../../test/settings-late-replies.test.js) runs the real settings page and holds a reply back while the user does something else. A settings request whose reply changes the page needs a case there. A new email connector, buffer adapter, or keyed AI provider joins the matching table.
 
 ## Three-layer verification
 
