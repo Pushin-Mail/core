@@ -877,7 +877,7 @@ export const settingsClientScript = `
 
   const onAreaMutation = (e) => {
     if (e.target.closest('#softwareUpdatesSection') || e.target.closest('#emailSourcesArea')) return;
-    if (e.target.closest('section, details') && !e.target.id?.startsWith('test') && !e.target.id?.startsWith('msg')) markDirty();
+    if (e.target.closest('section, details') && !e.target.id?.startsWith('test') && !e.target.id?.startsWith('msg') && e.target.id !== 'previewSourceSelect') markDirty();
   };
   el('settingsArea').addEventListener('input', onAreaMutation);
   el('settingsArea').addEventListener('change', onAreaMutation);

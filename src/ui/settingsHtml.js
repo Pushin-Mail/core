@@ -377,6 +377,14 @@ export const settingsHtml = `<!DOCTYPE html>
       <label for="boxDontNotify">Don&apos;t notify me about:</label>
       <textarea class="compact" id="boxDontNotify" placeholder="Newsletters, sales, LinkedIn"></textarea>
       <label class="inline-check"><input type="checkbox" id="usePriorityBoxes"> Use priority levels (Critical, Important, Normal)</label>
+      <div class="inline-row" style="margin-top:10px;">
+        <select id="previewSourceSelect" style="flex:1 1 200px;">
+          <option value="">Built-in sample emails (3)</option>
+        </select>
+        <button type="button" class="secondary" id="previewBoxesBtn">Preview</button>
+      </div>
+      <div class="hint" id="previewAiCallEstimate">Will make up to 3 AI calls using your current unsaved boxes (nothing is saved, stored, or sent).</div>
+      <div id="previewBoxesResults"></div>
     </section>
 
     <section class="section" id="targetsSection">

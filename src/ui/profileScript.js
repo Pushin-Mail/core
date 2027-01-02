@@ -318,5 +318,102 @@ export const settingsProfileScript = `
       advContainer.addEventListener('input', markAdv);
       advContainer.addEventListener('change', markAdv);
     }
+
+    const previewSelect = el('previewSourceSelect');
+    if (previewSelect) previewSelect.addEventListener('change', updatePreviewCallEstimate);
+    const previewBtn = el('previewBoxesBtn');
+    if (previewBtn) {
+      previewBtn.onclick = () => runBoxPreview(previewBtn);
+    }
+    updatePreviewCallEstimate();
   };
+
+  const updatePreviewSourceOptions = (sources) => {
+    const select = el('previewSourceSelect');
+    if (!select) return;
+    const prev = select.value;
+    select.innerHTML = '';
+    const list = Array.isArray(sources) ? sources : [];
+    list.forEach((src) => {
+      const opt = document.createElement('option');
+      opt.value = src.id;
+      opt.textContent = 'Latest 3 from ' + (src.label || src.email || src.providerId);
+      select.appendChild(opt);
+    });
+    const sampleOpt = document.createElement('option');
+    sampleOpt.value = '';
+    sampleOpt.textContent = 'Built-in sample emails (3)';
+    select.appendChild(sampleOpt);
+    if (prev && list.some((s) => s.id === prev)) select.value = prev;
+    else select.value = list.length > 0 ? list[0].id : '';
+    updatePreviewCallEstimate();
+  };
+
+  const updatePreviewCallEstimate = () => {
+    const est = el('previewAiCallEstimate');
+    if (!est) return;
+    const hasSource = Boolean(el('previewSourceSelect')?.value);
+    est.textContent = hasSource
+      ? 'Will make up to 3 AI calls on the latest 3 emails using your unsaved text (nothing is saved, stored, or sent, and the mailbox cursor does not move).'
+      : 'Will make 3 AI calls on built-in sample emails using your unsaved text (nothing is saved, stored, or sent).';
+  };
+
+  const renderPreviewResults = (data) => {
+    const out = el('previewBoxesResults');
+    if (!out) return;
+    out.innerHTML = '';
+    const items = Array.isArray(data?.emails) ? data.emails : [];
+    if (items.length === 0) {
+      const empty = document.createElement('div');
+      empty.className = 'test-result info';
+      empty.textContent = 'No recent emails found to preview.';
+      out.appendChild(empty);
+      return;
+    }
+    items.forEach((item) => {
+      const row = document.createElement('div');
+      if (!item.ok) {
+        row.className = 'test-result fail';
+        row.textContent = (item.subject || '(No Subject)') + ' — Error: ' + (item.error || 'Preview failed');
+        out.appendChild(row);
+        return;
+      }
+      row.className = 'test-result ' + (item.wouldAlert ? 'pass' : 'info');
+      const alertLabel = item.wouldAlert
+        ? 'Would alert'
+        : (item.isUrgent && item.suppressedByQuietHours ? 'Suppressed by quiet hours' : 'No alert');
+      const lines = [
+        (item.subject || '(No Subject)') + (item.from ? ' (' + item.from + ')' : ''),
+        'Box: ' + (item.box || "Don't notify me about") + ' | ' + alertLabel,
+        'Reason: ' + (item.reason || '')
+      ];
+      row.textContent = lines.join('\\n');
+      out.appendChild(row);
+    });
+  };
+
+  const runBoxPreview = async (btn) => withButtonLoading(btn, 'Previewing...', async () => {
+    const out = el('previewBoxesResults');
+    const sourceId = el('previewSourceSelect')?.value || '';
+    const profile = resolveProfileForSave();
+    const preferPromptProfile = resolvePreferPromptProfileForSave();
+    const body = {
+      ...(sourceId ? { sourceId } : {}),
+      ...(profile ? { promptProfile: profile } : {}),
+      preferPromptProfile,
+      limit: 3
+    };
+    const res = await apiCall('/test/preview', { method: 'POST', body: JSON.stringify(body) });
+    if (!res.ok) {
+      if (out) {
+        out.innerHTML = '';
+        const err = document.createElement('div');
+        err.className = 'test-result fail';
+        err.textContent = 'Preview failed: ' + (res.data?.error || res.status);
+        out.appendChild(err);
+      }
+      return;
+    }
+    renderPreviewResults(res.data);
+  });
 `;
