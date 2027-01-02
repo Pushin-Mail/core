@@ -202,3 +202,23 @@ test("the phone picker lists claimed phones by name and keeps a removed phone vi
     value: "dev_gone0000", options: [["", "No paired phones yet"], ["dev_gone0000", "Phone no longer paired"]]
   });
 });
+
+test("the delete button asks first, then reports what happened", async () => {
+  const run = async (confirmed, reply) => {
+    const calls = [];
+    const window = { confirm: () => confirmed };
+    const button = { textContent: "Delete Saved Alerts", disabled: false };
+    const status = { textContent: "" };
+    const apiCall = async (path, options) => { calls.push([path, options.method, button.disabled]); return reply(); };
+    await new Function("window", `${settingsUiHelpers}\nreturn deleteAlertHistory;`)(window)(button, status, apiCall);
+    assert.equal(button.disabled, false);
+    return { calls, status: status.textContent };
+  };
+  assert.deepEqual(await run(false, () => ({ ok: true })), { calls: [], status: "" });
+  const sent = [["/alerts", "DELETE", true]];
+  assert.deepEqual(await run(true, () => ({ ok: true })), { calls: sent, status: "Saved alerts deleted." });
+  assert.match((await run(true, () => ({ ok: false, status: 403 }))).status, /Only an administrator/);
+  assert.match((await run(true, () => ({ ok: false, status: 401 }))).status, /sign in again/);
+  assert.match((await run(true, () => ({ ok: false, status: 500 }))).status, /Could not delete all/);
+  assert.match((await run(true, () => { throw new Error("offline"); })).status, /Could not reach/);
+});

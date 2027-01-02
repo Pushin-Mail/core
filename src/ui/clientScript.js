@@ -1092,6 +1092,7 @@ export const settingsClientScript = `
     };
     reader.readAsText(file);
   };
+  el('deleteAlertHistory').onclick = () => deleteAlertHistory(el('deleteAlertHistory'), el('deleteAlertHistoryStatus'), apiCall);
   el('resetSettings').onclick = () => withButtonLoading(el('resetSettings'), 'Resetting...', async () => {
     const res = await apiCall('/settings/reset', { method: 'POST', body: JSON.stringify({ keepTargets: true }) });
     if (res.ok) {

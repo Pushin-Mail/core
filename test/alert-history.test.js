@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { handleRequest } from "../src/app.js";
-import { ALERT_HISTORY_LIMIT, createAlertId, getAlert, listAlerts, recordAlert } from "../src/core/alert-history.js";
+import { ALERT_HISTORY_LIMIT, clearAlertHistory, createAlertId, getAlert, listAlerts, recordAlert } from "../src/core/alert-history.js";
 import { createRbacAuthProvider } from "../src/core/auth-provider.js";
 import { syncEmailSource } from "../src/core/email-sync.js";
 import { dispatchNotifications, getSettings, saveSettings } from "../src/core/settings.js";
@@ -63,6 +63,7 @@ function createUpstashFetch() {
     if (name === "ZADD") { sorted.set(key, [...new Set([...members, args[1]])].sort(compare)); return 1; }
     if (name === "ZREMRANGEBYRANK") { sorted.set(key, members.slice(0, Number(args[0]))); return 0; }
     if (name === "ZRANGEBYLEX") return members.filter((m) => inRange(m, args[0], args[1])).slice(0, Number(args[4]));
+    if (name === "DEL") return Number(sorted.delete(key));
     if (name === "GET") return strings.get(key) ?? null;
     if (name === "SET") { strings.set(key, args[0]); return "OK"; }
     throw new Error(`unexpected synthetic command ${name}`);
@@ -149,6 +150,48 @@ for (const [name, withStorage] of Object.entries(STORAGE)) {
     assert.deepEqual(titles, Array.from({ length: 199 }, (_, i) => `Alert ${200 - i}`));
     assert.equal(await getAlert(env, { orgId: "other" }, payloads[200].alertId), null);
     assert.deepEqual((await listAlerts(env, { orgId: "other" })).alerts, []);
+  }));
+
+  test(`${name} deletes every saved alert for one tenant only, and keeps working afterwards`, () => withStorage(async (env) => {
+    const neighbours = [{ orgId: "default", userId: "someone-else" }, { orgId: "other", userId: "default" }];
+    await clearAlertHistory(env, TENANT);
+    for (const tenant of neighbours) await recordAlert(env, tenant, {}, payloadAt(1));
+    const ids = [];
+    for (let i = 0; i < 130; i++) {
+      const payload = payloadAt(i);
+      ids.push(payload.alertId);
+      await recordAlert(env, TENANT, {}, payload);
+    }
+    await clearAlertHistory(env, TENANT);
+    await clearAlertHistory(env, TENANT);
+    assert.deepEqual(await listAlerts(env, TENANT), { alerts: [], nextCursor: null });
+    for (const id of ids) assert.equal(await getAlert(env, TENANT, id), null);
+    for (const tenant of neighbours) assert.equal((await listAlerts(env, tenant)).alerts.length, 1);
+    await recordAlert(env, TENANT, {}, payloadAt(500));
+    assert.deepEqual((await listAlerts(env, TENANT)).alerts.map((a) => a.title), ["Alert 500"]);
+  }));
+
+  test(`${name} never mixes alerts of users whose IDs overlap in storage keys`, () => withStorage(async (env) => {
+    const nested = { orgId: "default", userId: "default:alert" };
+    for (let i = 0; i < 3; i++) await recordAlert(env, nested, {}, payloadAt(i));
+    for (let i = 0; i < ALERT_HISTORY_LIMIT; i++) await recordAlert(env, TENANT, {}, payloadAt(1000 + i));
+    let cursor = "";
+    do {
+      const page = await listAlerts(env, TENANT, { cursor });
+      assert.ok(page.alerts.every((a) => Number(a.title.slice(6)) >= 1000));
+      cursor = page.nextCursor;
+    } while (cursor);
+    await clearAlertHistory(env, TENANT);
+    assert.equal((await listAlerts(env, TENANT)).alerts.length, 0);
+    assert.equal((await listAlerts(env, nested)).alerts.length, 3);
+  }));
+
+  test(`${name} stays consistent when an alert is saved during a delete`, () => withStorage(async (env) => {
+    for (let i = 0; i < 5; i++) await recordAlert(env, TENANT, {}, payloadAt(i));
+    const late = payloadAt(500);
+    await Promise.all([clearAlertHistory(env, TENANT), recordAlert(env, TENANT, {}, late)]);
+    const listed = (await listAlerts(env, TENANT)).alerts.map((a) => a.alertId);
+    assert.deepEqual(listed, await getAlert(env, TENANT, late.alertId) ? [late.alertId] : []);
   }));
 
   test(`${name} keeps alerts that arrive together`, () => withStorage(async (env) => {
@@ -286,6 +329,70 @@ test("a claimed phone reads only its own tenant's alerts, and an unclaimed pairi
   assert.equal((await get(send, `/alerts/${theirs.alertId}`, apiToken)).status, 404);
   await send(new Request(`https://mail.example.com/mobile/devices/${pairing.deviceId}`, { method: "DELETE", headers: { Authorization: "Bearer org-a" } }));
   assert.equal((await get(send, "/alerts", apiToken)).status, 401);
+});
+
+test("only an admin can delete saved alerts, and only their own tenant's", async () => {
+  const roles = { adm: "org_admin", mem: "member" };
+  const verify = async (request) => {
+    const [org, role] = request.headers.get("Authorization").slice(7).split("/");
+    return { authenticated: Boolean(roles[role]), tenant: { orgId: org, userId: "u" }, roles: [roles[role]] };
+  };
+  const env = { SECRET_VAULT_KEY: "synthetic", SETTINGS_STORE: createMemoryStore(), AUTH_PROVIDER: createRbacAuthProvider({ verify }) };
+  const call = (method, url, token, body) => handleRequest(new Request(`https://mail.example.com${url}`, {
+    method, headers: { Authorization: `Bearer ${token}` }, ...(body ? { body: JSON.stringify(body) } : {})
+  }), env);
+  const count = async (org) => (await (await call("GET", "/alerts", `${org}/mem`)).json()).alerts.length;
+  const mine = payloadAt(1);
+  await recordAlert(env, { orgId: "a", userId: "u" }, {}, mine);
+  await recordAlert(env, { orgId: "b", userId: "u" }, {}, payloadAt(2));
+  const pairing = await (await call("POST", "/mobile/pair", "a/adm", {})).json();
+  assert.equal((await call("DELETE", "/alerts", pairing.apiToken)).status, 401);
+  const phone = await (await call("POST", "/mobile/pair", pairing.apiToken, { pushEndpoint: "https://push.example.com/up" })).json();
+
+  assert.equal((await call("DELETE", "/alerts", "a/mem")).status, 403);
+  assert.equal((await call("DELETE", "/alerts", "a/none")).status, 401);
+  assert.equal((await call("DELETE", "/alerts", phone.apiToken)).status, 401);
+  assert.equal((await call("DELETE", `/alerts/${mine.alertId}`, "a/adm")).status, 405);
+  assert.equal(await count("a"), 1);
+  assert.equal((await call("DELETE", "/alerts?tenant=b", "a/adm")).status, 200);
+  assert.deepEqual([await count("a"), await count("b")], [0, 1]);
+});
+
+test("deleting saved alerts rejects other sites and ingest tokens, and works while history is off", async () => {
+  const env = { ADMIN_TOKEN: "adm", INGEST_TOKEN: "ing", SETTINGS_STORE: createMemoryStore() };
+  await recordAlert(env, TENANT, {}, payloadAt(1));
+  await saveSettings(env, { alertHistory: "off" });
+  assert.equal((await listAlerts(env, TENANT)).alerts.length, 1);
+  const remove = (headers) => handleRequest(new Request("https://mail.example.com/alerts", { method: "DELETE", headers }), env);
+  assert.equal((await remove({ Cookie: "et_admin_token=adm", Origin: "https://evil.example.com" })).status, 403);
+  assert.equal((await remove({ Cookie: "et_admin_token=adm" })).status, 403);
+  assert.equal((await remove({ Authorization: "Bearer ing" })).status, 401);
+  assert.equal((await listAlerts(env, TENANT)).alerts.length, 1);
+  assert.equal((await remove({ Cookie: "et_admin_token=adm", Origin: "https://mail.example.com" })).status, 200);
+  assert.equal((await listAlerts(env, TENANT)).alerts.length, 0);
+  assert.equal((await getSettings(env)).alertHistory, "off");
+  const AUTH_PROVIDER = { authenticate: async () => ({ authenticated: true, tenant: TENANT, tokenSource: "cookie" }) };
+  assert.equal((await handleRequest(new Request("https://mail.example.com/alerts", { method: "DELETE" }), { ...env, AUTH_PROVIDER })).status, 403);
+});
+
+test("a delete that fails partway reports the failure and can be repeated", async (t) => {
+  t.mock.method(console, "error", () => {});
+  for (const env of [{ ADMIN_TOKEN: "adm", SETTINGS_STORE: createMemoryStore() }, { ADMIN_TOKEN: "adm", SETTINGS_KV: createKvNamespace() }]) {
+    const store = env.SETTINGS_STORE || env.SETTINGS_KV;
+    for (let i = 0; i < 5; i++) await recordAlert(env, TENANT, {}, payloadAt(i));
+    const realDelete = store.delete;
+    let calls = 0;
+    store.delete = async (key) => {
+      if (++calls === 3) throw new Error("synthetic outage");
+      return realDelete(key);
+    };
+    const remove = () => handleRequest(new Request("https://mail.example.com/alerts", { method: "DELETE", headers: { Authorization: "Bearer adm" } }), env);
+    assert.equal((await remove()).status, 500);
+    assert.equal((await listAlerts(env, TENANT)).alerts.length, 1);
+    store.delete = realDelete;
+    assert.equal((await remove()).status, 200);
+    assert.equal((await listAlerts(env, TENANT)).alerts.length, 0);
+  }
 });
 
 test("the alert history setting is saved, normalized, and kept when other settings change", async () => {

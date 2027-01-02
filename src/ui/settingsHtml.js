@@ -644,6 +644,11 @@ export const settingsHtml = `<!DOCTYPE html>
           <option value="all">Sent alerts, plus a short preview of skipped messages</option>
           <option value="off">Off</option>
         </select>
+        <p class="hint">Turning history off keeps alerts that are already saved.</p>
+        <div class="btn-bar">
+          <button type="button" class="danger small" id="deleteAlertHistory">Delete Saved Alerts</button>
+          <span class="hint" id="deleteAlertHistoryStatus" role="status"></span>
+        </div>
         <button type="button" id="updatePrompt">Update Prompt Only</button>
         <h3>Categorized Prompt Profile</h3>
         <label class="inline-check"><input type="checkbox" id="preferPromptProfile"> Prefer Categorized Prompt Profile over raw urgency prompt</label>

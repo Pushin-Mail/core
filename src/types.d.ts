@@ -39,6 +39,7 @@ export interface AlertHistoryBackend {
   prune: (scope: string, keep: number) => Promise<void>;
   list: (scope: string, after: string, limit: number) => Promise<{ entries: AlertRecord[]; next: string | null }>;
   get: (scope: string, id: string) => Promise<AlertRecord | null>;
+  clear: (scope: string) => Promise<void>;
 }
 
 export interface SqlDatabaseLike {
