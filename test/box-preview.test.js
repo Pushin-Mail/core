@@ -7,6 +7,8 @@ import { createMemoryDedupeStore } from "../src/core/sync-stores.js";
 import { saveSettings } from "../src/core/settings.js";
 import { handleTestRoute } from "../src/routes/diagnostics.js";
 import { upsertEmailSource } from "../src/core/email-sources.js";
+import { runTriage } from "../src/core/triage.js";
+import { saveRememberedModel } from "../src/providers/live-model-swap.js";
 import { saveOrgPolicy } from "../src/core/org-policy.js";
 import { settingsHtml } from "../src/ui/settingsHtml.js";
 import { settingsProfileScript } from "../src/ui/profileScript.js";
@@ -161,6 +163,52 @@ test("preview never searches the live model list, so AI calls stay within the sh
   assert.equal(listCalls, 0);
   assert.equal(aiCalls, res.aiCallCap);
   assert.ok(res.emails.every((e) => e.ok === false));
+});
+
+const notFound = () => { throw new Error("OpenAI error (404): model_not_found"); };
+
+test("preview stays within the shown cap when a remembered live model has disappeared", async () => {
+  const env = { SETTINGS_STORE: createMemoryStore(), OPENAI_API_KEY: "k" };
+  await saveSettings(env, { aiProvider: "openai", aiModels: "gone-model", aiAutoSelectModel: true });
+  await saveRememberedModel(env, undefined, {
+    provider: "openai", origin: "https://api.openai.com", configuredModels: "gone-model",
+    listedReplacements: [], chosenModel: "stale-live", reason: "unknown_model", chosenAt: "2027-01-01T00:00:00Z", notifiedAt: null
+  });
+  const tried = [];
+  const res = await previewEmailBoxes(null, env, {
+    promptProfile: buildBoxPromptProfile({ notifyMe: "deliveries" }),
+    preferPromptProfile: true,
+    triageOptions: { invokeModel: async (_env, model) => { tried.push(model); return notFound(); } }
+  });
+  assert.ok(tried.includes("stale-live"));
+  assert.ok(tried.length <= res.aiCallCap, `${tried.length} calls exceeds ${res.aiCallCap}`);
+});
+
+test("preview stays within the shown cap with retired, missing and replacement models", async () => {
+  const env = { SETTINGS_STORE: createMemoryStore(), AI: {} };
+  await saveSettings(env, { aiProvider: "cloudflare", aiModels: "@cf/meta/llama-3.1-8b-instruct, gone-model" });
+  const tried = [];
+  const res = await previewEmailBoxes(null, env, {
+    promptProfile: buildBoxPromptProfile({ notifyMe: "deliveries" }),
+    preferPromptProfile: true,
+    triageOptions: { invokeModel: async (_env, model) => { tried.push(model); throw Object.assign(new Error("5007: No such model"), { status: 404 }); } }
+  });
+  assert.deepEqual([...new Set(tried)], ["gone-model", "@cf/google/gemma-4-26b-a4b-it"]);
+  assert.equal(tried.length, res.aiCallCap);
+});
+
+test("an unmatched email answered by a replacement model reports both facts", async () => {
+  const env = { SETTINGS_STORE: createMemoryStore(), AI: {} };
+  await saveSettings(env, {
+    aiProvider: "cloudflare", aiModels: "@cf/meta/llama-3.1-8b-instruct",
+    promptProfile: buildBoxPromptProfile({ notifyMe: "deliveries" }), preferPromptProfile: true
+  });
+  const result = await runTriage("a@example.com", "Hello", "Hi", env, {
+    dryRun: true,
+    invokeModel: async () => ({ is_urgent: false, account_type: "OTHER", reason: "None", summary: "Hi", category_id: "dont_notify", matched_boxes: [] })
+  });
+  assert.equal(result._meta.unmatched, true);
+  assert.equal(result._meta.modelSwap.kind, "listed_replacement");
 });
 
 test("POST /test/preview enforces auth, tenant/role boundaries, and org-locked policies", async () => {

@@ -408,7 +408,7 @@ async function runModelFallback(env, settings, prompt, useProfile, summarizeEnab
         };
       }
       recordAttemptFailure(attempt);
-      if (attempt.classified?.type !== "unknown_model") {
+      if (options.skipLiveSelection === true || attempt.classified?.type !== "unknown_model") {
         const lastFailure = aiFailures.at(-1) || classifyAiError(new Error("All models failed"), { provider: providerId, secrets });
         throw Object.assign(new Error(`All models failed. Details: ${errors.join(" | ")}`), {
           code: "ai_unavailable", provider: providerId, retryable, providerWide, aiFailure: lastFailure, aiFailures

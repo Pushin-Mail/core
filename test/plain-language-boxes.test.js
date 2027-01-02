@@ -61,8 +61,9 @@ test("composePrompt for box profile asks which box matches, isolates untrusted c
   const inner = prompt.slice(startTag + "<untrusted_message>".length, endTag);
   assert.ok(!inner.includes("</untrusted_message>"), "closing delimiter inside email must be neutralized");
   const afterMessage = prompt.slice(endTag);
-  assert.match(afterMessage, /only the user's box descriptions above/i);
+  assert.match(afterMessage, /only the boxes and decision rules above/i);
   assert.match(afterMessage, /system override/i);
+  assert.doesNotMatch(afterMessage, /spam/i);
   assert.ok(afterMessage.indexOf("REMINDER") < afterMessage.indexOf("OUTPUT SPECIFICATION"));
   assert.ok(prompt.includes("the Stripe newsletter, deliveries arriving today"));
   assert.ok(prompt.includes("Never newsletters"));
