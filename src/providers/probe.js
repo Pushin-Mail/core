@@ -2,7 +2,7 @@ import { DEFAULT_PROVIDER_MODELS } from "./models.js";
 import { isKeylessBaseUrl } from "./hosts.js";
 import { getProviderLabel, isValidHttpUrl, resolveUnsavedAiConnection } from "./connection.js";
 import { classifyAiError, extractSafeErrorDetail, isUnusableModelOutput, redactAiSecrets } from "./errors.js";
-import { withAiTimeout, DEFAULT_AI_TIMEOUT_MS } from "./utils.js";
+import { withAiTimeout, DEFAULT_AI_TIMEOUT_MS, isValidTriagePayload } from "./utils.js";
 import { invokeModel as invokeCloudflare } from "./cloudflare.js";
 import { invokeOpenAI } from "./openai.js";
 import { invokeAnthropic } from "./anthropic.js";
@@ -155,14 +155,7 @@ export async function fetchBoundedText(url, init = {}, options = {}) {
 }
 
 function isValidTriageShape(obj) {
-  return Boolean(
-    obj
-    && typeof obj === "object"
-    && typeof obj.is_urgent === "boolean"
-    && typeof obj.account_type === "string"
-    && VALID_ACCOUNT_TYPES.has(obj.account_type)
-    && typeof obj.reason === "string"
-  );
+  return isValidTriagePayload(obj, { requireSummary: false, validAccountTypes: VALID_ACCOUNT_TYPES });
 }
 
 function buildProbeError(config, status, rawText, fallbackErr) {

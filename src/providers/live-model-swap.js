@@ -2,6 +2,7 @@ import { resolveTenantContext, tenantScopeKey } from "../core/context.js";
 import { resolveStore } from "../core/store.js";
 import { VALID_ACCOUNT_TYPES } from "../core/config.js";
 import { getErrorMessage } from "../core/errors.js";
+import { extractTriagePayload } from "./utils.js";
 import { getProviderLabel, listProviderModels, resolveUnsavedAiConfig } from "./probe.js";
 import { getRetiredModelEntry, isPastShutdownDate, normalizeModelKey, resolveEffectiveBaseUrl, resolveProviderOrigin } from "./model-lifecycle.js";
 import { classifyAiError, redactAiSecrets } from "./errors.js";
@@ -182,24 +183,11 @@ export function rankLiveCandidates(items, options = {}) {
 }
 
 function isValidSyntheticTriage(raw) {
-  let obj = raw;
-  if (!isPlainObject(obj) || typeof obj.is_urgent !== "boolean") {
-    const candidate = raw?.response ?? raw?.choices?.[0]?.message?.content;
-    if (!candidate) return false;
-    try {
-      obj = typeof candidate === "string" ? JSON.parse(candidate) : candidate;
-    } catch {
-      return false;
-    }
-  }
-  return Boolean(
-    isPlainObject(obj)
-    && typeof obj.is_urgent === "boolean"
-    && typeof obj.account_type === "string"
-    && VALID_ACCOUNT_TYPES.has(obj.account_type)
-    && typeof obj.reason === "string"
-    && typeof obj.summary === "string"
-  );
+  return Boolean(extractTriagePayload(raw, {
+    requireSummary: true,
+    validAccountTypes: VALID_ACCOUNT_TYPES,
+    catchJsonError: true
+  }));
 }
 
 function matchesSwapContext(record, env, match = {}) {
