@@ -50,16 +50,30 @@ test("invokeModel reads from aiData.response and aiData.choices[0].message.conte
 });
 
 test("invokeModel supports @cf/cloudflare/clef decision model", async () => {
+  let capturedPayload = null;
   const mockAi = {
-    run: async () => ([
-      { label: "NOT_URGENT", score: 0.12 },
-      { label: "URGENT", score: 0.88 }
-    ])
+    run: async (_model, payload) => {
+      capturedPayload = payload;
+      return {
+        model: "clef",
+        answers: {
+          urgent: { type: "noul", noul: 0.88 }
+        },
+        usage: { input_tokens: 120, output_tokens: 0 }
+      };
+    }
   };
-  const result = await invokeModel({ AI: mockAi }, "@cf/cloudflare/clef", "Please approve contract today");
+  const result = await invokeModel({ AI: mockAi }, "@cf/cloudflare/clef", "ignored prompt", {
+    input: { sender: "boss@example.com", subject: "Contract", bodyText: "Please approve contract today" }
+  });
+  assert.equal(capturedPayload.model, "clef");
+  assert.equal(capturedPayload.state.body, "Please approve contract today");
+  assert.equal(capturedPayload.text, undefined);
+  assert.equal(capturedPayload.questions.category, undefined);
   assert.equal(result.is_urgent, true);
+  assert.equal(result.category_id, null);
   assert.equal(result.summary, "");
-  assert.ok(result.reason.includes("URGENT"));
+  assert.ok(result.reason.includes("0.88"));
 });
 
 test("invokeModel omits summary from json_schema when options.summarize is false", async () => {

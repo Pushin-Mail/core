@@ -4,6 +4,7 @@ import { invokeAnthropic } from "./anthropic.js";
 import { invokeGemini } from "./gemini.js";
 import { createLocalDecisionProvider, normalizeDecisionOutput, createModelCascade } from "./decision.js";
 import { DEFAULT_BASE_URLS, DEFAULT_PROVIDER_MODELS, RETIRED_MODELS, isForeignDefaultBaseUrl } from "./models.js";
+import { buildSystemOneRequest, isClefModel, parseSystemOneResponse, resolveSystemOneModel } from "./system-one.js";
 import { openAIKeyOrigin } from "./hosts.js";
 
 const defaultDecisionProvider = createLocalDecisionProvider();
@@ -98,14 +99,21 @@ export function createModelInvoker(settings = {}, env = {}) {
     categorized: Boolean(settings.categorized)
   };
 
-  return (runtimeEnv, model, prompt) => {
+  return (runtimeEnv, model, prompt, callOptions = {}) => {
     const activeEnv = runtimeEnv || env;
     if (isForeignDefaultBaseUrl(provider.id, options.baseUrl)) {
       throw new Error(`Base URL ${options.baseUrl} belongs to another provider, not ${provider.label}. Update it in Settings -> AI Configuration.`);
     }
     const keyLeftHost = provider.id === "openai" && settings.aiApiKeyOrigin && settings.aiApiKeyOrigin !== openAIKeyOrigin(activeEnv, options.baseUrl);
-    return provider.invoke(activeEnv, model, prompt, keyLeftHost ? { ...options, apiKey: "" } : options);
+    const callContext = {
+      ...options,
+      ...(keyLeftHost ? { apiKey: "" } : {}),
+      ...(callOptions?.input !== undefined ? { input: callOptions.input } : {}),
+      ...(callOptions?.profile !== undefined ? { profile: callOptions.profile } : {}),
+      ...(callOptions?.clefThreshold !== undefined ? { clefThreshold: callOptions.clefThreshold } : {})
+    };
+    return provider.invoke(activeEnv, model, prompt, callContext);
   };
 }
 
-export { invokeCloudflare, invokeOpenAI, invokeAnthropic, invokeGemini, createLocalDecisionProvider, normalizeDecisionOutput, createModelCascade };
+export { invokeCloudflare, invokeOpenAI, invokeAnthropic, invokeGemini, createLocalDecisionProvider, normalizeDecisionOutput, createModelCascade, buildSystemOneRequest, isClefModel, parseSystemOneResponse, resolveSystemOneModel };
