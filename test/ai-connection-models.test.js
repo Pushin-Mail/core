@@ -213,6 +213,32 @@ test("ordered model picker adds, deduplicates, reorders, and removes models", ()
   assert.equal(el("aiModels").value, "model-a");
 });
 
+test("a test or model list that finishes after the provider changed is not shown", async () => {
+  const nodes = new Map();
+  const el = (id) => {
+    if (!nodes.has(id)) nodes.set(id, { value: "", innerHTML: "", children: [], appendChild(child) { this.children.push(child); }, addEventListener() {} });
+    return nodes.get(id);
+  };
+  const shown = [];
+  let finish = () => {};
+  const api = new Function("el", "document", "apiCall", "withButtonLoading", "showResult",
+    `let aiResultsVersion = 0; const aiKeyOwner = "";\n${settingsAiControlsScript}\nreturn { bindAiControls, changeProvider: () => { aiResultsVersion += 1; } };`
+  )(el, { createElement: () => ({}) }, () => new Promise((resolve) => { finish = resolve; }), (_b, _l, fn) => fn(), (id) => shown.push(id));
+  api.bindAiControls();
+  for (const [button, box] of [["testAiConnectionBtn", "aiConnectionResult"], ["loadAiModelsBtn", "aiModelListResult"]]) {
+    const reply = { ok: true, data: { ok: true, model: "m", models: [{ id: "m" }] } };
+    const current = el(button).onclick();
+    finish(reply);
+    await current;
+    assert.deepEqual(shown.splice(0), [box]);
+    const stale = el(button).onclick();
+    api.changeProvider();
+    finish(reply);
+    await stale;
+    assert.deepEqual(shown, []);
+  }
+});
+
 test("saved Anthropic and Gemini keys are never sent to unsaved custom hosts", async () => {
   const sentAuth = [];
   globalThis.fetch = async (url, init) => {

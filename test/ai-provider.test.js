@@ -221,6 +221,47 @@ test("changing host preset drops the saved key", () => {
   assert.equal(ui.el("aiApiKey").value, "");
 });
 
+test("switching provider or host preset rechecks the address warning and clears old test results", () => {
+  const ui = createUi();
+  ui.setMeta({ runtime: "cloudflare" });
+  const warningHidden = () => ui.el("aiBaseUrlWarning").classList.contains("hidden");
+  const fillResults = () => ["aiConnectionResult", "aiModelListResult", "aiModelSuggestions"].forEach((id) => { ui.el(id).innerHTML = "old result"; });
+  const resultsText = () => ["aiConnectionResult", "aiModelListResult", "aiModelSuggestions"].map((id) => ui.el(id).innerHTML).join("");
+  ui.load({ aiProvider: "ollama", aiModels: "", aiBaseUrl: "http://localhost:11434", aiApiKey: "" });
+  assert.equal(warningHidden(), false);
+  fillResults();
+  ui.switchTo("ollama-cloud");
+  assert.equal(ui.el("aiBaseUrl").value, "https://ollama.com/v1");
+  assert.equal(warningHidden(), true);
+  assert.equal(resultsText(), "");
+  ui.switchTo("openai");
+  ui.renderOpenAIPresets();
+  fillResults();
+  ui.el("openaiPresets").children[3].onclick();
+  assert.equal(warningHidden(), false);
+  assert.equal(resultsText(), "");
+  ui.el("openaiPresets").children[2].onclick();
+  assert.equal(warningHidden(), true);
+});
+
+test("loading settings hides the address warning when the saved URL belongs to another provider", () => {
+  const ui = createUi();
+  ui.setMeta({ runtime: "cloudflare" });
+  ui.load({ aiProvider: "anthropic", aiModels: "", aiBaseUrl: "http://192.168.1.5:11434", aiApiKey: "k", aiApiKeyProvider: "ollama" });
+  assert.equal(ui.el("aiBaseUrl").value, "");
+  assert.equal(ui.el("aiBaseUrlWarning").classList.contains("hidden"), true);
+});
+
+test("the provider switch note does not demand a key where it is optional", () => {
+  const ui = createUi();
+  ui.load(savedOpenAI);
+  ui.switchTo("ollama");
+  assert.match(ui.el("aiSwitchNote").textContent, /if your server needs one/);
+  ui.load(savedOpenAI);
+  ui.switchTo("anthropic");
+  assert.match(ui.el("aiSwitchNote").textContent, /Enter a key for Anthropic \(Claude\)\.$/);
+});
+
 test("a saved retired default prompts a switch", () => {
   const ui = createUi();
   ui.load({ aiProvider: "anthropic", aiModels: "claude-3-5-haiku-latest", aiBaseUrl: "", aiApiKey: "" });

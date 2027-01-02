@@ -126,6 +126,8 @@ function detectFailureType(err, message, status, provider) {
     || status === 502
     || status === 503
     || status === 504
+    || (status >= 521 && status <= 523)
+    || status === 530
   ) {
     return "unreachable";
   }
