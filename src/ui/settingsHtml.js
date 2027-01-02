@@ -401,12 +401,13 @@ export const settingsHtml = `<!DOCTYPE html>
           </select>
         </div>
         <div>
-          <label for="cascadePreset">Confidence preset (provisional, unmeasured):</label>
+          <label for="cascadePreset">Confidence preset:</label>
           <select id="cascadePreset">
-            <option value="cautious">Cautious (fewest missed emails — silent &gt;= 95%, alert &gt;= 90%)</option>
+            <option value="cautious">Cautious (silent &gt;= 95%, alert &gt;= 90%)</option>
             <option value="balanced">Balanced (silent &gt;= 92%, alert &gt;= 85%)</option>
             <option value="aggressive">Aggressive (silent &gt;= 88%, alert &gt;= 78%)</option>
           </select>
+          <span class="hint">Checked with Clef-flash on a small sample. Other decision models may save less or make more mistakes.</span>
         </div>
       </div>
       <div id="cascadeServerFields" class="hidden">
