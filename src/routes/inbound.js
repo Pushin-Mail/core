@@ -18,14 +18,14 @@ export function resolveDedupeStore(env) {
   return store ? createStoreBackedDedupeStore(store) : undefined;
 }
 
-export async function notifyFailure(env, sender, subject, err, tenant) {
+export async function notifyFailure(env, sender, subject, err, tenant, options = {}) {
   const settings = await getSettings(env, tenant);
   await reportProcessingFailure(env, err, settings, {
     tenant,
     sender,
     subject,
-    itemKind: "email",
-    willRetry: false,
+    itemKind: options.itemKind || "email",
+    willRetry: Boolean(options.willRetry),
     dispatchNotifications
   });
 }
@@ -138,6 +138,7 @@ export async function handleInboundMessageRoute(request, env) {
   const subjectLabel = envelope.subject || envelope.conversation?.name || envelope.source?.kind || "Message";
   const batchMode = resolveBatchMode(envelope, env?.BUFFER_CONFIG || undefined);
 
+  let usedNodeBuffer = false;
   try {
     if (batchMode === "buffered" && env?.CONVERSATION_BUFFER_DO) {
       const client = createDurableObjectBufferClient(env.CONVERSATION_BUFFER_DO);
@@ -145,6 +146,7 @@ export async function handleInboundMessageRoute(request, env) {
       return jsonResponse({ status: outcome.action === "bypass" ? "processed" : outcome.action, ...outcome });
     }
     if (batchMode === "buffered" && env?.CONVERSATION_BUFFER) {
+      usedNodeBuffer = true;
       const outcome = await env.CONVERSATION_BUFFER.ingest(envelope, { settings, tenant });
       return jsonResponse({ status: outcome.action === "bypass" ? "processed" : outcome.action, ...outcome });
     }
@@ -159,7 +161,10 @@ export async function handleInboundMessageRoute(request, env) {
     console.error("Inbound Message Processing Error:", err);
     if (!isAlertedError(err)) {
       try {
-        await notifyFailure(env, senderLabel, subjectLabel, err, tenant);
+        await notifyFailure(env, senderLabel, subjectLabel, err, tenant, {
+          itemKind: "message",
+          willRetry: usedNodeBuffer
+        });
       } catch (pushErr) {
         console.error("Failed to send failure alert:", pushErr);
       }

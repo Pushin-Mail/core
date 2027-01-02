@@ -570,4 +570,23 @@ test("setup and settings HTML render clickable external service links with safe 
   assert.equal(typeof mockWin.PushinSettingsFormState?.buildBoxPromptProfile, "function");
   assert.equal(typeof mockWin.PushinSettingsFormState?.matchCascadePreset, "function");
   assert.equal(typeof mockWin.PushinSettingsFormState?.switchAiCredentialFormProvider, "function");
+
+  assert.match(scriptBody, /var __name\s*=\s*function/);
+  const simulatedKeepNames = scriptBody.replace(
+    /const buildBoxPromptProfile = \(/,
+    'const buildBoxPromptProfile = __name(('
+  ).replace(
+    /const extractBoxState = \(/,
+    'const extractBoxState = __name(('
+  ).replace(
+    / {2}\};\r?\n\r?\n {2}const extractBoxState/,
+    '  }, "buildBoxPromptProfile");\n\n  const extractBoxState'
+  ).replace(
+    / {2}\};\r?\n\r?\n {2}const isLocalOrPrivateHost/,
+    '  }, "extractBoxState");\n\n  const isLocalOrPrivateHost'
+  );
+  assert.ok(simulatedKeepNames.includes('__name(('));
+  const bundledWin = {};
+  new Function("window", simulatedKeepNames)(bundledWin);
+  assert.equal(bundledWin.PushinSettingsFormState.buildBoxPromptProfile({ notifyMe: "Alerts" }).mode, "boxes");
 });

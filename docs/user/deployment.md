@@ -119,8 +119,8 @@ Configure variables via `wrangler.jsonc` (`vars`), `.dev.vars` (local), host env
 | `OPENAI_BASE_URL` | Base URL for OpenAI-compatible endpoints (OpenRouter, Groq, Ollama). `localhost`, private network addresses, and the Compose host `ollama` need no key | `https://api.openai.com/v1` |
 | `OLLAMA_BASE_URL` / `OLLAMA_HOST` | Default base URL for the dedicated `ollama` provider (key optional on `localhost`, private LAN addresses, and Compose host `ollama`) | `http://localhost:11434` |
 | `OLLAMA_API_KEY` | API key for the separate `ollama-cloud` provider (`https://ollama.com/v1`) | — |
-| `ANTHROPIC_API_KEY` | API key for Anthropic Claude | — |
-| `GEMINI_API_KEY` | API key for Google Gemini | — |
+| `ANTHROPIC_API_KEY` | API key for Anthropic Claude (`https://api.anthropic.com/v1` only; withheld from custom proxy hosts unless saved in `/settings`) | — |
+| `GEMINI_API_KEY` | API key for Google Gemini (`https://generativelanguage.googleapis.com/v1beta` only; withheld from custom proxy hosts unless saved in `/settings`) | — |
 | `PUSHOVER_APP_TOKEN` | Legacy Pushover app token fallback when no targets are saved | — |
 | `PUSHOVER_USER_KEY` | Legacy Pushover user key fallback when no targets are saved | — |
 | `UPSTASH_REDIS_REST_URL` | Optional Upstash Redis REST URL | — |

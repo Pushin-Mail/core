@@ -219,8 +219,51 @@ test("createPersistentConversationBuffer schedules retry after failed flush and 
   assert.equal(restored.flushed.length, 1);
   assert.equal(restored.flushed[0].batch.key, first.key);
   assert.equal(restored.scheduled, 1);
+  assert.equal(restored.failed.length, 0);
   assert.equal(scheduled.length, 1);
   assert.equal(scheduled[0].ms, 4000);
   assert.equal(flushed.length, 1);
   buf3.dispose();
+});
+
+test("createPersistentConversationBuffer.restorePending isolates failing keys so later conversations still flush and schedule", async () => {
+  const sharedStore = createMemoryStore();
+  let clock = 1000;
+  const scheduled = [];
+  const flushedKeys = [];
+  const makeBuffer = (autoSchedule, failBad) => createPersistentConversationBuffer(sharedStore, {
+    debounceMs: 4000,
+    maxWaitMs: 20000,
+    autoSchedule,
+    now: () => clock,
+    schedule: (fn, ms) => {
+      scheduled.push({ fn, ms });
+      return scheduled.length;
+    },
+    cancel: () => {},
+    onFlushError: () => {},
+    onFlush: async (batch) => {
+      if (failBad && batch.conversation?.id === "bad-conv") throw new Error("bad conv failed");
+      flushedKeys.push(batch.conversation?.id);
+      return { ok: true };
+    }
+  });
+
+  const seed = makeBuffer(false, false);
+  await seed.ingest({ source: { kind: "chat", provider: "telegram" }, conversation: { id: "bad-conv", type: "dm" }, sender: "@a", bodyText: "m1" });
+  await seed.ingest({ source: { kind: "chat", provider: "telegram" }, conversation: { id: "good-conv", type: "dm" }, sender: "@b", bodyText: "m2" });
+  clock = 4000;
+  await seed.ingest({ source: { kind: "chat", provider: "telegram" }, conversation: { id: "future-conv", type: "dm" }, sender: "@c", bodyText: "m3" });
+  seed.dispose();
+
+  clock = 5500;
+  const restarted = makeBuffer(true, true);
+  const res = await restarted.restorePending(clock);
+  assert.equal(res.failed.length, 1);
+  assert.match(res.failed[0].key, /bad-conv/);
+  assert.equal(res.flushed.length, 1);
+  assert.deepEqual(flushedKeys, ["good-conv"]);
+  assert.equal(res.scheduled, 1);
+  assert.equal(scheduled.length, 2);
+  restarted.dispose();
 });

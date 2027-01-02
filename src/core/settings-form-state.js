@@ -240,5 +240,5 @@ export const {
 } = formState;
 
 export function renderSettingsFormStateScript() {
-  return `(function(){window.PushinSettingsFormState=(${createSettingsFormState.toString()})();})();\n`;
+  return `(function(){var __name=function(fn){return fn;};window.PushinSettingsFormState=(${createSettingsFormState.toString()})();})();\n`;
 }
