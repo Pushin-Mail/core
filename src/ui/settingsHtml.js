@@ -480,7 +480,7 @@ export const settingsHtml = `<!DOCTYPE html>
             <label for="aiFailureMode">When AI is unavailable:</label>
             <select id="aiFailureMode">
               <option value="retry">Retry later, keep mail (default)</option>
-              <option value="rules_only">Rules only (skip unclassified mail)</option>
+              <option value="rules_only">Rules only (skip unclassified)</option>
               <option value="low_priority">Send unclassified as low priority</option>
             </select>
           </div>

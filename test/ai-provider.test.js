@@ -244,6 +244,18 @@ test("switching provider or host preset rechecks the address warning and clears 
   assert.equal(warningHidden(), true);
 });
 
+test("choosing an Ollama address clears old test results", () => {
+  const ui = createUi();
+  ui.setMeta({ runtime: "node", ollamaGuidance: { presets: [{ label: "Docker", baseUrl: "http://ollama:11434" }] } });
+  ui.load(savedOpenAI);
+  ui.switchTo("ollama");
+  const ids = ["aiConnectionResult", "aiModelListResult", "aiModelSuggestions"];
+  ids.forEach((id) => { ui.el(id).innerHTML = "old result"; });
+  ui.el("ollamaPresets").children[0].onclick();
+  assert.equal(ui.el("aiBaseUrl").value, "http://ollama:11434");
+  assert.equal(ids.map((id) => ui.el(id).innerHTML).join(""), "");
+});
+
 test("loading settings hides the address warning when the saved URL belongs to another provider", () => {
   const ui = createUi();
   ui.setMeta({ runtime: "cloudflare" });

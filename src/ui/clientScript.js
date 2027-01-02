@@ -258,6 +258,7 @@ export const settingsClientScript = `
       btn.onclick = () => {
         el('aiBaseUrl').value = preset.baseUrl;
         updateBaseUrlWarning();
+        clearAiResults();
         markDirty();
       };
       wrap.appendChild(btn);
