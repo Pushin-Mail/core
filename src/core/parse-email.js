@@ -39,6 +39,10 @@ export function decodeMimeHeader(header) {
   });
 }
 
+function decodeCodePoint(codePoint, entity) {
+  return codePoint <= 0x10ffff ? String.fromCodePoint(codePoint) : entity;
+}
+
 export function stripHtml(html) {
   if (!html || typeof html !== "string") return "";
   return html
@@ -52,8 +56,8 @@ export function stripHtml(html) {
     .replace(/&gt;/gi, ">")
     .replace(/&quot;/gi, "\"")
     .replace(/&#39;/gi, "'")
-    .replace(/&#x([0-9a-fA-F]+);/g, (_, hex) => String.fromCodePoint(parseInt(hex, 16)))
-    .replace(/&#(\d+);/g, (_, dec) => String.fromCodePoint(parseInt(dec, 10)))
+    .replace(/&#x([0-9a-fA-F]+);/g, (entity, hex) => decodeCodePoint(parseInt(hex, 16), entity))
+    .replace(/&#(\d+);/g, (entity, dec) => decodeCodePoint(parseInt(dec, 10), entity))
     .replace(/\s+/g, " ")
     .trim();
 }

@@ -50,6 +50,7 @@ test("parseEmail handles Resend Inbound JSON webhook payload", async () => {
 
 test("stripHtml and maxBodyLength respect custom body limits", async () => {
   assert.equal(stripHtml("<p>One&nbsp;Two</p>"), "One Two");
+  assert.equal(stripHtml("&#65;&#x42;&#99999999;&#xFFFFFFFFF;"), "AB&#99999999;&#xFFFFFFFFF;");
   const parsed = await parseEmail("From: a@b.com\r\nSubject: S\r\n\r\n0123456789", { maxBodyLength: 5 });
   assert.equal(parsed.body, "01234");
 });
