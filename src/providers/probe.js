@@ -1,12 +1,13 @@
-import { DEFAULT_BASE_URLS, DEFAULT_PROVIDER_MODELS, isForeignDefaultBaseUrl } from "./models.js";
-import { UNKNOWN_KEY_ORIGIN, isKeylessBaseUrl, openAIKeyOrigin, resolveOpenAIBaseUrl } from "./hosts.js";
+import { DEFAULT_PROVIDER_MODELS } from "./models.js";
+import { isKeylessBaseUrl } from "./hosts.js";
+import { getProviderLabel, isValidHttpUrl, resolveUnsavedAiConnection } from "./connection.js";
 import { classifyAiError, extractSafeErrorDetail, isUnusableModelOutput, redactAiSecrets } from "./errors.js";
 import { withAiTimeout, DEFAULT_AI_TIMEOUT_MS } from "./utils.js";
 import { invokeModel as invokeCloudflare } from "./cloudflare.js";
 import { invokeOpenAI } from "./openai.js";
 import { invokeAnthropic } from "./anthropic.js";
 import { invokeGemini } from "./gemini.js";
-import { formatOllamaPullCommand, invokeOllama, invokeOllamaCloud, normalizeOllamaRootUrl, resolveOllamaBaseUrl } from "./ollama.js";
+import { formatOllamaPullCommand, invokeOllama, invokeOllamaCloud, normalizeOllamaRootUrl } from "./ollama.js";
 import { VALID_ACCOUNT_TYPES } from "../core/config.js";
 import { getErrorMessage } from "../core/errors.js";
 
@@ -18,36 +19,7 @@ const TEST_TRIAGE_PROMPT = `Return ONLY valid JSON with keys is_urgent (boolean)
 
 const isPlainObject = (value) => Boolean(value && typeof value === "object" && !Array.isArray(value));
 
-const isValidHttpUrl = (value) => {
-  try {
-    const parsed = new URL(String(value || "").trim());
-    return /^https?:$/.test(parsed.protocol) ? parsed : null;
-  } catch {
-    return null;
-  }
-};
-
-function getUrlOrigin(value) {
-  return isValidHttpUrl(value)?.origin || UNKNOWN_KEY_ORIGIN;
-}
-
-const PROVIDER_LABELS = {
-  cloudflare: "Cloudflare Workers AI",
-  openai: "OpenAI-Compatible",
-  anthropic: "Anthropic (Claude)",
-  gemini: "Google Gemini",
-  ollama: "Ollama (Self-Hosted / Local)",
-  "ollama-cloud": "Ollama Cloud"
-};
-
-export function getProviderLabel(providerId) {
-  const key = String(providerId || "").toLowerCase();
-  return Object.prototype.hasOwnProperty.call(PROVIDER_LABELS, key) ? PROVIDER_LABELS[key] : (providerId || "AI provider");
-}
-
-function isOriginBound(providerId) {
-  return providerId === "openai" || providerId === "ollama" || providerId === "ollama-cloud";
-}
+export { getProviderLabel };
 
 function normalizeDefaultModel(providerId, body, savedSettings, env) {
   const explicit = typeof body.model === "string" && body.model.trim() ? body.model.trim() : "";
@@ -76,114 +48,22 @@ function normalizeDefaultModel(providerId, body, savedSettings, env) {
   return defaults[0] || "";
 }
 
-function isDefaultOriginForProvider(providerId, baseUrl, env) {
-  if (!baseUrl) return true;
-  if (providerId === "openai") {
-    return openAIKeyOrigin(env, baseUrl) === openAIKeyOrigin(env, "");
-  }
-  const def = Object.prototype.hasOwnProperty.call(DEFAULT_BASE_URLS, providerId) ? DEFAULT_BASE_URLS[providerId] : "";
-  return Boolean(def && getUrlOrigin(baseUrl) === getUrlOrigin(def));
-}
-
 export function resolveUnsavedAiConfig(body, savedSettings, env) {
   const input = isPlainObject(body) ? body : {};
   const saved = isPlainObject(savedSettings) ? savedSettings : {};
-  const rawProvider = typeof input.aiProvider === "string" && input.aiProvider.trim()
-    ? input.aiProvider.trim().toLowerCase()
-    : String(saved.aiProvider || env?.AI_PROVIDER || "cloudflare").trim().toLowerCase();
-
-  if (rawProvider === "local-decision" || rawProvider === "system-one") {
-    return { error: `Provider '${rawProvider}' is a decision classifier, not an LLM provider.`, status: 400 };
-  }
-  if (!Object.prototype.hasOwnProperty.call(PROVIDER_LABELS, rawProvider)) {
-    return { error: `Unknown AI provider: ${rawProvider}`, status: 400 };
-  }
-
-  const savedOwner = String(saved.aiApiKeyProvider || saved.aiProvider || "").trim().toLowerCase();
-  const hasExplicitBaseUrl = typeof input.aiBaseUrl === "string";
-  const rawBaseUrl = hasExplicitBaseUrl
-    ? input.aiBaseUrl.trim()
-    : (savedOwner === rawProvider ? String(saved.aiBaseUrl || "").trim() : "");
-
-  if (rawProvider !== "cloudflare" && rawBaseUrl && !isValidHttpUrl(rawBaseUrl)) {
-    return { error: "API Base URL must be a valid http:// or https:// address.", status: 400 };
-  }
-  if (rawBaseUrl && isForeignDefaultBaseUrl(rawProvider, rawBaseUrl)) {
-    return { error: `Base URL belongs to another provider, not ${getProviderLabel(rawProvider)}.`, status: 400 };
-  }
-
-  const effectiveBaseUrl = rawProvider === "openai"
-    ? resolveOpenAIBaseUrl(env, rawBaseUrl)
-    : rawProvider === "ollama"
-      ? resolveOllamaBaseUrl(env, rawBaseUrl)
-      : rawBaseUrl || (Object.prototype.hasOwnProperty.call(DEFAULT_BASE_URLS, rawProvider) ? DEFAULT_BASE_URLS[rawProvider] : "");
-
-  const savedKey = typeof saved.aiApiKey === "string" ? saved.aiApiKey : "";
-  const hasIncomingKey = typeof input.aiApiKey === "string" && input.aiApiKey.trim().length > 0;
-  const incomingKey = hasIncomingKey ? input.aiApiKey.trim() : "";
-  const incomingOwner = typeof input.aiApiKeyProvider === "string" ? input.aiApiKeyProvider.trim().toLowerCase() : "";
-  const savedOrigin = isOriginBound(rawProvider)
-    ? String(saved.aiApiKeyOrigin || (savedKey && savedOwner === "openai" ? openAIKeyOrigin(env, saved.aiBaseUrl) : "")).trim()
-    : (savedKey && savedOwner === rawProvider
-      ? getUrlOrigin(saved.aiBaseUrl || (Object.prototype.hasOwnProperty.call(DEFAULT_BASE_URLS, rawProvider) ? DEFAULT_BASE_URLS[rawProvider] : ""))
-      : "");
-  const targetOrigin = getUrlOrigin(effectiveBaseUrl);
-
-  const savedKeyMatches = Boolean(
-    savedKey
-    && savedOwner === rawProvider
-    && savedOrigin
-    && savedOrigin !== UNKNOWN_KEY_ORIGIN
-    && savedOrigin === targetOrigin
-  );
-
-  let apiKey = "";
-  let keySource = "none";
-  if (hasIncomingKey) {
-    if (incomingKey === savedKey) {
-      if (savedKeyMatches) {
-        apiKey = savedKey;
-        keySource = "saved";
-      }
-    } else if (!incomingOwner || incomingOwner === rawProvider) {
-      apiKey = incomingKey;
-      keySource = "unsaved";
-    }
-  } else if (savedKeyMatches) {
-    apiKey = savedKey;
-    keySource = "saved";
-  }
-
-  if (!apiKey && rawProvider !== "cloudflare" && isDefaultOriginForProvider(rawProvider, rawBaseUrl, env)) {
-    if (rawProvider === "openai" && env?.OPENAI_API_KEY) {
-      apiKey = String(env.OPENAI_API_KEY);
-      keySource = "env";
-    } else if (rawProvider === "anthropic" && env?.ANTHROPIC_API_KEY) {
-      apiKey = String(env.ANTHROPIC_API_KEY);
-      keySource = "env";
-    } else if (rawProvider === "gemini" && env?.GEMINI_API_KEY) {
-      apiKey = String(env.GEMINI_API_KEY);
-      keySource = "env";
-    } else if (rawProvider === "ollama-cloud" && env?.OLLAMA_API_KEY) {
-      apiKey = String(env.OLLAMA_API_KEY);
-      keySource = "env";
-    }
-  }
-
-  const secrets = [apiKey, savedKey, env?.OPENAI_API_KEY, env?.ANTHROPIC_API_KEY, env?.GEMINI_API_KEY, env?.OLLAMA_API_KEY]
-    .filter((v) => typeof v === "string" && v.trim().length > 0);
-
+  const resolved = resolveUnsavedAiConnection(input, saved, env);
+  if (resolved.error) return resolved;
   return {
-    provider: rawProvider,
-    providerLabel: getProviderLabel(rawProvider),
-    baseUrl: effectiveBaseUrl.replace(/\/+$/, ""),
-    rawBaseUrl,
-    apiKey,
-    keySource,
-    model: normalizeDefaultModel(rawProvider, input, saved, env),
+    provider: resolved.provider,
+    providerLabel: resolved.providerLabel,
+    baseUrl: resolved.baseUrl,
+    rawBaseUrl: resolved.rawBaseUrl,
+    apiKey: resolved.apiKey,
+    keySource: resolved.keySource,
+    model: normalizeDefaultModel(resolved.provider, input, saved, env),
     aiGatewayId: input.aiGatewayId !== undefined ? input.aiGatewayId : (saved.aiGatewayId ?? env?.AI_GATEWAY_ID),
     temperature: input.aiTemperature !== undefined ? Number(input.aiTemperature) : saved.aiTemperature,
-    secrets
+    secrets: resolved.secrets
   };
 }
 

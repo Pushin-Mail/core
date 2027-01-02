@@ -1,9 +1,10 @@
 import { parseModelJson, resolveAiTimeoutMs, withAiTimeout } from "./utils.js";
 import { isSamplingFreeGeminiModel } from "./models.js";
 import { buildProviderHttpError } from "./errors.js";
+import { resolveEnvApiKey } from "./connection.js";
 
 export async function invokeGemini(env, model, prompt, options = {}) {
-  const apiKey = options.apiKey || env?.GEMINI_API_KEY;
+  const apiKey = options.apiKey || resolveEnvApiKey("gemini", env, options.baseUrl);
   if (!apiKey) {
     throw new Error("Gemini API key is required");
   }

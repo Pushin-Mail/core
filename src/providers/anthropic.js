@@ -1,9 +1,10 @@
 import { parseModelJson, resolveAiTimeoutMs, withAiTimeout } from "./utils.js";
 import { isLegacyClaudeModel } from "./models.js";
 import { buildProviderHttpError } from "./errors.js";
+import { resolveEnvApiKey } from "./connection.js";
 
 export async function invokeAnthropic(env, model, prompt, options = {}) {
-  const apiKey = options.apiKey || env?.ANTHROPIC_API_KEY;
+  const apiKey = options.apiKey || resolveEnvApiKey("anthropic", env, options.baseUrl);
   if (!apiKey) {
     throw new Error("Anthropic API key is required");
   }

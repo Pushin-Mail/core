@@ -3,10 +3,13 @@ import { parseModelList } from "./config.js";
 import { normalizeRuleList } from "./rules.js";
 import { isDefaultTenant, tenantScopeKey } from "./context.js";
 import { applyOrgPolicyIfPresent, getOrgPolicy } from "./org-policy.js";
-import { isOtherProviderBaseUrl } from "../providers/models.js";
 import { detectDefaultProviderSync } from "./ai-detect.js";
-import { UNKNOWN_KEY_ORIGIN, httpUrlOrigin, isKeylessBaseUrl, openAIKeyOrigin } from "../providers/hosts.js";
-import { ollamaKeyOrigin, ollamaCloudKeyOrigin } from "../providers/ollama.js";
+import { httpUrlOrigin } from "../providers/hosts.js";
+import {
+  deriveSavedKeyOrigin,
+  reconcileDecisionKeyBinding,
+  reconcileSavedAiCredentials
+} from "../providers/connection.js";
 
 export const DEFAULT_RULES = {
   alwaysUrgentSenders: [],
@@ -131,23 +134,6 @@ function normalizeCascade(raw) {
   };
 }
 
-function applyDecisionKeyHostBinding(existingCascade, incomingCascade, nextCascade) {
-  if (!nextCascade.decisionApiKey) {
-    return { ...nextCascade, decisionApiKey: "", decisionApiKeyOrigin: "" };
-  }
-  const incomingObj = isPlainObject(incomingCascade) ? incomingCascade : {};
-  const replacesDecisionKey = incomingObj.decisionApiKey !== undefined && incomingObj.decisionApiKey !== existingCascade.decisionApiKey;
-  const targetOrigin = httpUrlOrigin(nextCascade.decisionBaseUrl);
-  const claimedOrigin = typeof incomingObj.decisionApiKeyOrigin === "string" ? incomingObj.decisionApiKeyOrigin.trim() : "";
-  const resolvedOrigin = replacesDecisionKey
-    ? (claimedOrigin && claimedOrigin !== existingCascade.decisionApiKeyOrigin ? claimedOrigin : targetOrigin)
-    : (existingCascade.decisionApiKeyOrigin || UNKNOWN_KEY_ORIGIN);
-  if (!resolvedOrigin || resolvedOrigin === UNKNOWN_KEY_ORIGIN || resolvedOrigin !== targetOrigin) {
-    return { ...nextCascade, decisionApiKey: "", decisionApiKeyOrigin: "" };
-  }
-  return { ...nextCascade, decisionApiKeyOrigin: resolvedOrigin };
-}
-
 function buildBaseDefaults(env) {
   const envGateway = typeof env?.AI_GATEWAY_ID === "string" && env.AI_GATEWAY_ID.trim() ? env.AI_GATEWAY_ID.trim() : null;
   return {
@@ -165,30 +151,12 @@ const normalizeAiFailureMode = (value) => (VALID_AI_FAILURE_MODES.has(String(val
 const filterTargets = (list) => list.filter(isPlainObject);
 const hasNonEmptyString = (value) => typeof value === "string" && Boolean(value.trim());
 
-const ORIGIN_BOUND_PROVIDERS = new Set(["openai", "ollama", "ollama-cloud"]);
-const isOriginBoundProvider = (provider) => ORIGIN_BOUND_PROVIDERS.has(String(provider || "").toLowerCase());
-
-function keyOriginForProvider(env, provider, baseUrl) {
-  const id = String(provider || "").toLowerCase();
-  if (id === "ollama") return ollamaKeyOrigin(env, baseUrl);
-  if (id === "ollama-cloud") return ollamaCloudKeyOrigin(baseUrl);
-  return openAIKeyOrigin(env, baseUrl);
-}
-
-function originForSavedKey(env, settings) {
-  if (!settings.aiApiKey || !isOriginBoundProvider(settings.aiApiKeyProvider)) return "";
-  const owner = String(settings.aiApiKeyProvider || "").toLowerCase();
-  return String(settings.aiProvider || "").toLowerCase() === owner
-    ? keyOriginForProvider(env, owner, settings.aiBaseUrl)
-    : UNKNOWN_KEY_ORIGIN;
-}
-
 function normalizeStoredSettings(env, stored, baseDefaults) {
   const envGateway = typeof env?.AI_GATEWAY_ID === "string" && env.AI_GATEWAY_ID.trim() ? env.AI_GATEWAY_ID.trim() : null;
   if (!isPlainObject(stored)) return baseDefaults;
   const aiProvider = hasNonEmptyString(stored.aiProvider) ? stored.aiProvider.trim() : baseDefaults.aiProvider;
   const aiApiKeyProvider = stored.aiApiKey ? String(stored.aiApiKeyProvider || stored.aiProvider || baseDefaults.aiProvider || "") : "";
-  const derivedOrigin = originForSavedKey(env, { ...stored, aiProvider, aiApiKeyProvider });
+  const derivedOrigin = deriveSavedKeyOrigin(env, { ...stored, aiProvider, aiApiKeyProvider });
   return {
     ...DEFAULT_SETTINGS,
     ...stored,
@@ -232,29 +200,6 @@ export async function getSettings(env, tenant) {
   return applyOrgPolicyIfPresent(env, tenant, baseDefaults, normalized);
 }
 
-const replacesKey = (existing, incoming) => incoming.aiApiKey !== undefined && incoming.aiApiKey !== existing.aiApiKey;
-
-function resolveKeyOwner(existing, incoming, merged) {
-  if (!merged.aiApiKey) return "";
-  const replaced = replacesKey(existing, incoming);
-  const claimed = typeof incoming.aiApiKeyProvider === "string" ? incoming.aiApiKeyProvider : "";
-  if (claimed && !(replaced && claimed === existing.aiApiKeyProvider)) return claimed;
-  return replaced ? merged.aiProvider : existing.aiApiKeyProvider || merged.aiProvider;
-}
-
-function resolveKeyOrigin(env, existing, incoming, merged) {
-  const current = originForSavedKey(env, merged);
-  if (!current) return "";
-  if (!replacesKey(existing, incoming)) return existing.aiApiKeyOrigin || UNKNOWN_KEY_ORIGIN;
-  const claimed = typeof incoming.aiApiKeyOrigin === "string" ? incoming.aiApiKeyOrigin : "";
-  return claimed && claimed !== existing.aiApiKeyOrigin ? claimed : current;
-}
-
-function dropKeySavedForAnotherHost(env, settings) {
-  if (!isOriginBoundProvider(settings.aiProvider) || settings.aiApiKeyOrigin === originForSavedKey(env, settings)) return settings;
-  return { ...settings, aiApiKey: "", aiApiKeyProvider: "", aiApiKeyOrigin: "" };
-}
-
 export async function saveSettings(env, incoming, tenant) {
   if (!isPlainObject(incoming)) throw new TypeError("Settings payload must be a plain object");
   const store = resolveStore(env);
@@ -277,7 +222,7 @@ export async function saveSettings(env, incoming, tenant) {
       ? incoming.aiAutoSelectModel === true
       : existing.aiAutoSelectModel,
     cascade: incoming.cascade !== undefined
-      ? applyDecisionKeyHostBinding(
+      ? reconcileDecisionKeyBinding(
         existing.cascade,
         incoming.cascade,
         normalizeCascade({ ...existing.cascade, ...(isPlainObject(incoming.cascade) ? incoming.cascade : {}) })
@@ -291,20 +236,10 @@ export async function saveSettings(env, incoming, tenant) {
 
   const effectiveForKey = await applyOrgPolicyIfPresent(env, tenant, baseDefaults, merged);
   const keyContextProvider = hasNonEmptyString(incoming.aiProvider) ? incoming.aiProvider.trim() : effectiveForKey.aiProvider;
-  const forKeyChecks = { ...merged, aiProvider: keyContextProvider };
-  forKeyChecks.aiApiKeyProvider = resolveKeyOwner(existing, incoming, forKeyChecks);
-  const switchingOllamaToCloud = merged.aiProvider === "ollama-cloud" && existing.aiProvider === "ollama" && isKeylessBaseUrl(existing.aiBaseUrl);
-  if (incoming.aiBaseUrl === undefined && merged.aiProvider !== existing.aiProvider && (isOtherProviderBaseUrl(merged.aiProvider, existing.aiBaseUrl) || switchingOllamaToCloud)) {
-    merged.aiBaseUrl = "";
-    forKeyChecks.aiBaseUrl = "";
-  }
-  forKeyChecks.aiApiKeyOrigin = resolveKeyOrigin(env, existing, incoming, forKeyChecks);
-  const checked = dropKeySavedForAnotherHost(env, forKeyChecks);
+  const checked = reconcileSavedAiCredentials(env, existing, incoming, merged, keyContextProvider);
   const next = {
     ...merged,
-    aiApiKey: checked.aiApiKey,
-    aiApiKeyProvider: checked.aiApiKeyProvider,
-    aiApiKeyOrigin: checked.aiApiKeyOrigin
+    ...checked
   };
 
   const keepProvider = hasStoredProvider || incoming.aiProvider !== undefined || hasNonEmptyString(incoming.aiBaseUrl);
