@@ -1,16 +1,16 @@
-import { VALID_ACCOUNT_TYPES } from "./config.js";
 import { DEFAULT_SETTINGS, getNotificationTargets, getSettings } from "./settings.js";
 import { evaluatePreRules, shouldSuppressForQuietHours } from "./rules.js";
 import { emailToEnvelope, formatEnvelopeSender, isEnvelopeBatch, normalizeEnvelope, parseFiniteNumber } from "./envelope.js";
-import { composePrompt, getActiveBoxCategories, isBoxProfile, normalizePromptProfile, renderLegacyPrompt } from "./prompt-profile.js";
+import { composePrompt, isBoxProfile, normalizePromptProfile, renderLegacyPrompt } from "./prompt-profile.js";
+import { applyCategoryPolicy } from "./prompt-profile-verdict.js";
 import { normalizeHooks, resolveTenantContext, runLifecycleHook, tenantScopeKey } from "./context.js";
 import { buildEmailTitle, buildFooterLines, buildMetadataLines, composeBoundedMessage, truncateText } from "./notification-format.js";
-import { getErrorMessage } from "./errors.js";
 import { collectEnvAiSecrets, isAiUnavailableError, recordAiFailure, reportTriageOutageOutcome } from "./ai-outage.js";
 import { executeModelWithFallback } from "./model-execution.js";
 import { corePriorityToLevel, mapCorePriorityForChannel } from "../notifiers/priority.js";
-import { getDecisionEscalationReason, normalizeDecisionOutput } from "../providers/decision.js";
+import { evaluateDecisionStage } from "../providers/decision.js";
 import { redactAiSecrets } from "../providers/errors.js";
+import { getErrorMessage } from "./errors.js";
 
 function normalizeInput(envelopeOrBatch, maxBodyLength) {
   if (!isEnvelopeBatch(envelopeOrBatch)) return normalizeEnvelope(envelopeOrBatch, { maxBodyLength });
@@ -29,130 +29,6 @@ function shouldUsePromptProfile(input, settings) {
   const isDefaultPrompt = !settings?.urgencyPrompt || settings.urgencyPrompt === DEFAULT_SETTINGS.urgencyPrompt;
   if (settings?.promptProfile && (settings.preferPromptProfile === true || isDefaultPrompt)) return true;
   return Boolean((isEnvelopeBatch(input) || input?.source?.kind === "chat") && isDefaultPrompt);
-}
-
-function applyBoxCategoryPolicy(payload, profile, categoryId, confidence) {
-  const { inclusions, exclusions } = getActiveBoxCategories(profile);
-  const inclusionMap = new Map(inclusions.map((c) => [c.id, c]));
-  const exclusionMap = new Map(exclusions.map((c) => [c.id, c]));
-  const isKnownId = (id) => inclusionMap.has(id) || exclusionMap.has(id) || id === "dont_notify";
-  const rawMatchedBoxes = Array.isArray(payload.matched_boxes)
-    ? payload.matched_boxes.map((id) => String(id || "").trim()).filter(Boolean)
-    : null;
-  const matchedBoxes = rawMatchedBoxes !== null && (rawMatchedBoxes.length === 0 || rawMatchedBoxes.some(isKnownId))
-    ? rawMatchedBoxes
-    : null;
-  const resolution = typeof payload.conflict_resolution === "string"
-    ? payload.conflict_resolution.trim().toLowerCase()
-    : "";
-  const build = (matchedCategory, isUrgent, priority, resolvedId, unmatched) => ({
-    matchedCategory,
-    triage: {
-      is_urgent: isUrgent,
-      account_type: payload.account_type,
-      reason: payload.reason,
-      summary: typeof payload.summary === "string" ? payload.summary : "",
-      priority,
-      category_id: resolvedId,
-      confidence
-    },
-    unmatched
-  });
-  const safeFallbackInclusion = () => {
-    if (categoryId && inclusionMap.has(categoryId)) return inclusionMap.get(categoryId);
-    const lowest = inclusions[inclusions.length - 1];
-    return lowest ? { ...lowest, quietHoursOverride: false } : null;
-  };
-  const fallbackExclusion = exclusions.find((c) => c.locked !== true) || exclusions[0] || null;
-  const lockedFromBoxes = matchedBoxes
-    ? matchedBoxes.map((id) => exclusionMap.get(id)).find((cat) => cat && cat.locked === true)
-    : null;
-  const lockedFromCategory = categoryId && exclusionMap.get(categoryId)?.locked === true
-    ? exclusionMap.get(categoryId)
-    : null;
-  const lockedExclusion = lockedFromBoxes || lockedFromCategory || null;
-  if (lockedExclusion) {
-    return build(lockedExclusion, false, 0, lockedExclusion.id, false);
-  }
-
-  if (matchedBoxes !== null) {
-    if (matchedBoxes.length === 0) {
-      if (payload.is_urgent === true && resolution !== "exclusion_more_specific" && categoryId && inclusionMap.has(categoryId)) {
-        const matched = inclusionMap.get(categoryId);
-        return build(matched, true, matched.priority, matched.id, false);
-      }
-      return build(fallbackExclusion, false, 0, "dont_notify", true);
-    }
-    const matchedInclusions = matchedBoxes
-      .map((id) => inclusionMap.get(id))
-      .filter(Boolean)
-      .sort((a, b) => b.priority - a.priority);
-    const matchedUserExclusion = matchedBoxes
-      .map((id) => exclusionMap.get(id))
-      .find((cat) => cat && cat.locked !== true) || (matchedBoxes.includes("dont_notify") ? (exclusionMap.get("dont_notify") || null) : null);
-    const hasExclusionMatch = Boolean(matchedUserExclusion || matchedBoxes.includes("dont_notify"));
-    if (matchedInclusions.length > 0 && hasExclusionMatch) {
-      if (resolution === "exclusion_more_specific") {
-        return build(matchedUserExclusion, false, 0, matchedUserExclusion?.id || "dont_notify", false);
-      }
-      const winner = matchedInclusions[0];
-      return build(winner, true, winner.priority, winner.id, false);
-    }
-    if (matchedInclusions.length > 0) {
-      const winner = matchedInclusions[0];
-      return build(winner, true, winner.priority, winner.id, false);
-    }
-    if (hasExclusionMatch) {
-      if (resolution === "inclusion_more_specific" || resolution === "unclear" || (payload.is_urgent === true && resolution !== "exclusion_more_specific" && categoryId && inclusionMap.has(categoryId))) {
-        const winner = safeFallbackInclusion();
-        return build(winner, true, winner ? winner.priority : 1, winner ? winner.id : "notify_me", false);
-      }
-      return build(matchedUserExclusion, false, 0, matchedUserExclusion?.id || "dont_notify", false);
-    }
-  }
-
-  if (categoryId && inclusionMap.has(categoryId)) {
-    const matched = inclusionMap.get(categoryId);
-    return build(matched, true, matched.priority, matched.id, false);
-  }
-  const matchedExclusion = categoryId ? (exclusionMap.get(categoryId) || null) : null;
-  if (matchedExclusion || categoryId === "dont_notify") {
-    if (resolution !== "exclusion_more_specific" && (payload.is_urgent === true || resolution === "inclusion_more_specific" || resolution === "unclear")) {
-      const winner = safeFallbackInclusion();
-      return build(winner, true, winner ? winner.priority : 1, winner ? winner.id : "notify_me", false);
-    }
-    return build(matchedExclusion, false, 0, matchedExclusion?.id || "dont_notify", false);
-  }
-  if (categoryId === "none" || categoryId === "unmatched") {
-    return build(fallbackExclusion, false, 0, "dont_notify", true);
-  }
-  if (payload.is_urgent === true) {
-    const winner = safeFallbackInclusion();
-    return build(winner, true, winner ? winner.priority : 1, winner ? winner.id : null, false);
-  }
-  return build(fallbackExclusion, false, 0, "dont_notify", true);
-}
-
-function applyCategoryPolicy(payload, profile, settings) {
-  const settingsPriority = parseFiniteNumber(settings?.defaultPriority);
-  const defaultPriority = payload.is_urgent ? (settingsPriority !== null ? settingsPriority : 1) : 0;
-  const categoryId = typeof payload.category_id === "string" ? payload.category_id.trim() : "";
-  const rawConfidence = parseFiniteNumber(payload.confidence);
-  const confidence = rawConfidence !== null ? Math.max(0, Math.min(1, rawConfidence)) : null;
-  if (isBoxProfile(profile)) {
-    return applyBoxCategoryPolicy(payload, profile, categoryId, confidence);
-  }
-  const matchedCategory = profile && categoryId ? profile.categories.find((c) => c.enabled && c.id === categoryId) || null : null;
-  const rawPriority = parseFiniteNumber(payload.priority);
-  let isUrgent = payload.is_urgent;
-  let priority = rawPriority !== null ? Math.max(0, Math.min(3, Math.round(rawPriority))) : (matchedCategory ? matchedCategory.priority : defaultPriority);
-  if (matchedCategory?.notify === "never" || matchedCategory?.priority === 0) { isUrgent = false; priority = 0; }
-  else if (matchedCategory?.notify === "always") { isUrgent = true; if (priority === 0) priority = matchedCategory.priority; }
-  return {
-    matchedCategory,
-    triage: { is_urgent: isUrgent, account_type: payload.account_type, reason: payload.reason, summary: typeof payload.summary === "string" ? payload.summary : "", priority, category_id: categoryId || null, confidence },
-    unmatched: undefined
-  };
 }
 
 function formatNotificationPayload(triage, input, settings, shouldSummarize, matchedCategory, useCorePriority = false) {
@@ -258,15 +134,36 @@ async function runDecisionStage(env, settings, input, decisionText, activeProfil
     secrets.push(cascadeCfg.decisionApiKey);
   }
   let decisionInvoker = options.decisionInvoker;
-  try {
-    if (!decisionInvoker) {
+  if (!decisionInvoker) {
+    try {
       const { getProvider } = await import("../providers/index.js");
       const prov = getProvider(decisionProvider);
       decisionInvoker = (runtimeEnv, model, text, opts) => prov.invoke(runtimeEnv, model, text, opts);
+    } catch (err) {
+      return {
+        resolved: null,
+        cascadeMeta: {
+          stage: "llm",
+          escalated: true,
+          decisionScore: null,
+          decisionLabel: null,
+          escalationReason: `decision_error:${redactAiSecrets(getErrorMessage(err), secrets)}`
+        }
+      };
     }
-    const raw = await decisionInvoker(env, decisionModel, decisionText, {
+  }
+  const stage = await evaluateDecisionStage({
+    env,
+    decisionInvoker,
+    decisionModel,
+    decisionText,
+    profile: activeProfile,
+    lowThreshold,
+    highThreshold,
+    escalatedSet,
+    secrets,
+    callOptions: {
       input,
-      profile: activeProfile,
       threshold: highThreshold,
       clefThreshold: highThreshold,
       aiGatewayId: settings.aiGatewayId,
@@ -274,58 +171,19 @@ async function runDecisionStage(env, settings, input, decisionText, activeProfil
       apiKey: cascadeCfg.decisionApiKey,
       apiKeyOrigin: cascadeCfg.decisionApiKeyOrigin,
       timeoutMs: options.decisionTimeoutMs
-    });
-    const normalized = normalizeDecisionOutput(raw, activeProfile, { threshold: highThreshold });
-    const score = parseFiniteNumber(normalized?.score ?? normalized?.confidence);
-    const label = normalized?.label ?? normalized?.category_id ?? null;
-    const catId = typeof normalized?.category_id === "string" ? normalized.category_id : null;
-    const isSystemOne = parseFiniteNumber(normalized?.urgent_score) !== null;
-    const escalationReason = getDecisionEscalationReason(normalized, activeProfile, lowThreshold, highThreshold, escalatedSet);
-    if (escalationReason || !normalized || score === null) {
-      return {
-        resolved: null,
-        cascadeMeta: {
-          stage: "llm",
-          escalated: true,
-          decisionScore: score,
-          decisionLabel: label,
-          escalationReason: escalationReason || "invalid_decision_output"
-        }
-      };
     }
-    if (!isSystemOne && isBoxProfile(activeProfile) && score <= lowThreshold && catId) {
-      const { inclusions, exclusions } = getActiveBoxCategories(activeProfile);
-      const isKnownBox = inclusions.some((c) => c.id === catId) || exclusions.some((c) => c.id === catId) || catId === "dont_notify";
-      if (isKnownBox) {
-        return {
-          resolved: null,
-          cascadeMeta: {
-            stage: "llm",
-            escalated: true,
-            decisionScore: score,
-            decisionLabel: label,
-            escalationReason: "box_low_confidence"
-          }
-        };
-      }
-    }
-    const forceSilent = !isSystemOne && score <= lowThreshold;
-    const candidate = {
-      is_urgent: forceSilent ? false : Boolean(normalized.is_urgent),
-      account_type: VALID_ACCOUNT_TYPES.has(normalized.account_type) ? normalized.account_type : "OTHER",
-      reason: typeof normalized.reason === "string" ? normalized.reason : `Decision model (${label || "unknown"}, score: ${score.toFixed(2)})`,
-      summary: typeof normalized.summary === "string" ? normalized.summary : "",
-      priority: forceSilent ? 0 : (parseFiniteNumber(normalized.priority) ?? undefined),
-      category_id: catId,
-      confidence: score
-    };
-    return {
-      resolved: { ...applyCategoryPolicy(candidate, activeProfile, settings), usedModel: decisionModel, provider: decisionProvider },
-      cascadeMeta: { stage: "decision", escalated: false, decisionScore: score, decisionLabel: label }
-    };
-  } catch (err) {
-    return { resolved: null, cascadeMeta: { stage: "llm", escalated: true, decisionScore: null, decisionLabel: null, escalationReason: `decision_error:${redactAiSecrets(getErrorMessage(err), secrets)}` } };
+  });
+  if (!stage.resolved || !stage.candidate) {
+    return { resolved: null, cascadeMeta: stage.cascadeMeta };
   }
+  return {
+    resolved: {
+      ...applyCategoryPolicy(stage.candidate, activeProfile, settings),
+      usedModel: decisionModel,
+      provider: decisionProvider
+    },
+    cascadeMeta: stage.cascadeMeta
+  };
 }
 
 async function dispatchWithHooks(env, options, ctx, input, result, settings, shouldSummarize, matchedCategory, hooks, conversationKey, nowMs, useCorePriority) {

@@ -1,6 +1,9 @@
 import { DEFAULT_PROMPT_PROFILE, getActiveBoxCategories, isBoxProfile, projectProfileForDecisionModel } from "../core/prompt-profile.js";
+import { isKnownBoxCategoryId } from "../core/prompt-profile-verdict.js";
 import { parseFiniteNumber } from "../core/envelope.js";
 import { getErrorMessage } from "../core/errors.js";
+import { VALID_ACCOUNT_TYPES } from "../core/config.js";
+import { redactAiSecrets } from "./errors.js";
 
 export const CASCADE_PRESETS = Object.freeze({
   cautious: Object.freeze({ lowThreshold: 0.05, highThreshold: 0.9 }),
@@ -142,6 +145,9 @@ export function getDecisionEscalationReason(decision, profile, lowThreshold, hig
   }
   if (score <= lowThreshold || score >= highThreshold) {
     if (label === "AMBIGUOUS") return "unknown_category:AMBIGUOUS";
+    if (score <= lowThreshold && categoryId && isKnownBoxCategoryId(profile, categoryId)) {
+      return "box_low_confidence";
+    }
     return null;
   }
   return "uncertain_confidence";
@@ -268,6 +274,89 @@ export function createLocalDecisionProvider(options = {}) {
   };
 }
 
+export async function evaluateDecisionStage(options = {}) {
+  const {
+    env,
+    decisionInvoker,
+    decisionModel = "heuristic-v1",
+    decisionText = "",
+    profile,
+    lowThreshold = 0.3,
+    highThreshold = 0.75,
+    escalatedSet = new Set(),
+    callOptions = {},
+    secrets = []
+  } = options;
+  try {
+    const raw = await decisionInvoker(env, decisionModel, decisionText, {
+      ...callOptions,
+      profile,
+      threshold: callOptions.threshold ?? highThreshold
+    });
+    const normalized = normalizeDecisionOutput(raw, profile, { threshold: highThreshold });
+    const score = parseFiniteNumber(normalized?.score ?? normalized?.confidence);
+    const label = normalized?.label ?? normalized?.category_id ?? null;
+    const catId = typeof normalized?.category_id === "string" ? normalized.category_id : null;
+    const isSystemOne = parseFiniteNumber(normalized?.urgent_score) !== null;
+    const escalationReason = getDecisionEscalationReason(normalized, profile, lowThreshold, highThreshold, escalatedSet);
+    if (escalationReason || !normalized || score === null) {
+      return {
+        resolved: false,
+        decision: normalized,
+        candidate: null,
+        cascadeMeta: {
+          stage: "llm",
+          escalated: true,
+          decisionScore: score,
+          decisionLabel: label,
+          escalationReason: escalationReason || "invalid_decision_output"
+        }
+      };
+    }
+    const forceSilent = !isSystemOne && score <= lowThreshold;
+    const candidate = {
+      is_urgent: forceSilent ? false : Boolean(normalized.is_urgent),
+      account_type: VALID_ACCOUNT_TYPES.has(normalized.account_type) ? normalized.account_type : "OTHER",
+      reason: typeof normalized.reason === "string" ? normalized.reason : `Decision model (${label || "unknown"}, score: ${score.toFixed(2)})`,
+      summary: typeof normalized.summary === "string" ? normalized.summary : "",
+      priority: forceSilent ? 0 : (parseFiniteNumber(normalized.priority) ?? undefined),
+      category_id: catId,
+      confidence: score
+    };
+    return {
+      resolved: true,
+      decision: {
+        ...normalized,
+        is_urgent: candidate.is_urgent,
+        ...(forceSilent ? { priority: 0 } : {})
+      },
+      candidate,
+      cascadeMeta: {
+        stage: "decision",
+        escalated: false,
+        decisionScore: score,
+        decisionLabel: label
+      }
+    };
+  } catch (err) {
+    const safeMsg = Array.isArray(secrets) && secrets.length > 0
+      ? redactAiSecrets(getErrorMessage(err), secrets)
+      : getErrorMessage(err);
+    return {
+      resolved: false,
+      decision: null,
+      candidate: null,
+      cascadeMeta: {
+        stage: "llm",
+        escalated: true,
+        decisionScore: null,
+        decisionLabel: null,
+        escalationReason: `decision_error:${safeMsg}`
+      }
+    };
+  }
+}
+
 export function createModelCascade(options = {}) {
   const {
     decisionInvoker,
@@ -282,43 +371,30 @@ export function createModelCascade(options = {}) {
   const escalatedSet = new Set(Array.isArray(escalateCategories) ? escalateCategories : []);
 
   return async (env, model, prompt, callOptions = {}) => {
-    let decision = null;
-    let escalationReason;
-    try {
-      const decisionInput = callOptions.rawText !== undefined ? callOptions.rawText : prompt;
-      const activeProfile = callOptions.profile !== undefined ? callOptions.profile : profile;
-      const rawDecision = await decisionInvoker(env, callOptions.decisionModel || "heuristic-v1", decisionInput, { ...callOptions, profile: activeProfile });
-      decision = normalizeDecisionOutput(rawDecision, activeProfile, { threshold: highThreshold });
-      escalationReason = getDecisionEscalationReason(decision, activeProfile, lowThreshold, highThreshold, escalatedSet);
-      if (!escalationReason && decision) {
-        if (decision.score <= lowThreshold) {
-          return {
-            ...decision,
-            is_urgent: false,
-            priority: 0,
-            _cascade: { stage: "decision", escalated: false, decisionScore: decision.score, decisionLabel: decision.label }
-          };
-        }
-        return {
-          ...decision,
-          is_urgent: Boolean(decision.is_urgent),
-          _cascade: { stage: "decision", escalated: false, decisionScore: decision.score, decisionLabel: decision.label }
-        };
-      }
-    } catch (err) {
-      escalationReason = `decision_error:${getErrorMessage(err)}`;
+    const decisionInput = callOptions.rawText !== undefined ? callOptions.rawText : prompt;
+    const activeProfile = callOptions.profile !== undefined ? callOptions.profile : profile;
+    const stage = await evaluateDecisionStage({
+      env,
+      decisionInvoker,
+      decisionModel: callOptions.decisionModel || "heuristic-v1",
+      decisionText: decisionInput,
+      profile: activeProfile,
+      lowThreshold,
+      highThreshold,
+      escalatedSet,
+      callOptions
+    });
+    if (stage.resolved && stage.decision) {
+      return {
+        ...stage.decision,
+        _cascade: stage.cascadeMeta
+      };
     }
 
     const llmResult = await llmInvoker(env, model, prompt, callOptions);
     return {
       ...llmResult,
-      _cascade: {
-        stage: "llm",
-        escalated: true,
-        decisionScore: decision?.score ?? null,
-        decisionLabel: decision?.label ?? null,
-        escalationReason
-      }
+      _cascade: stage.cascadeMeta
     };
   };
 }

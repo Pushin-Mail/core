@@ -9,7 +9,7 @@ import { resolveStore } from "./store.js";
 import { createDeferrableCursorStore, createStoreBackedDedupeStore, createStoreBackedSyncCursorStore } from "./sync-stores.js";
 import { triageEnvelope } from "./triage.js";
 import { classifyTriageOutageOutcome, collectEnvAiSecrets, isAiUnavailableError, reportTriageBatchOutage } from "./ai-outage.js";
-import { getActiveBoxCategories, isBoxProfile } from "./prompt-profile.js";
+import { resolveProfileBoxDisplayLabel } from "./prompt-profile-verdict.js";
 import { redactAiSecrets } from "../providers/errors.js";
 import {
   listActiveEmailSourceTenants,
@@ -343,26 +343,7 @@ export async function dryRunEmailSource(source, env, deps = {}) {
 }
 
 function resolvePreviewBoxLabel(result, activeProfile) {
-  if (result._meta?.source === "rule") {
-    return `Rule: ${result._meta.matchedRule?.rule || "rule"}`;
-  }
-  if (result._meta?.unmatched === true) {
-    return "Don't notify me about";
-  }
-  const catId = result.category_id;
-  if (catId === "dont_notify") return "Don't notify me about";
-  if (isBoxProfile(activeProfile)) {
-    const { inclusions, exclusion } = getActiveBoxCategories(activeProfile);
-    if (catId) {
-      const hit = inclusions.find((c) => c.id === catId);
-      if (hit) return hit.label;
-      if (exclusion && exclusion.id === catId) return exclusion.label;
-    }
-  } else if (activeProfile && Array.isArray(activeProfile.categories) && catId) {
-    const hit = activeProfile.categories.find((c) => c && c.id === catId);
-    if (hit?.label) return hit.label;
-  }
-  return catId || (result.is_urgent ? "Notify me about" : "Don't notify me about");
+  return resolveProfileBoxDisplayLabel(result, activeProfile);
 }
 
 function resolvePreviewReason(result) {
