@@ -1,6 +1,7 @@
 import { getOrInitToken, isSetupPending, rotateToken } from "../core/config.js";
 import { getErrorMessage } from "../core/errors.js";
-import { getSettings, saveSettings, resetSettings } from "../core/settings.js";
+import { getSettings, hasStoredAiProvider, saveSettings, resetSettings } from "../core/settings.js";
+import { detectEnvAiKeys, detectInitialAiProvider } from "../core/ai-detect.js";
 import { sanitizeSettingsForExport } from "../core/secret-vault.js";
 import { getProvider } from "../providers/index.js";
 import { getOllamaRuntimeGuidance } from "../providers/ollama.js";
@@ -90,6 +91,10 @@ export async function handleSettingsRoute(request, env) {
       const canReadIngestToken = Boolean(auth.isCapabilityToken || auth.principal?.roles?.includes("org_admin"));
       const ingestToken = canReadIngestToken ? await getOrInitToken(env, "INGEST_TOKEN") : null;
       const runtime = detectRuntime(env);
+      const savedProvider = await hasStoredAiProvider(env, tenant);
+      const aiDetection = savedProvider
+        ? { configured: true, provider: settings.aiProvider, source: "saved", label: `Using saved provider: ${settings.aiProvider}` }
+        : await detectInitialAiProvider(env, { probeLocal: false });
       return jsonResponse({
         ...settings,
         _meta: {
@@ -101,7 +106,10 @@ export async function handleSettingsRoute(request, env) {
           envAiModels: typeof env?.AI_MODELS === "string" && env.AI_MODELS.trim() ? env.AI_MODELS.trim() : "",
           aiProviderError: getAiProviderError(settings),
           runtime,
-          ollamaGuidance: getOllamaRuntimeGuidance(runtime, settings.aiBaseUrl)
+          ollamaGuidance: getOllamaRuntimeGuidance(runtime, settings.aiBaseUrl),
+          hasSavedAiProvider: savedProvider,
+          envAiKeys: detectEnvAiKeys(env),
+          aiDetection
         }
       }, 200, { "Cache-Control": "no-store" });
     }

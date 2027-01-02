@@ -2,8 +2,9 @@ import { resolveStore } from "./store.js";
 import { parseModelList } from "./config.js";
 import { normalizeRuleList } from "./rules.js";
 import { isDefaultTenant, tenantScopeKey } from "./context.js";
-import { applyOrgPolicyIfPresent } from "./org-policy.js";
-import { isOtherProviderBaseUrl, normalizeProviderSetting } from "../providers/models.js";
+import { applyOrgPolicyIfPresent, getOrgPolicy } from "./org-policy.js";
+import { isOtherProviderBaseUrl } from "../providers/models.js";
+import { detectDefaultProviderSync } from "./ai-detect.js";
 import { UNKNOWN_KEY_ORIGIN, isKeylessBaseUrl, openAIKeyOrigin } from "../providers/hosts.js";
 import { ollamaKeyOrigin, ollamaCloudKeyOrigin } from "../providers/ollama.js";
 
@@ -123,7 +124,7 @@ function buildBaseDefaults(env) {
   const envGateway = typeof env?.AI_GATEWAY_ID === "string" && env.AI_GATEWAY_ID.trim() ? env.AI_GATEWAY_ID.trim() : null;
   return {
     ...DEFAULT_SETTINGS,
-    aiProvider: normalizeProviderSetting(env?.AI_PROVIDER),
+    aiProvider: detectDefaultProviderSync(env),
     aiGatewayId: envGateway || DEFAULT_SETTINGS.aiGatewayId,
     cascade: normalizeCascade(),
     rules: mergeRules()
@@ -181,6 +182,16 @@ function normalizeStoredSettings(env, stored, baseDefaults) {
     rules: mergeRules(stored.rules),
     notificationTargets: Array.isArray(stored.notificationTargets) ? filterTargets(stored.notificationTargets) : []
   };
+}
+
+export async function hasStoredAiProvider(env, tenant) {
+  const store = resolveStore(env);
+  if (!store) return false;
+  const stored = await store.getJson(settingsStorageKey(tenant));
+  if (isPlainObject(stored) && hasNonEmptyString(stored.aiProvider)) return true;
+  const orgId = typeof tenant === "object" && tenant?.orgId ? tenant.orgId : "default";
+  const orgPolicy = await getOrgPolicy(env, orgId).catch(() => null);
+  return Boolean(isPlainObject(orgPolicy?.orgLockedPolicies) && hasNonEmptyString(orgPolicy.orgLockedPolicies.aiProvider));
 }
 
 export async function getSettings(env, tenant) {

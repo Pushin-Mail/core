@@ -1,7 +1,9 @@
 import { parseEmail } from "../core/parse-email.js";
 import { runTriage, triageEnvelope } from "../core/triage.js";
 import { normalizeInboundMessagePayload } from "../core/inbound-message.js";
-import { dispatchNotifications, getNotificationTargets, getSettings } from "../core/settings.js";
+import { dispatchNotifications, getNotificationTargets, getSettings, hasStoredAiProvider } from "../core/settings.js";
+import { detectEnvAiKeys, detectInitialAiProvider } from "../core/ai-detect.js";
+import { detectRuntime } from "../core/update-adapters.js";
 import { sendTestToTarget, fetchTelegramChats } from "../notifiers/index.js";
 import { getErrorMessage, getErrorStatusCode } from "../core/errors.js";
 import { normalizeAiFailure } from "../core/ai-outage.js";
@@ -98,6 +100,19 @@ export async function handleTestRoute(request, env) {
     } catch (err) {
       return aiErrorResponse(err, settings, env);
     }
+  }
+
+  if (url.pathname === "/test/ai/detect" && (request.method === "GET" || request.method === "POST")) {
+    const savedProvider = await hasStoredAiProvider(env, tenant);
+    const detection = savedProvider
+      ? { configured: true, provider: (await getSettings(env, tenant)).aiProvider, source: "saved", label: "Using saved AI provider." }
+      : await detectInitialAiProvider(env, { probeLocal: true });
+    return jsonResponse({
+      hasSavedAiProvider: savedProvider,
+      runtime: detectRuntime(env),
+      envAiKeys: detectEnvAiKeys(env),
+      detection
+    }, 200, { "Cache-Control": "no-store" });
   }
 
   if (url.pathname === "/test/ai/connection" && request.method === "POST") {

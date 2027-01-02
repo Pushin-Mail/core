@@ -322,6 +322,84 @@ export const settingsClientScript = `
     });
   };
 
+  const ENV_KEY_BY_PROVIDER = {
+    openai: { flag: 'openai', name: 'OPENAI_API_KEY' },
+    anthropic: { flag: 'anthropic', name: 'ANTHROPIC_API_KEY' },
+    gemini: { flag: 'gemini', name: 'GEMINI_API_KEY' },
+    'ollama-cloud': { flag: 'ollamaCloud', name: 'OLLAMA_API_KEY' }
+  };
+
+  const updateEnvKeyBadge = () => {
+    const badge = el('envAiKeyBadge');
+    if (!badge) return;
+    const provider = el('aiProvider').value;
+    const entry = Object.prototype.hasOwnProperty.call(ENV_KEY_BY_PROVIDER, provider) ? ENV_KEY_BY_PROVIDER[provider] : null;
+    const hasKey = Boolean(entry && metaState?.envAiKeys && metaState.envAiKeys[entry.flag]);
+    badge.classList.toggle('hidden', !hasKey);
+    if (hasKey && entry) {
+      badge.textContent = 'Environment key detected (' + entry.name + ') — value is hidden.';
+    }
+  };
+
+  const updateAiDetectionUi = () => {
+    const step = el('qsStepAi');
+    const num = el('qsNumAi');
+    const status = el('qsAiStatus');
+    const cfgBtn = el('qsAiConfigureBtn');
+    const ollamaBtn = el('qsUseDetectedOllamaBtn');
+    const det = metaState?.aiDetection;
+    if (!step || !status) return;
+    const configured = Boolean(metaState?.hasSavedAiProvider || det?.configured);
+    step.classList.toggle('done', configured);
+    if (num) num.textContent = configured ? '✓' : '!';
+    status.textContent = det?.label || (configured ? 'AI provider configured.' : 'No AI provider detected yet. Choose one in AI Configuration.');
+    if (cfgBtn) cfgBtn.classList.toggle('hidden', configured);
+    if (ollamaBtn) {
+      const showOllama = !metaState?.hasSavedAiProvider && det?.source === 'local_ollama' && Boolean(det.baseUrl);
+      ollamaBtn.classList.toggle('hidden', !showOllama);
+      if (showOllama) {
+        ollamaBtn.onclick = () => {
+          el('aiProvider').value = 'ollama';
+          updateProviderFields(true);
+          el('aiBaseUrl').value = det.baseUrl;
+          updateBaseUrlWarning();
+          if (Array.isArray(det.models) && det.models.length > 0) {
+            el('aiModels').value = det.models[0];
+            aiModelsDirty = true;
+            if (typeof renderOrderedModels === 'function') renderOrderedModels();
+            updateModelsHint();
+          }
+          if (el('aiConfigSection')) el('aiConfigSection').open = true;
+          markDirty();
+        };
+      }
+    }
+    if (cfgBtn) {
+      cfgBtn.onclick = () => {
+        if (el('aiConfigSection')) el('aiConfigSection').open = true;
+        el('aiProvider').scrollIntoView?.({ behavior: 'smooth', block: 'center' });
+        el('aiProvider').focus?.();
+      };
+    }
+    updateEnvKeyBadge();
+  };
+
+  const probeLocalOllamaIfNeeded = async () => {
+    if (metaState?.hasSavedAiProvider) return;
+    if (metaState?.aiDetection?.source !== 'none') return;
+    if (metaState?.runtime !== 'node') return;
+    try {
+      const res = await apiCall('/test/ai/detect', { method: 'GET' });
+      if (res.ok && res.data?.detection) {
+        metaState.aiDetection = res.data.detection;
+        if (res.data.envAiKeys) metaState.envAiKeys = res.data.envAiKeys;
+        updateAiDetectionUi();
+      }
+    } catch {
+      void 0;
+    }
+  };
+
   const updateProviderFields = (autoSwitchDefaults = false) => {
     const nextId = el('aiProvider').value;
     const selected = providerCatalog.find((p) => p.id === nextId);
@@ -335,6 +413,7 @@ export const settingsClientScript = `
     if (el('ollamaPresetsWrap')) el('ollamaPresetsWrap').classList.toggle('hidden', nextId !== 'ollama');
     if (nextId === 'ollama') renderOllamaPresets();
     updateBaseUrlWarning();
+    updateEnvKeyBadge();
     const linksEl = el('aiProviderLinks');
     if (linksEl) {
       const guide = typeof PROVIDER_GUIDES !== 'undefined' && Object.prototype.hasOwnProperty.call(PROVIDER_GUIDES, nextId)
@@ -521,6 +600,7 @@ export const settingsClientScript = `
     isDirty = false;
     setSaveStatus('All changes saved');
     updateQuickStart();
+    updateAiDetectionUi();
   };
 
   const buildSettingsPayload = () => ({
@@ -802,5 +882,6 @@ export const settingsClientScript = `
     }
     if (loaded && typeof loadUpdateStatus === 'function') loadUpdateStatus(false);
     if (loaded && typeof loadEmailSources === 'function') loadEmailSources();
+    if (loaded) probeLocalOllamaIfNeeded();
   });
 `;
